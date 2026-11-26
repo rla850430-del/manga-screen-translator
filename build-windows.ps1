@@ -36,6 +36,7 @@ $argsForBuild = @(
     '--collect-submodules', 'transformers.models.vision_encoder_decoder',
     '--hidden-import', 'transformers.models.bert_japanese.tokenization_bert_japanese',
     '--hidden-import', 'fugashi',
+    '--hidden-import', 'win32timezone',
     '--hidden-import', 'truststore',
     '--hidden-import', 'torchvision',
     '--hidden-import', 'shapely',
