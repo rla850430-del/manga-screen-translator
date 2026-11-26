@@ -41,7 +41,7 @@ class MonitorWorker(QThread):
             self._target_rect = None
             self._force_refresh = True
 
-    def configure_region(self, rect: Rect) -> None:
+    def configure_region(self, rect: Rect | None) -> None:
         with self._lock:
             self._mode = "region"
             self._target_hwnd = None

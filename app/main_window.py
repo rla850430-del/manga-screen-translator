@@ -33,7 +33,7 @@ from app.config import (
     TARGET_LANGUAGES,
     AppConfig,
 )
-from app.overlay import RegionSelectorOverlay, TranslationOverlayWindow
+from app.overlay import RegionOutlineWindow, RegionSelectorOverlay, TranslationOverlayWindow
 from app.pipeline import PipelineResult
 from pywintypes import error as WindowsCredentialError
 
@@ -58,6 +58,7 @@ class MainWindow(QMainWindow):
         self._server_models = {self._use_cloud: self.config.model_name}
         self.overlay = TranslationOverlayWindow()
         self.overlay.set_click_through(self.config.click_through)
+        self.region_outline = RegionOutlineWindow()
 
         self._windows: list[WindowInfo] = []
         self._selected_region: Rect | None = None
@@ -100,14 +101,22 @@ class MainWindow(QMainWindow):
         reg_row = QHBoxLayout()
         self.btn_select_region = QPushButton("영역 드래그 선택")
         self.btn_select_region.clicked.connect(self._open_region_selector)
+        self.btn_clear_region = QPushButton("영역 해제")
+        self.btn_clear_region.setEnabled(False)
+        self.btn_clear_region.clicked.connect(self._clear_region)
         self.lbl_region = QLabel("선택된 영역 없음")
         reg_row.addWidget(self.btn_select_region)
+        reg_row.addWidget(self.btn_clear_region)
         reg_row.addWidget(self.lbl_region, 1)
 
         target_layout.addWidget(self.radio_window)
         target_layout.addLayout(win_row)
         target_layout.addWidget(self.radio_region)
         target_layout.addLayout(reg_row)
+        self.chk_region_outline = QCheckBox("선택 영역 테두리 표시")
+        self.chk_region_outline.setChecked(self.config.show_region_outline)
+        self.chk_region_outline.toggled.connect(self._sync_region_outline)
+        target_layout.addWidget(self.chk_region_outline)
         root.addWidget(target_group)
 
         # 2. Local Ollama AI settings
@@ -294,6 +303,18 @@ class MainWindow(QMainWindow):
         self.combo_windows.setEnabled(win_mode)
         self.btn_refresh_windows.setEnabled(win_mode)
         self.btn_select_region.setEnabled(not win_mode)
+        self._sync_region_outline()
+
+    def _sync_region_outline(self) -> None:
+        rect = self._selected_region
+        show_outline = rect is not None and self.radio_region.isChecked() and self._selector is None
+        self.chk_region_outline.setEnabled(rect is not None and self.radio_region.isChecked())
+        if show_outline and self.chk_region_outline.isChecked():
+            self.region_outline.update_geometry_physical(rect)
+            self.region_outline.raise_()
+            self.region_outline.show()
+        else:
+            self.region_outline.hide()
 
     def _refresh_windows(self) -> None:
         current_hwnd = self.combo_windows.currentData()
@@ -437,18 +458,38 @@ class MainWindow(QMainWindow):
         self.radio_region.setChecked(True)
         self._selector = RegionSelectorOverlay()
         self._selector.region_selected.connect(self._on_region_selected)
+        self._sync_region_outline()
         self._selector.show()
 
     def _on_region_selected(self, rect: Rect | None) -> None:
+        if self._selector is not None:
+            self._selector.deleteLater()
+            self._selector = None
         if rect is None:
+            self._sync_region_outline()
             return
         self._selected_region = rect
+        self.btn_clear_region.setEnabled(True)
         self.lbl_region.setText(f"({rect.left}, {rect.top}) {rect.width}x{rect.height}")
         if self._worker is not None and self._worker.isRunning():
             self._watched_hwnd = None
             self._foreground_timer.stop()
             self.overlay.clear_patch()
             self._worker.configure_region(rect)
+        self._sync_region_outline()
+
+    def _clear_region(self) -> None:
+        self._selected_region = None
+        self.btn_clear_region.setEnabled(False)
+        self.lbl_region.setText("선택된 영역 없음")
+        self._sync_region_outline()
+        if self._watched_hwnd is not None:
+            return
+        self.overlay.clear_patch()
+        self.overlay.hide()
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.configure_region(None)
+            self.lbl_status.setText("새 감시 영역을 선택하세요.")
 
     def _collect_config(self) -> AppConfig:
         self.config.ollama_url = self._ollama_url()
@@ -465,6 +506,7 @@ class MainWindow(QMainWindow):
         self.config.min_font_size = self.spin_min_font.value()
         self.config.max_font_size = max(self.spin_min_font.value(), self.spin_max_font.value())
         self.config.show_overlay = self.chk_show_overlay.isChecked()
+        self.config.show_region_outline = self.chk_region_outline.isChecked()
         self.config.click_through = self.chk_click_through.isChecked()
         self.config.save()
         return self.config
@@ -550,8 +592,12 @@ class MainWindow(QMainWindow):
             self._worker.update_config(self._collect_config())
             self._worker.request_refresh()
 
-    def _target_is_active(self) -> bool:
-        return self._watched_hwnd is None or is_foreground_window(self._watched_hwnd)
+    def _target_is_active(self, rect: Rect | None = None) -> bool:
+        if self._worker is None:
+            return False
+        if self._watched_hwnd is not None:
+            return is_foreground_window(self._watched_hwnd)
+        return self._selected_region is not None and (rect is None or rect == self._selected_region)
 
     def _hide_inactive_overlay(self) -> None:
         if not self._target_is_active() and self.overlay.isVisible():
@@ -571,7 +617,7 @@ class MainWindow(QMainWindow):
         self.overlay.set_click_through(checked)
 
     def _on_rect_updated(self, rect: Rect | None) -> None:
-        if self._worker is None or rect is None or not self._target_is_active():
+        if rect is None or not self._target_is_active(rect):
             self.overlay.clear_patch()
             self.overlay.hide()
             return
@@ -580,7 +626,7 @@ class MainWindow(QMainWindow):
             self.overlay.show()
 
     def _on_frame_translated(self, rect: Rect, result: PipelineResult) -> None:
-        if self._worker is None or not self._target_is_active():
+        if not self._target_is_active(rect):
             return
         if result.patch is None:
             self.overlay.clear_patch()
@@ -602,6 +648,8 @@ class MainWindow(QMainWindow):
         self.txt_log.setPlainText("\n".join(lines))
 
     def _on_status_changed(self, text: str) -> None:
+        if self._worker is not None and self._watched_hwnd is None and self._selected_region is None:
+            text = "새 감시 영역을 선택하세요."
         self.lbl_status.setText(text)
 
     def _on_error(self, msg: str) -> None:
@@ -648,4 +696,5 @@ class MainWindow(QMainWindow):
         self._stop_monitoring()
         self._collect_config()
         self.overlay.close()
+        self.region_outline.close()
         super().closeEvent(event)

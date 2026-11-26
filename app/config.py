@@ -1,18 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
-import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-FROZEN = getattr(sys, "frozen", False)
-INSTALL_DIR = Path(sys.executable).resolve().parent if FROZEN else PROJECT_ROOT
-SETTINGS_DIR = Path(os.environ.get("LOCALAPPDATA", INSTALL_DIR)) / "MangaScreenTranslator" if FROZEN else PROJECT_ROOT
-MODELS_DIR = INSTALL_DIR / "models"
+MODELS_DIR = PROJECT_ROOT / "models"
 THIRD_PARTY_DIR = PROJECT_ROOT / "third_party"
-CONFIG_PATH = SETTINGS_DIR / "config.json"
+CONFIG_PATH = PROJECT_ROOT / "config.json"
 
 SOURCE_LANGUAGES = [
     "자동 (영·중·일·유럽어)",
@@ -62,6 +57,7 @@ class AppConfig:
     show_overlay: bool = True
     use_gpu: bool = True
     auto_font_size: bool = True
+    show_region_outline: bool = True
     local_ollama_url: str = "http://localhost:11434"
 
     @classmethod
@@ -77,7 +73,6 @@ class AppConfig:
         return cls()
 
     def save(self, path: Path = CONFIG_PATH) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(asdict(self), ensure_ascii=False, indent=2),
             encoding="utf-8",

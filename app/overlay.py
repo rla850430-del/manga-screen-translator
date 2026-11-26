@@ -118,6 +118,15 @@ class TranslationOverlayWindow(QWidget):
         painter.drawPixmap(0, 0, self._pixmap)
 
 
+class RegionOutlineWindow(TranslationOverlayWindow):
+    """A click-through border marking the selected screen region."""
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setPen(QPen(QColor(44, 219, 205), 2))
+        painter.drawRect(self.rect().adjusted(1, 1, -2, -2))
+
+
 class RegionSelectorOverlay(QWidget):
     """Fullscreen drag-to-select overlay returning physical screen coordinates."""
 
