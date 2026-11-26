@@ -1,0 +1,23 @@
+# Core GUI & Screen Capture
+PySide6>=6.7.0
+mss>=9.0.1
+pywin32>=306
+
+# Image Processing & OCR & Inpainting
+opencv-python>=4.10.0
+numpy>=1.26.0,<2.3.0
+pillow>=10.3.0
+manga-ocr>=0.1.11
+rapidocr>=2.0.0
+onnxruntime>=1.19.0
+pyclipper>=1.3.0
+shapely>=2.0.0
+scipy>=1.13.0
+einops>=0.8.0
+huggingface_hub>=0.25.0
+
+# Local LLM (Ollama)
+httpx>=0.27.0
+ollama>=0.4.0
+requests>=2.31.0
+truststore>=0.10

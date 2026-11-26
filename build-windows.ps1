@@ -1,0 +1,64 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Python,
+    [string]$Destination = "$PSScriptRoot\dist",
+    [string]$BuildDirectory = "$PSScriptRoot\build"
+)
+
+$ErrorActionPreference = "Stop"
+$Python = (Resolve-Path -LiteralPath $Python).Path
+& $Python -c 'import sys; sys.exit(0 if (3, 12, 1) <= sys.version_info[:3] < (3, 13) else 1)'
+if ($LASTEXITCODE -ne 0) { throw "The Windows build requires Python 3.12.1 or newer within 3.12." }
+$models = Join-Path $PSScriptRoot 'models'
+$verified = @{
+    'big-lama.pt' = '344C77BBCB158F17DD143070D1E789F38A66C04202311AE3A258EF66667A9EA9'
+    'comictextdetector.pt' = '1F90FA60AEEB1EB82E2AC1167A66BF139A8A61B8780ACD351EAD55268540CCCB'
+}
+foreach ($name in $verified.Keys) {
+    if ((Get-FileHash -LiteralPath (Join-Path $models $name)).Hash -ne $verified[$name]) {
+        throw "Model checksum mismatch: $name"
+    }
+}
+
+$ocrModelSource = & $Python -c 'from pathlib import Path; import rapidocr; print(Path(rapidocr.__file__).resolve().parent / "models")'
+$argsForBuild = @(
+    '--noconfirm', '--windowed', '--onedir', '--noupx',
+    '--name', 'MangaScreenTranslator', '--distpath', $Destination,
+    '--workpath', $BuildDirectory, '--specpath', $BuildDirectory,
+    '--add-data', "$PSScriptRoot/third_party;third_party",
+    '--collect-all', 'rapidocr',
+    '--collect-data', 'manga_ocr',
+    '--collect-data', 'unidic_lite',
+    '--recursive-copy-metadata', 'manga-ocr',
+    '--recursive-copy-metadata', 'rapidocr',
+    '--collect-submodules', 'transformers.models.vit',
+    '--collect-submodules', 'transformers.models.bert',
+    '--collect-submodules', 'transformers.models.vision_encoder_decoder',
+    '--hidden-import', 'transformers.models.bert.tokenization_bert_japanese',
+    '--hidden-import', 'fugashi',
+    '--hidden-import', 'truststore',
+    '--hidden-import', 'torchvision',
+    '--hidden-import', 'shapely',
+    '--hidden-import', 'scipy',
+    '--hidden-import', 'pyclipper'
+)
+foreach ($name in @('PP-OCRv6_det_small.onnx', 'PP-OCRv6_rec_small.onnx', 'ch_ppocr_mobile_v2.0_cls_mobile.onnx')) {
+    $file = Join-Path $ocrModelSource $name
+    if (Test-Path -LiteralPath $file) {
+        $argsForBuild += @('--add-data', "$file;rapidocr/models")
+    }
+}
+& $Python -m PyInstaller @argsForBuild (Join-Path $PSScriptRoot "main.py")
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
+
+$app = Join-Path $Destination 'MangaScreenTranslator'
+New-Item -ItemType Directory -Path (Join-Path $app 'models') -Force | Out-Null
+foreach ($name in $verified.Keys) {
+    Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $app 'models')
+}
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $app
+# Manga OCR opens an example image at startup. Ship a synthetic warm-up image.
+$example = Join-Path $app '_internal/manga_ocr/assets/example.jpg'
+& $Python -c 'import sys; from PIL import Image, ImageDraw; im = Image.new("RGB", (160, 64), "white"); ImageDraw.Draw(im).text((12, 24), "OCR warm up", fill="black"); im.save(sys.argv[1])' $example
+if ($LASTEXITCODE -ne 0) { throw "Could not prepare the OCR warm-up image" }
+& (Join-Path $PSScriptRoot "copy-licenses.ps1") -Python $Python -AppDirectory $app

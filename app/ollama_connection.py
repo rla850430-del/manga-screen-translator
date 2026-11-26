@@ -1,0 +1,58 @@
+from hashlib import sha256
+from urllib.parse import urlsplit
+
+import pywintypes
+import win32cred
+
+
+def ollama_base_url(url: str) -> str:
+    return url.strip().rstrip("/").removesuffix("/api")
+
+
+def authorization_headers(url: str, key: str) -> dict[str, str]:
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("Ollama 서버 주소를 확인하세요.")
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise ValueError("서버 주소에는 로그인 정보, 쿼리, 프래그먼트를 넣을 수 없습니다.")
+    if not key:
+        return {}
+    if parts.scheme != "https" and parts.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("외부 서버에 API 키를 사용하려면 HTTPS 주소가 필요합니다.")
+    if not key.isascii() or any(char.isspace() for char in key):
+        raise ValueError("API 키 형식을 확인하세요.")
+    return {"Authorization": f"Bearer {key}"}
+
+
+def _credential_target(url: str) -> str:
+    digest = sha256(ollama_base_url(url).encode("utf-8")).hexdigest()
+    return f"MangaScreenTranslator/Ollama/{digest}"
+
+
+def load_ollama_key(url: str) -> str:
+    try:
+        credential = win32cred.CredRead(_credential_target(url), win32cred.CRED_TYPE_GENERIC, 0)
+    except pywintypes.error as exc:
+        if exc.winerror == 1168:
+            return ""
+        raise
+    return credential["CredentialBlob"].decode("utf-16-le")
+
+
+def save_ollama_key(url: str, key: str) -> None:
+    target = _credential_target(url)
+    if key:
+        win32cred.CredWrite({
+            "Type": win32cred.CRED_TYPE_GENERIC,
+            "TargetName": target,
+            "CredentialBlob": key,
+            "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
+            "UserName": "Ollama",
+        }, 0)
+        return
+
+    try:
+        win32cred.CredDelete(target, win32cred.CRED_TYPE_GENERIC, 0)
+    except pywintypes.error as exc:
+        if exc.winerror != 1168:
+            raise

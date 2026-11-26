@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from app.config import AppConfig
+from app.ollama_connection import load_ollama_key
+from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measure_source_layout
+from app.translator import GemmaTranslator
+from app.vision import (
+    ComicTextDetectorEngine,
+    LamaInpainter,
+    MangaOCREngine,
+    RapidOCREngine,
+)
+
+
+@dataclass
+class PipelineResult:
+    patch: OverlayPatch | None
+    blocks: list[RenderedBlock]
+    timings_ms: dict[str, float]
+    error: str | None = None
+
+
+class TranslationPipeline:
+    """End-to-end Multilingual Screen/Manga -> Detect -> OCR -> Gemma -> LaMa -> Overlay Patch."""
+
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+        self.device = "cuda" if (config.use_gpu and torch.cuda.is_available()) else "cpu"
+        self.detector: ComicTextDetectorEngine | None = None
+        self.manga_ocr: MangaOCREngine | None = None
+        self.rapid_ocrs: dict[str, RapidOCREngine] = {}
+        self.inpainter: LamaInpainter | None = None
+        self.translator = GemmaTranslator(
+            ollama_url=config.ollama_url,
+            api_key=load_ollama_key(config.ollama_url),
+            model_name=config.model_name,
+            source_language=config.source_language,
+            target_language=config.target_language,
+        )
+
+    def _is_comic_mode(self) -> bool:
+        return "만화" in self.config.detection_mode
+
+    def _use_manga_ocr(self) -> bool:
+        return "일본어" in self.config.source_language and self._is_comic_mode()
+
+    def _get_rapid_ocr(self, source_language: str) -> RapidOCREngine:
+        if source_language not in self.rapid_ocrs:
+            self.rapid_ocrs[source_language] = RapidOCREngine(source_language=source_language)
+        return self.rapid_ocrs[source_language]
+
+    def ensure_loaded(self) -> None:
+        if self._is_comic_mode() and self.detector is None:
+            self.detector = ComicTextDetectorEngine(device=self.device)
+        if self._use_manga_ocr():
+            if self.manga_ocr is None:
+                self.manga_ocr = MangaOCREngine(device=self.device)
+        else:
+            self._get_rapid_ocr(self.config.source_language)
+        if self.inpainter is None:
+            self.inpainter = LamaInpainter(device=self.device)
+
+    def update_config(self, config: AppConfig) -> None:
+        self.config = config
+        self.translator.update_settings(
+            ollama_url=config.ollama_url,
+            api_key=load_ollama_key(config.ollama_url),
+            model_name=config.model_name,
+            source_language=config.source_language,
+            target_language=config.target_language,
+        )
+
+    def process_frame(self, bgr_img: np.ndarray) -> PipelineResult:
+        self.ensure_loaded()
+        assert self.inpainter is not None
+
+        timings: dict[str, float] = {}
+
+        if self._is_comic_mode():
+            assert self.detector is not None
+            t0 = time.perf_counter()
+            mask, blocks = self.detector.detect(
+                bgr_img, source_language=self.config.source_language
+            )
+            timings["detect"] = (time.perf_counter() - t0) * 1000.0
+            if not blocks:
+                return PipelineResult(patch=None, blocks=[], timings_ms=timings)
+
+            t1 = time.perf_counter()
+            if self._use_manga_ocr():
+                assert self.manga_ocr is not None
+                blocks = self.manga_ocr.recognize_blocks(bgr_img, blocks)
+            else:
+                rapid = self._get_rapid_ocr(self.config.source_language)
+                blocks = rapid.recognize_blocks(bgr_img, blocks)
+            timings["ocr"] = (time.perf_counter() - t1) * 1000.0
+        else:
+            t0 = time.perf_counter()
+            rapid = self._get_rapid_ocr(self.config.source_language)
+            mask, blocks = rapid.detect_and_recognize_general(bgr_img)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            timings["detect"] = elapsed * 0.5
+            timings["ocr"] = elapsed * 0.5
+
+        if not blocks:
+            return PipelineResult(patch=None, blocks=[], timings_ms=timings)
+
+        t2 = time.perf_counter()
+        translated_list = self.translator.translate_batch([b.text for b in blocks])
+        timings["translate"] = (time.perf_counter() - t2) * 1000.0
+
+        h, w = bgr_img.shape[:2]
+        block_roi_mask = np.zeros((h, w), dtype=np.uint8)
+        for blk in blocks:
+            x1, y1, x2, y2 = blk.xyxy
+            block_roi_mask[max(0, y1 - 10):min(h, y2 + 10), max(0, x1 - 10):min(w, x2 + 10)] = 255
+        filtered_mask = np.bitwise_and(mask, block_roi_mask)
+
+        t3 = time.perf_counter()
+        inpainted_bgr, eff_mask = self.inpainter.inpaint(
+            bgr_img,
+            filtered_mask,
+            dilate_px=self.config.mask_dilate,
+            roi_padding=self.config.inpaint_padding,
+        )
+        timings["inpaint"] = (time.perf_counter() - t3) * 1000.0
+
+        rendered_blocks = [
+            RenderedBlock(
+                xyxy=blk.xyxy,
+                source_text=blk.text,
+                translated_text=tr,
+                vertical=blk.vertical,
+                fg_rgb=blk.fg_rgb,
+                bg_rgb=blk.bg_rgb,
+                source_layout=measure_source_layout(
+                    filtered_mask, blk.xyxy, blk.lines, blk.vertical,
+                    prefer_left=not self._is_comic_mode(),
+                ),
+            )
+            for blk, tr in zip(blocks, translated_list)
+        ]
+
+        t4 = time.perf_counter()
+        patch = build_overlay_patch(
+            inpainted_bgr=inpainted_bgr,
+            text_mask=eff_mask,
+            blocks=rendered_blocks,
+            font_path=self.config.font_path,
+            min_font_size=self.config.min_font_size,
+            max_font_size=self.config.max_font_size,
+            target_language=self.config.target_language,
+            auto_font_size=self.config.auto_font_size,
+        )
+        timings["render"] = (time.perf_counter() - t4) * 1000.0
+
+        return PipelineResult(patch=patch, blocks=rendered_blocks, timings_ms=timings)

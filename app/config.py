@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+FROZEN = getattr(sys, "frozen", False)
+INSTALL_DIR = Path(sys.executable).resolve().parent if FROZEN else PROJECT_ROOT
+SETTINGS_DIR = Path(os.environ.get("LOCALAPPDATA", INSTALL_DIR)) / "MangaScreenTranslator" if FROZEN else PROJECT_ROOT
+MODELS_DIR = INSTALL_DIR / "models"
+THIRD_PARTY_DIR = PROJECT_ROOT / "third_party"
+CONFIG_PATH = SETTINGS_DIR / "config.json"
+
+SOURCE_LANGUAGES = [
+    "자동 (영·중·일·유럽어)",
+    "일본어 (만화 세로/가로)",
+    "영어 (English)",
+    "중국어 (간체/번체 + 영어)",
+    "한국어 (Korean)",
+    "유럽어 (프랑스·독일·스페인 등)",
+    "러시아어/키릴 문자",
+    "태국어 (Thai)",
+    "아랍어 (Arabic)",
+]
+
+TARGET_LANGUAGES = [
+    "한국어",
+    "영어",
+    "일본어",
+    "중국어 (간체)",
+    "중국어 (번체)",
+    "스페인어",
+    "프랑스어",
+    "독일어",
+]
+
+DETECTION_MODES = [
+    "만화/웹툰 (말풍선·세로쓰기)",
+    "일반 화면/게임/문서 (범용)",
+]
+
+
+@dataclass
+class AppConfig:
+    ollama_url: str = ""
+    model_name: str = "huihui_ai/gemma-4-abliterated:e2b"
+    source_language: str = "자동 (영·중·일·유럽어)"
+    target_language: str = "한국어"
+    detection_mode: str = "일반 화면/게임/문서 (범용)"
+    capture_interval_ms: int = 400
+    debounce_ms: int = 450
+    diff_threshold: float = 2.2
+    inpaint_padding: int = 28
+    mask_dilate: int = 7
+    font_path: str = r"C:\Windows\Fonts\malgunbd.ttf"
+    min_font_size: int = 11
+    max_font_size: int = 28
+    click_through: bool = True
+    show_overlay: bool = True
+    use_gpu: bool = True
+    auto_font_size: bool = True
+    local_ollama_url: str = "http://localhost:11434"
+
+    @classmethod
+    def load(cls, path: Path = CONFIG_PATH) -> "AppConfig":
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
+                filtered = {k: v for k, v in data.items() if k in valid_keys}
+                return cls(**filtered)
+            except Exception:
+                pass
+        return cls()
+
+    def save(self, path: Path = CONFIG_PATH) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(asdict(self), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
