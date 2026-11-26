@@ -8,6 +8,7 @@ import httpx
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -19,7 +20,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QRadioButton,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
@@ -86,10 +86,14 @@ class MainWindow(QMainWindow):
         target_group = QGroupBox("1. 감시 대상 (창 또는 화면 영역)")
         target_layout = QVBoxLayout(target_group)
 
-        self.radio_window = QRadioButton("특정 창 계속 감시 (창 이동/스크롤 자동 추적)")
-        self.radio_region = QRadioButton("화면 영역 드래그 지정")
-        self.radio_window.setChecked(True)
-        self.radio_window.toggled.connect(self._on_mode_changed)
+        self.chk_watch_window = QCheckBox("특정 창 감시")
+        self.chk_watch_region = QCheckBox("화면 영역 감시")
+        self.watch_mode_group = QButtonGroup(self)
+        self.watch_mode_group.setExclusive(True)
+        self.watch_mode_group.addButton(self.chk_watch_window)
+        self.watch_mode_group.addButton(self.chk_watch_region)
+        self.chk_watch_window.setChecked(True)
+        self.watch_mode_group.buttonToggled.connect(self._on_watch_mode_toggled)
 
         win_row = QHBoxLayout()
         self.combo_windows = QComboBox()
@@ -109,9 +113,9 @@ class MainWindow(QMainWindow):
         reg_row.addWidget(self.btn_clear_region)
         reg_row.addWidget(self.lbl_region, 1)
 
-        target_layout.addWidget(self.radio_window)
+        target_layout.addWidget(self.chk_watch_window)
         target_layout.addLayout(win_row)
-        target_layout.addWidget(self.radio_region)
+        target_layout.addWidget(self.chk_watch_region)
         target_layout.addLayout(reg_row)
         self.chk_region_outline = QCheckBox("선택 영역 테두리 표시")
         self.chk_region_outline.setChecked(self.config.show_region_outline)
@@ -298,8 +302,12 @@ class MainWindow(QMainWindow):
             self._worker.update_config(self._collect_config())
             self._worker.request_refresh()
 
+    def _on_watch_mode_toggled(self, _button, checked: bool) -> None:
+        if checked:
+            self._on_mode_changed()
+
     def _on_mode_changed(self) -> None:
-        win_mode = self.radio_window.isChecked()
+        win_mode = self.chk_watch_window.isChecked()
         self.combo_windows.setEnabled(win_mode)
         self.btn_refresh_windows.setEnabled(win_mode)
         self.btn_select_region.setEnabled(not win_mode)
@@ -307,8 +315,8 @@ class MainWindow(QMainWindow):
 
     def _sync_region_outline(self) -> None:
         rect = self._selected_region
-        show_outline = rect is not None and self.radio_region.isChecked() and self._selector is None
-        self.chk_region_outline.setEnabled(rect is not None and self.radio_region.isChecked())
+        show_outline = rect is not None and self.chk_watch_region.isChecked() and self._selector is None
+        self.chk_region_outline.setEnabled(rect is not None and self.chk_watch_region.isChecked())
         if show_outline and self.chk_region_outline.isChecked():
             self.region_outline.update_geometry_physical(rect)
             self.region_outline.raise_()
@@ -455,7 +463,7 @@ class MainWindow(QMainWindow):
         self.combo_models.blockSignals(was_blocked)
 
     def _open_region_selector(self) -> None:
-        self.radio_region.setChecked(True)
+        self.chk_watch_region.setChecked(True)
         self._selector = RegionSelectorOverlay()
         self._selector.region_selected.connect(self._on_region_selected)
         self._sync_region_outline()
@@ -519,7 +527,7 @@ class MainWindow(QMainWindow):
         if self.edit_ollama_key.text().strip() and not self._refresh_models():
             return
         cfg = self._collect_config()
-        if self.radio_window.isChecked():
+        if self.chk_watch_window.isChecked():
             hwnd = self.combo_windows.currentData()
             if not hwnd:
                 QMessageBox.warning(self, "알림", "감시할 창을 선택해 주세요.")
@@ -538,7 +546,7 @@ class MainWindow(QMainWindow):
         else:
             self._worker.update_config(cfg)
 
-        if self.radio_window.isChecked():
+        if self.chk_watch_window.isChecked():
             self._watched_hwnd = int(self.combo_windows.currentData())
             self._foreground_timer.start()
             self._worker.configure_window(self._watched_hwnd)
@@ -555,6 +563,8 @@ class MainWindow(QMainWindow):
 
         self.combo_ollama_mode.setEnabled(False)
         self.edit_ollama_url.setEnabled(False)
+        self.chk_watch_window.setEnabled(False)
+        self.chk_watch_region.setEnabled(False)
         self.btn_start.setEnabled(False)
         self.btn_pause.setEnabled(True)
         self.btn_pause.setText("⏸ 일시정지 (F9)")
@@ -574,6 +584,8 @@ class MainWindow(QMainWindow):
         self.overlay.hide()
         self.combo_ollama_mode.setEnabled(True)
         self.edit_ollama_url.setEnabled(True)
+        self.chk_watch_window.setEnabled(True)
+        self.chk_watch_region.setEnabled(True)
         self.btn_start.setEnabled(True)
         self.btn_pause.setEnabled(False)
         self.btn_refresh_now.setEnabled(False)
