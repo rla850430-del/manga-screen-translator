@@ -52,9 +52,9 @@ foreach ($name in @('PP-OCRv6_det_small.onnx', 'PP-OCRv6_rec_small.onnx', 'ch_pp
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
 
 $app = Join-Path $Destination 'MangaScreenTranslator'
-New-Item -ItemType Directory -Path (Join-Path $app 'models') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $app '_internal/models') -Force | Out-Null
 foreach ($name in $verified.Keys) {
-    Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $app 'models')
+    Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $app '_internal/models')
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $app
 # Manga OCR opens an example image at startup. Ship a synthetic warm-up image.
