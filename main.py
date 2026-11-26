@@ -45,6 +45,25 @@ def main() -> int:
             if os.environ.get("MANGA_TRANSLATOR_TEST_MANGA_OCR") == "1":
                 MangaOCREngine(device="cpu")
                 checks += ", Japanese OCR"
+            if os.environ.get("MANGA_TRANSLATOR_TEST_EMBEDDED") == "1":
+                from app.embedded_engine import EmbeddedEngine
+                from app.translator import GemmaTranslator
+                import time
+
+                for selection in os.environ.get("MANGA_TRANSLATOR_TEST_MODELS", "qwen").split(","):
+                    engine = EmbeddedEngine(selection)
+                    try:
+                        translator = GemmaTranslator(embedded=engine)
+                        started = time.monotonic()
+                        outputs = translator.translate_batch([
+                            "ちょっと待って、どこへ行くの？",
+                            "明天一起去看房吧。",
+                        ])
+                        if not all(any("가" <= ch <= "힣" for ch in text) for text in outputs):
+                            raise RuntimeError(f"내장 모델 번역 실패 ({selection}): {outputs}")
+                        checks += f", {selection} Korean translation ({time.monotonic() - started:.2f}s): {outputs}"
+                    finally:
+                        engine.close()
             smoke_output.write_text(checks, encoding="utf-8")
             return 0
         except Exception:

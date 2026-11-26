@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import hashlib
 import shutil
@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -46,6 +47,29 @@ def install_model(destination: Path, url: str, checksum: str) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
+def install_engine() -> None:
+    destination = ROOT / "llama-engine"
+    if (destination / "llama-server.exe").is_file():
+        return
+
+    url = "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip"
+    checksum = "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836"
+    with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+        archive = Path(temporary) / "llama-engine.zip"
+        install_model(archive, url, checksum)
+        with zipfile.ZipFile(archive) as bundled:
+            destination.mkdir(exist_ok=True)
+            for entry in sorted(bundled.infolist(), key=lambda item: Path(item.filename).name == "llama-server.exe"):
+                name = Path(entry.filename).name
+                if entry.is_dir() or (name != "llama-server.exe" and not name.endswith(".dll") and not name.startswith("LICENSE")):
+                    continue
+                with bundled.open(entry) as source, (destination / name).open("wb") as target:
+                    shutil.copyfileobj(source, target)
+    if not (destination / "llama-server.exe").is_file():
+        raise RuntimeError("내장 번역 엔진을 준비하지 못했습니다.")
+
+
+
 def main() -> None:
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("Windows용 Python 3.12가 필요합니다.")
@@ -63,6 +87,7 @@ def main() -> None:
 
     for name, (url, checksum) in MODEL_FILES.items():
         install_model(ROOT / "models" / name, url, checksum)
+    install_engine()
     print("설치 완료. 이제 run.bat으로 실행하세요.")
 
 

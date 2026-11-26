@@ -3,15 +3,18 @@ from __future__ import annotations
 import os
 from ctypes import wintypes
 from urllib.parse import urlsplit
+from pathlib import Path
 
 import httpx
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -33,6 +36,7 @@ from app.config import (
     TARGET_LANGUAGES,
     AppConfig,
 )
+from app.embedded_engine import ENGINE_DIR, MODEL_DIR, download_model, model_available, model_manifest, model_path
 from app.overlay import RegionOutlineWindow, RegionSelectorOverlay, TranslationOverlayWindow
 from app.pipeline import PipelineResult
 from pywintypes import error as WindowsCredentialError
@@ -48,6 +52,22 @@ HOTKEY_FORCE_REFRESH = 3
 OLLAMA_CLOUD_URL = "https://ollama.com"
 
 
+class ModelDownloadThread(QThread):
+    progress = Signal(int)
+    failed = Signal(str)
+
+    def __init__(self, selection: str, parent=None) -> None:
+        super().__init__(parent)
+        self.selection = selection
+
+    def run(self) -> None:
+        try:
+            download_model(self.selection, self.progress.emit, self.isInterruptionRequested)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.failed.emit(f"모델 다운로드 실패: {exc}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -55,7 +75,11 @@ class MainWindow(QMainWindow):
         self._use_cloud = urlsplit(self.config.ollama_url).hostname == "ollama.com"
         if self.config.ollama_url and not self._use_cloud:
             self.config.local_ollama_url = self.config.ollama_url
+        self._embedded = self.config.embedded_local or not self.config.ollama_url
         self._server_models = {self._use_cloud: self.config.model_name}
+        self._model_download: ModelDownloadThread | None = None
+        self._download_error = ""
+        self._close_after_download = False
         self.overlay = TranslationOverlayWindow()
         self.overlay.set_click_through(self.config.click_through)
         self.region_outline = RegionOutlineWindow()
@@ -70,7 +94,7 @@ class MainWindow(QMainWindow):
         self._foreground_timer.setInterval(100)
         self._foreground_timer.timeout.connect(self._hide_inactive_overlay)
 
-        self.setWindowTitle("Ollama 실시간 다국어 화면 번역기")
+        self.setWindowTitle("실시간 다국어 화면 번역기")
         self.resize(560, 720)
         self._build_ui()
         self._apply_dark_theme()
@@ -124,13 +148,14 @@ class MainWindow(QMainWindow):
         root.addWidget(target_group)
 
         # 2. Local Ollama AI settings
-        llm_group = QGroupBox("2. Ollama 번역 서버")
+        llm_group = QGroupBox("2. 번역 엔진")
         llm_form = QFormLayout(llm_group)
 
         self.combo_ollama_mode = QComboBox()
         self.combo_ollama_mode.addItem("로컬 Ollama", False)
         self.combo_ollama_mode.addItem("Ollama Cloud", True)
-        self.combo_ollama_mode.setCurrentIndex(int(self._use_cloud))
+        self.combo_ollama_mode.addItem("내장 로컬 엔진", "embedded")
+        self.combo_ollama_mode.setCurrentIndex(2 if self._embedded else int(self._use_cloud))
         self.combo_ollama_mode.currentIndexChanged.connect(self._on_ollama_mode_changed)
         self.edit_ollama_url = QLineEdit(
             OLLAMA_CLOUD_URL if self._use_cloud else self.config.local_ollama_url
@@ -143,12 +168,16 @@ class MainWindow(QMainWindow):
         )
         self.edit_ollama_url.textChanged.connect(self._on_ollama_url_changed)
         self.edit_ollama_key.returnPressed.connect(self._connect_ollama)
-        key_row = QHBoxLayout()
+        self.ollama_key_controls = QWidget()
+        key_row = QHBoxLayout(self.ollama_key_controls)
+        key_row.setContentsMargins(0, 0, 0, 0)
         key_row.addWidget(self.edit_ollama_key, 1)
         self.btn_delete_key = QPushButton("저장된 키 삭제")
         self.btn_delete_key.clicked.connect(self._delete_ollama_key)
         key_row.addWidget(self.btn_delete_key)
-        model_row = QHBoxLayout()
+        self.ollama_model_controls = QWidget()
+        model_row = QHBoxLayout(self.ollama_model_controls)
+        model_row.setContentsMargins(0, 0, 0, 0)
         self.combo_models = QComboBox()
         self.combo_models.setEditable(True)
         self.combo_models.setEditText(self.config.model_name)
@@ -177,10 +206,38 @@ class MainWindow(QMainWindow):
         self.combo_detection_mode.setCurrentText(self.config.detection_mode)
         self.combo_detection_mode.currentTextChanged.connect(self._on_live_setting_changed)
 
+        self.embedded_model_controls = QWidget()
+        embedded_row = QHBoxLayout(self.embedded_model_controls)
+        embedded_row.setContentsMargins(0, 0, 0, 0)
+        self.combo_embedded_model = QComboBox()
+        self._populate_embedded_models(self.config.embedded_model)
+        self.combo_embedded_model.currentIndexChanged.connect(self._sync_translation_backend)
+        embedded_row.addWidget(self.combo_embedded_model, 1)
+        self.btn_pick_model = QPushButton("GGUF 파일 선택")
+        self.btn_pick_model.clicked.connect(self._pick_embedded_model)
+        embedded_row.addWidget(self.btn_pick_model)
+        self.btn_download_model = QPushButton("모델 다운로드")
+        self.btn_download_model.clicked.connect(self._toggle_model_download)
+        embedded_row.addWidget(self.btn_download_model)
+
+        self.embedded_folder_controls = QWidget()
+        folder_row = QHBoxLayout(self.embedded_folder_controls)
+        folder_row.setContentsMargins(0, 0, 0, 0)
+        self.edit_model_folder = QLineEdit(str(MODEL_DIR))
+        self.edit_model_folder.setReadOnly(True)
+        self.edit_model_folder.setToolTip(str(MODEL_DIR))
+        folder_row.addWidget(self.edit_model_folder, 1)
+        self.btn_open_model_folder = QPushButton("폴더 열기")
+        self.btn_open_model_folder.clicked.connect(self._open_model_folder)
+        folder_row.addWidget(self.btn_open_model_folder)
         llm_form.addRow("연결 방식", self.combo_ollama_mode)
-        llm_form.addRow("Ollama 주소:", self.edit_ollama_url)
-        llm_form.addRow("API 키:", key_row)
-        llm_form.addRow("Ollama AI 모델:", model_row)
+        llm_form.addRow("Ollama 주소", self.edit_ollama_url)
+        llm_form.addRow("API 키", self.ollama_key_controls)
+        llm_form.addRow("Ollama 모델", self.ollama_model_controls)
+        llm_form.addRow("내장 모델", self.embedded_model_controls)
+        llm_form.addRow("모델 폴더", self.embedded_folder_controls)
+        self.llm_form = llm_form
+        self._sync_translation_backend()
         llm_form.addRow("", self.lbl_ollama_status)
         llm_form.addRow("인식 모드:", self.combo_detection_mode)
         llm_form.addRow("원본 언어:", self.combo_source_lang)
@@ -210,11 +267,16 @@ class MainWindow(QMainWindow):
 
         font_row = QHBoxLayout()
         self.spin_min_font = QSpinBox()
-        self.spin_min_font.setRange(8, 30)
+        self.spin_min_font.setRange(1, 120)
         self.spin_min_font.setValue(self.config.min_font_size)
         self.spin_max_font = QSpinBox()
-        self.spin_max_font.setRange(14, 60)
-        self.spin_max_font.setValue(self.config.max_font_size)
+        self.spin_max_font.setRange(1, 120)
+        self.spin_max_font.setValue(max(self.config.min_font_size, self.config.max_font_size))
+        self.spin_min_font.valueChanged.connect(self._on_min_font_changed)
+        self.spin_max_font.valueChanged.connect(self._on_max_font_changed)
+        font_hint = "최소와 최대를 같게 하면 지정 크기를 사용합니다. 공간이 부족하면 글자를 줄입니다."
+        self.spin_min_font.setToolTip(font_hint)
+        self.spin_max_font.setToolTip(font_hint)
         font_row.addWidget(QLabel("최소"))
         font_row.addWidget(self.spin_min_font)
         font_row.addWidget(QLabel("최대"))
@@ -225,6 +287,7 @@ class MainWindow(QMainWindow):
         for spin in (self.spin_min_font, self.spin_max_font):
             spin.setDisabled(self.config.auto_font_size)
             self.chk_auto_font.toggled.connect(spin.setDisabled)
+        self.chk_auto_font.toggled.connect(self._on_live_setting_changed)
 
         self.chk_show_overlay = QCheckBox("번역 오버레이 표시 (단축키 F8)")
         self.chk_show_overlay.setChecked(self.config.show_overlay)
@@ -238,7 +301,7 @@ class MainWindow(QMainWindow):
         opt_form.addRow("스크롤 멈춤 대기:", self.spin_debounce)
         opt_form.addRow("화면 변화 민감도:", self.spin_diff)
         opt_form.addRow("번역 글자 크기:", self.chk_auto_font)
-        opt_form.addRow("수동 크기 범위:", font_row)
+        opt_form.addRow("수동 크기 범위 (px)", font_row)
         opt_form.addRow(self.chk_show_overlay)
         opt_form.addRow(self.chk_click_through)
         root.addWidget(opt_group)
@@ -297,6 +360,18 @@ class MainWindow(QMainWindow):
             self.combo_detection_mode.setCurrentText(DETECTION_MODES[0])
         self._on_live_setting_changed()
 
+    def _on_min_font_changed(self, value: int) -> None:
+        if value > self.spin_max_font.value():
+            with QSignalBlocker(self.spin_max_font):
+                self.spin_max_font.setValue(value)
+        self._on_live_setting_changed()
+
+    def _on_max_font_changed(self, value: int) -> None:
+        if value < self.spin_min_font.value():
+            with QSignalBlocker(self.spin_min_font):
+                self.spin_min_font.setValue(value)
+        self._on_live_setting_changed()
+
     def _on_live_setting_changed(self, *_args) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.update_config(self._collect_config())
@@ -347,16 +422,131 @@ class MainWindow(QMainWindow):
         return raw.split("  (", 1)[0].strip()
 
     def _on_ollama_mode_changed(self) -> None:
-        self._server_models[self._use_cloud] = self._selected_model_name()
-        if not self._use_cloud:
-            self.config.local_ollama_url = self._ollama_url()
-        self._use_cloud = bool(self.combo_ollama_mode.currentData())
-        address = OLLAMA_CLOUD_URL if self._use_cloud else self.config.local_ollama_url
-        self.edit_ollama_url.setReadOnly(self._use_cloud)
-        self.edit_ollama_url.setText(address)
-        self._on_ollama_url_changed()
-        default_model = "" if self._use_cloud else AppConfig().model_name
-        self._set_ollama_models([], self._server_models.get(self._use_cloud, default_model))
+        if not self._embedded:
+            self._server_models[self._use_cloud] = self._selected_model_name()
+            if not self._use_cloud:
+                self.config.local_ollama_url = self._ollama_url()
+        selection = self.combo_ollama_mode.currentData()
+        self._embedded = selection == "embedded"
+        self._use_cloud = selection is True
+        if not self._embedded:
+            address = OLLAMA_CLOUD_URL if self._use_cloud else self.config.local_ollama_url
+            self.edit_ollama_url.setReadOnly(self._use_cloud)
+            self.edit_ollama_url.setText(address)
+            self._on_ollama_url_changed()
+            default_model = "" if self._use_cloud else AppConfig().model_name
+            self._set_ollama_models([], self._server_models.get(self._use_cloud, default_model))
+        self._sync_translation_backend()
+
+    def _populate_embedded_models(self, selected: str) -> None:
+        combo = self.combo_embedded_model
+        blocked = combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("건너뛰기", "")
+        catalog = model_manifest()
+        bundled_names = {model["name"].lower() for model in catalog.values()}
+        for key, model in catalog.items():
+            combo.addItem(model["label"], key)
+        for path in sorted(MODEL_DIR.glob("*.gguf")):
+            if path.name.lower() not in bundled_names:
+                combo.addItem(path.name, str(path))
+        if selected and combo.findData(selected) < 0 and Path(selected).suffix.lower() == ".gguf":
+            combo.addItem(Path(selected).name, selected)
+        combo.setCurrentIndex(max(0, combo.findData(selected)))
+        combo.blockSignals(blocked)
+
+    def _selected_embedded_model(self) -> str:
+        return self.combo_embedded_model.currentData() or ""
+
+    def _pick_embedded_model(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(self, "GGUF 모델 선택", str(MODEL_DIR), "GGUF (*.gguf)")
+        if filename:
+            filename = str(Path(filename).resolve())
+            if not model_available(filename):
+                self._show_ollama_error("선택한 파일은 읽을 수 있는 GGUF 모델이 아닙니다.")
+                return
+            self._populate_embedded_models(filename)
+            self._sync_translation_backend()
+
+    def _open_model_folder(self) -> None:
+        try:
+            folder = Path(self.edit_model_folder.text())
+            if folder == MODEL_DIR:
+                folder.mkdir(parents=True, exist_ok=True)
+            if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                self._show_ollama_error("모델 폴더를 열 수 없습니다.")
+        except OSError:
+            self._show_ollama_error("모델 폴더를 만들 수 없습니다.")
+
+    def _sync_translation_backend(self) -> None:
+        for field in (self.edit_ollama_url, self.ollama_key_controls, self.ollama_model_controls):
+            self.llm_form.setRowVisible(field, not self._embedded)
+        for field in (self.embedded_model_controls, self.embedded_folder_controls):
+            self.llm_form.setRowVisible(field, self._embedded)
+        if not self._embedded:
+            return
+        selected = self._selected_embedded_model()
+        metadata = model_manifest().get(selected)
+        available = model_available(selected)
+        folder = model_path(selected).parent if selected and not metadata else MODEL_DIR
+        self.edit_model_folder.setText(str(folder))
+        self.edit_model_folder.setToolTip(str(folder))
+        self.btn_download_model.setEnabled(metadata is not None and not available)
+        if not selected:
+            self.lbl_ollama_status.setText("다운로드를 건너뛰었습니다. 번역할 때 모델을 선택하세요.")
+        elif available:
+            self.lbl_ollama_status.setText(f"{model_path(selected).name} · 준비 완료")
+        elif metadata:
+            size = metadata["bytes"] / 1e9
+            self.lbl_ollama_status.setText(f"{metadata['label']} · 다운로드 {size:.2f} GB")
+        else:
+            self.lbl_ollama_status.setText("선택한 GGUF 파일을 찾을 수 없습니다.")
+        self.lbl_ollama_status.setStyleSheet("color: #9aa4b2; font-size: 11px;")
+
+    def _toggle_model_download(self) -> None:
+        if self._model_download is not None:
+            self._model_download.requestInterruption()
+            self.btn_download_model.setEnabled(False)
+            self.lbl_ollama_status.setText("다운로드를 취소하는 중…")
+            return
+        selected = self._selected_embedded_model()
+        if selected not in model_manifest() or model_available(selected):
+            return
+        self._download_error = ""
+        job = ModelDownloadThread(selected, self)
+        self._model_download = job
+        job.progress.connect(self._on_model_progress)
+        job.failed.connect(self._on_model_failed)
+        job.finished.connect(self._on_model_download_finished)
+        self.combo_ollama_mode.setEnabled(False)
+        self.combo_embedded_model.setEnabled(False)
+        self.btn_pick_model.setEnabled(False)
+        self.btn_start.setEnabled(False)
+        self.btn_download_model.setText("다운로드 취소")
+        self.lbl_ollama_status.setText("모델 다운로드 준비 중…")
+        job.start()
+
+    def _on_model_progress(self, percent: int) -> None:
+        if self._model_download and not self._model_download.isInterruptionRequested():
+            self.lbl_ollama_status.setText(f"모델 다운로드 중 · {percent}%")
+
+    def _on_model_failed(self, message: str) -> None:
+        self._download_error = message
+
+    def _on_model_download_finished(self) -> None:
+        if self._model_download is not None:
+            self._model_download.deleteLater()
+            self._model_download = None
+        self.btn_download_model.setText("모델 다운로드")
+        self.combo_ollama_mode.setEnabled(True)
+        self.combo_embedded_model.setEnabled(True)
+        self.btn_pick_model.setEnabled(True)
+        self.btn_start.setEnabled(True)
+        self._sync_translation_backend()
+        if self._download_error:
+            self._show_ollama_error(self._download_error)
+        if self._close_after_download:
+            self.close()
 
     def _ollama_url(self) -> str:
         return ollama_base_url(self.edit_ollama_url.text())
@@ -511,10 +701,13 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText("새 감시 영역을 선택하세요.")
 
     def _collect_config(self) -> AppConfig:
-        self.config.ollama_url = self._ollama_url()
-        if not self._use_cloud:
-            self.config.local_ollama_url = self.config.ollama_url
-        self.config.model_name = self._selected_model_name() or "huihui_ai/gemma-4-abliterated:e2b"
+        self.config.embedded_local = self._embedded
+        self.config.embedded_model = self._selected_embedded_model()
+        if not self._embedded:
+            self.config.ollama_url = self._ollama_url()
+            if not self._use_cloud:
+                self.config.local_ollama_url = self.config.ollama_url
+            self.config.model_name = self._selected_model_name() or AppConfig().model_name
         self.config.detection_mode = self.combo_detection_mode.currentText()
         self.config.source_language = self.combo_source_lang.currentText()
         self.config.target_language = self.combo_target_lang.currentText().strip() or "한국어"
@@ -531,12 +724,20 @@ class MainWindow(QMainWindow):
         return self.config
 
     def _start_monitoring(self) -> None:
-        if not self._ollama_url():
-            self._show_ollama_error("Ollama 서버 주소를 입력하세요.")
-            self.edit_ollama_url.setFocus()
-            return
-        if self.edit_ollama_key.text().strip() and not self._refresh_models():
-            return
+        if self._embedded:
+            if not (ENGINE_DIR / "llama-server.exe").is_file():
+                self._show_ollama_error("내장 번역 엔진을 찾을 수 없습니다. 배포 ZIP 전체를 풀어 주세요.")
+                return
+            if not model_available(self._selected_embedded_model()):
+                self._show_ollama_error("준비된 모델을 선택하거나 모델 다운로드를 눌러 주세요.")
+                return
+        else:
+            if not self._ollama_url():
+                self._show_ollama_error("Ollama 서버 주소를 입력하세요.")
+                self.edit_ollama_url.setFocus()
+                return
+            if self.edit_ollama_key.text().strip() and not self._refresh_models():
+                return
         cfg = self._collect_config()
         if self.chk_watch_window.isChecked():
             hwnd = self.combo_windows.currentData()
@@ -574,6 +775,9 @@ class MainWindow(QMainWindow):
 
         self.combo_ollama_mode.setEnabled(False)
         self.edit_ollama_url.setEnabled(False)
+        self.combo_embedded_model.setEnabled(False)
+        self.btn_pick_model.setEnabled(False)
+        self.btn_download_model.setEnabled(False)
         self.chk_watch_window.setEnabled(False)
         self.chk_watch_region.setEnabled(False)
         self.btn_start.setEnabled(False)
@@ -595,6 +799,10 @@ class MainWindow(QMainWindow):
         self.overlay.hide()
         self.combo_ollama_mode.setEnabled(True)
         self.edit_ollama_url.setEnabled(True)
+        self.combo_embedded_model.setEnabled(True)
+        self.btn_pick_model.setEnabled(True)
+        if self._embedded:
+            self._sync_translation_backend()
         self.chk_watch_window.setEnabled(True)
         self.chk_watch_region.setEnabled(True)
         self.btn_start.setEnabled(True)
@@ -660,8 +868,9 @@ class MainWindow(QMainWindow):
 
         lines = []
         t = result.timings_ms
+        model = model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
         lines.append(
-            f"[처리 시간 · {self.config.model_name}] Detect {t.get('detect', 0):.0f}ms | OCR {t.get('ocr', 0):.0f}ms | "
+            f"[처리 시간 · {model}] Detect {t.get('detect', 0):.0f}ms | OCR {t.get('ocr', 0):.0f}ms | "
             f"AI {t.get('translate', 0):.0f}ms | LaMa {t.get('inpaint', 0):.0f}ms | Render {t.get('render', 0):.0f}ms"
         )
         for idx, b in enumerate(result.blocks, start=1):
@@ -715,6 +924,11 @@ class MainWindow(QMainWindow):
         return super().nativeEvent(eventType, message)
 
     def closeEvent(self, event) -> None:
+        if self._model_download is not None:
+            self._close_after_download = True
+            self._model_download.requestInterruption()
+            event.ignore()
+            return
         self._unregister_hotkeys()
         self._stop_monitoring()
         self._collect_config()

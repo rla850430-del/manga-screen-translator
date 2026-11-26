@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+import httpx
+import truststore
+
+from app.config import CONFIG_PATH, PROJECT_ROOT
+
+ENGINE_DIR = PROJECT_ROOT / "llama-engine"
+MANIFEST_PATH = PROJECT_ROOT / "embedded-model.json"
+MODEL_DIR = CONFIG_PATH.parent / "translation-models"
+
+
+def model_manifest() -> dict:
+    return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def model_path(selection: str = "qwen") -> Path:
+    metadata = model_manifest().get(selection)
+    if metadata:
+        return MODEL_DIR / metadata["name"]
+    return Path(selection) if selection else MODEL_DIR
+
+
+def model_available(selection: str = "qwen") -> bool:
+    if not selection:
+        return False
+    try:
+        target = model_path(selection)
+        metadata = model_manifest().get(selection)
+        if metadata and target.stat().st_size != metadata["bytes"]:
+            return False
+        if target.suffix.lower() != ".gguf":
+            return False
+        with target.open("rb") as file:
+            return file.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
+def download_model(selection: str, progress: Callable[[int], None], cancelled: Callable[[], bool]) -> None:
+    metadata = model_manifest()[selection]
+    target = model_path(selection)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    received = 0
+    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".part", delete=False) as temporary:
+        partial = Path(temporary.name)
+    try:
+        with httpx.stream(
+            "GET", metadata["url"], follow_redirects=True, timeout=httpx.Timeout(30, read=30),
+            verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ) as response, partial.open("wb") as output:
+            response.raise_for_status()
+            percent = -1
+            for chunk in response.iter_bytes(1024 * 1024):
+                if cancelled():
+                    return
+                received += len(chunk)
+                if received > metadata["bytes"]:
+                    raise RuntimeError("다운로드한 모델 크기가 예상보다 큽니다.")
+                digest.update(chunk)
+                output.write(chunk)
+                next_percent = received * 100 // metadata["bytes"]
+                if next_percent != percent:
+                    percent = next_percent
+                    progress(percent)
+        if received != metadata["bytes"] or digest.hexdigest() != metadata["sha256"]:
+            raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
+        if not cancelled():
+            partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+class EmbeddedEngine:
+    """Own one authenticated llama.cpp server on an ephemeral loopback port."""
+
+    def __init__(self, model_selection: str = "qwen") -> None:
+        self._model_selection = model_selection
+        self._process: subprocess.Popen | None = None
+        self._url = ""
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._key = secrets.token_hex(24)
+        self._headers = {"Authorization": f"Bearer {self._key}"}
+
+    def _start(self) -> None:
+        with self._lock:
+            if self._closed.is_set():
+                raise RuntimeError("내장 번역 엔진이 중지되었습니다.")
+            if self._process is not None and self._process.poll() is None:
+                return
+            if not model_available(self._model_selection):
+                raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
+            binary = ENGINE_DIR / "llama-server.exe"
+            if not binary.is_file():
+                raise RuntimeError("내장 번역 엔진 파일을 찾을 수 없습니다.")
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            self._url = f"http://127.0.0.1:{port}"
+            self._process = subprocess.Popen(
+                [
+                    str(binary), "--model", str(model_path(self._model_selection)), "--host", "127.0.0.1",
+                    "--port", str(port), "--api-key", self._key, "--ctx-size", "8192",
+                    "--parallel", "1", "--threads", str(min(6, os.cpu_count() or 1)),
+                    "--n-gpu-layers", "0", "--reasoning", "off", "--no-webui",
+                ],
+                cwd=ENGINE_DIR,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            process = self._process
+        with httpx.Client(trust_env=False, verify=False, timeout=1) as client:
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and not self._closed.is_set():
+                if process.poll() is not None:
+                    raise RuntimeError(f"내장 번역 엔진을 시작하지 못했습니다 ({process.returncode}).")
+                try:
+                    response = client.get(f"{self._url}/health", headers=self._headers)
+                    if response.is_success:
+                        return
+                except httpx.RequestError:
+                    pass
+                self._closed.wait(0.2)
+        self.close()
+        raise RuntimeError("내장 번역 엔진 준비가 끝나지 않았습니다.")
+
+    def chat(self, messages: list[dict], *, json_result: bool) -> str:
+        self._start()
+        body = {"messages": messages, "stream": False, "temperature": 0.2, "max_tokens": 1024 if json_result else 256}
+        if json_result:
+            body["response_format"] = {"type": "json_object"}
+        with httpx.Client(trust_env=False, verify=False, timeout=90) as client:
+            response = client.post(f"{self._url}/v1/chat/completions", json=body, headers=self._headers)
+            response.raise_for_status()
+            return response.json()["choices"][0]["message"].get("content") or ""
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed.set()
+            process, self._process = self._process, None
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()

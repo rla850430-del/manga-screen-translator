@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from app.config import AppConfig
+from app.embedded_engine import EmbeddedEngine
 from app.ollama_connection import load_ollama_key
 from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measure_source_layout
 from app.translator import GemmaTranslator
@@ -36,9 +37,11 @@ class TranslationPipeline:
         self.manga_ocr: MangaOCREngine | None = None
         self.rapid_ocrs: dict[str, RapidOCREngine] = {}
         self.inpainter: LamaInpainter | None = None
+        self.embedded = EmbeddedEngine(config.embedded_model) if config.embedded_local else None
         self.translator = GemmaTranslator(
+            embedded=self.embedded,
             ollama_url=config.ollama_url,
-            api_key=load_ollama_key(config.ollama_url),
+            api_key="" if self.embedded else load_ollama_key(config.ollama_url),
             model_name=config.model_name,
             source_language=config.source_language,
             target_language=config.target_language,
@@ -70,11 +73,15 @@ class TranslationPipeline:
         self.config = config
         self.translator.update_settings(
             ollama_url=config.ollama_url,
-            api_key=load_ollama_key(config.ollama_url),
+            api_key="" if self.embedded else load_ollama_key(config.ollama_url),
             model_name=config.model_name,
             source_language=config.source_language,
             target_language=config.target_language,
         )
+
+    def close(self) -> None:
+        if self.embedded is not None:
+            self.embedded.close()
 
     def process_frame(self, bgr_img: np.ndarray) -> PipelineResult:
         self.ensure_loaded()

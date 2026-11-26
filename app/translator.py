@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.embedded_engine import EmbeddedEngine
 from app.ollama_connection import authorization_headers, ollama_base_url
 
 
@@ -172,9 +173,11 @@ class GemmaTranslator:
         target_language: str = "한국어",
         cache_size: int = 512,
         api_key: str = "",
+        embedded: EmbeddedEngine | None = None,
     ) -> None:
         self.ollama_url = ollama_base_url(ollama_url)
         self.api_key = api_key
+        self.embedded = embedded
         self.model_name = model_name
         self.source_language = source_language
         self.target_language = target_language
@@ -280,24 +283,10 @@ class GemmaTranslator:
         if "gemma4" in self.model_name.lower().replace("-", ""):
             request_body["think"] = False
 
-        try:
-            with _ollama_client(self.ollama_url, timeout=60.0) as client:
-                resp = client.post(
-                    f"{self.ollama_url}/api/chat", json=request_body,
-                    headers=authorization_headers(self.ollama_url, self.api_key),
-                )
-                resp.raise_for_status()
-                data = resp.json()
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (401, 403):
-                raise RuntimeError(
-                    "Ollama 번역 인증 실패 · 서버 주소, API 키와 모델 접근 권한을 확인하세요."
-                ) from exc
-            raise RuntimeError(f"Ollama 요청 실패 ({self.model_name}): {exc}") from exc
-        except Exception as exc:
-            raise RuntimeError(f"Ollama 요청 실패 ({self.model_name}): {exc}") from exc
-
-        content = data.get("message", {}).get("content", "")
+        if self.embedded is not None:
+            content = self.embedded.chat(request_body["messages"], json_result=True)
+        else:
+            content = self._request_ollama_batch(request_body)
         parsed = _extract_json_object(content)
 
         if parsed:
@@ -315,6 +304,26 @@ class GemmaTranslator:
                     self._put_cached(raw_list[idx], results[idx])
 
         return results
+
+    def _request_ollama_batch(self, request_body: dict) -> str:
+        try:
+            with _ollama_client(self.ollama_url, timeout=60.0) as client:
+                resp = client.post(
+                    f"{self.ollama_url}/api/chat", json=request_body,
+                    headers=authorization_headers(self.ollama_url, self.api_key),
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                raise RuntimeError(
+                    "Ollama 번역 인증 실패 · 서버 주소, API 키와 모델 접근 권한을 확인하세요."
+                ) from exc
+            raise RuntimeError(f"Ollama 요청 실패 ({self.model_name}): {exc}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"Ollama 요청 실패 ({self.model_name}): {exc}") from exc
+
+        return data.get("message", {}).get("content", "")
 
     def _translate_single_fallback(self, text: str) -> str:
         src_desc = _describe_source_language(self.source_language)
@@ -335,6 +344,9 @@ class GemmaTranslator:
         }
         if "gemma4" in self.model_name.lower().replace("-", ""):
             body["think"] = False
+
+        if self.embedded is not None:
+            return _strip_thinking(self.embedded.chat(body["messages"], json_result=False)) or text.strip()
 
         try:
             with _ollama_client(self.ollama_url, timeout=30.0) as client:

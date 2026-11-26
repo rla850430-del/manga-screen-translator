@@ -9,3 +9,5 @@ __pycache__/
 tests/out_*.png
 .env
 .env.*
+/llama-engine/
+/translation-models/

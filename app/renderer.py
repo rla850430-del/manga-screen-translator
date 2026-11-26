@@ -175,6 +175,7 @@ def _draw_vertical_text(
     font_path: str,
     bounds: tuple[int, int, int, int],
     center: tuple[float, float],
+    min_size: int,
     max_size: int,
     source_glyph_size: float | None,
     fg_color: tuple[int, int, int],
@@ -184,7 +185,7 @@ def _draw_vertical_text(
     paragraphs = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
     characters = set("".join(paragraphs)) - {" "}
     best = None
-    lo, hi = 1, max_size
+    lo, hi = min_size, max_size
     while lo <= hi:
         size = (lo + hi) // 2
         font = ImageFont.truetype(font_path, size)
@@ -215,6 +216,11 @@ def _draw_vertical_text(
             hi = size - 1
 
     if best is None:
+        if min_size > 1:
+            _draw_vertical_text(
+                draw, text, font_path, bounds, center, 1, min_size - 1,
+                source_glyph_size, fg_color, stroke_color,
+            )
         return
 
     font, stroke, boxes, columns, row_pitch, col_pitch, glyph_w, glyph_h, width, height = best
@@ -353,7 +359,7 @@ def build_overlay_patch(
         if blk.vertical:
             _draw_vertical_text(
                 draw, blk.translated_text, resolved_font, (x1, y1, x2, y2),
-                (cx, cy), max_size, glyph_size, fg_color, stroke_color,
+                (cx, cy), min_size, max_size, glyph_size, fg_color, stroke_color,
             )
             continue
 

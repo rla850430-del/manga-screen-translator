@@ -63,6 +63,8 @@ class AppConfig:
     show_overlay: bool = True
     use_gpu: bool = True
     auto_font_size: bool = True
+    embedded_local: bool = False
+    embedded_model: str = ""
     show_region_outline: bool = True
     local_ollama_url: str = "http://localhost:11434"
 

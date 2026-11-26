@@ -10,6 +10,8 @@ $Python = (Resolve-Path -LiteralPath $Python).Path
 & $Python -c 'import sys; sys.exit(0 if (3, 12, 1) <= sys.version_info[:3] < (3, 13) else 1)'
 if ($LASTEXITCODE -ne 0) { throw "The Windows build requires Python 3.12.1 or newer within 3.12." }
 $models = Join-Path $PSScriptRoot 'models'
+$engine = Join-Path $PSScriptRoot 'llama-engine/llama-server.exe'
+if (!(Test-Path -LiteralPath $engine)) { throw "Run setup.bat to prepare the built-in engine." }
 $verified = @{
     'big-lama.pt' = '344C77BBCB158F17DD143070D1E789F38A66C04202311AE3A258EF66667A9EA9'
     'comictextdetector.pt' = '1F90FA60AEEB1EB82E2AC1167A66BF139A8A61B8780ACD351EAD55268540CCCB'
@@ -26,6 +28,8 @@ $argsForBuild = @(
     '--name', 'MangaScreenTranslator', '--distpath', $Destination,
     '--workpath', $BuildDirectory, '--specpath', $BuildDirectory,
     '--add-data', "$PSScriptRoot/third_party;third_party",
+    '--add-data', "$PSScriptRoot/llama-engine;llama-engine",
+    '--add-data', "$PSScriptRoot/embedded-model.json;.",
     '--collect-all', 'rapidocr',
     '--collect-data', 'manga_ocr',
     '--collect-data', 'unidic_lite',
@@ -58,6 +62,8 @@ foreach ($name in $verified.Keys) {
     Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $app '_internal/models')
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $app
+New-Item -ItemType Directory -Path (Join-Path $app 'docs') -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/USER_GUIDE.md') -Destination (Join-Path $app 'docs')
 # Manga OCR opens an example image at startup. Ship a synthetic warm-up image.
 $example = Join-Path $app '_internal/manga_ocr/assets/example.jpg'
 & $Python -c 'import sys; from PIL import Image, ImageDraw; im = Image.new("RGB", (160, 64), "white"); ImageDraw.Draw(im).text((12, 24), "OCR warm up", fill="black"); im.save(sys.argv[1])' $example

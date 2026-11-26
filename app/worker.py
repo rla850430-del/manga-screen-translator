@@ -64,6 +64,7 @@ class MonitorWorker(QThread):
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._pipeline.close()
 
     def _current_target(self) -> tuple[str, int | None, Rect | None, AppConfig, bool, bool]:
         with self._lock:
@@ -158,7 +159,7 @@ class MonitorWorker(QThread):
 
                 if force or (dirty and settled and diff_processed >= cfg.diff_threshold):
                     dirty = False
-                    self.status_changed.emit("텍스트 감지 · OCR · Gemma 번역 · LaMa 복원 중...")
+                    self.status_changed.emit("텍스트 감지 · OCR · 번역 · LaMa 복원 중...")
                     try:
                         result = self._pipeline.process_frame(frame)
                         with self._lock:
@@ -177,6 +178,8 @@ class MonitorWorker(QThread):
                             f"감시 중 · {len(result.blocks)}개 말풍선 번역 완료 ({total_ms:.0f}ms)"
                         )
                     except Exception as exc:
+                        if self._stop_event.is_set():
+                            break
                         self.error_occurred.emit(f"번역 파이프라인 오류: {exc}")
                         self.status_changed.emit("오류 발생 (감시 계속 중)")
 
@@ -184,4 +187,5 @@ class MonitorWorker(QThread):
         except Exception as exc:
             self.error_occurred.emit(f"워커 치명적 오류: {exc}")
         finally:
+            self._pipeline.close()
             capturer.close()
