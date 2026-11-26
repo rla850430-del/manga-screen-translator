@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 import types
 from dataclasses import dataclass
@@ -174,44 +175,60 @@ class MangaOCREngine:
         rgb = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
 
-        for blk in blocks:
-            text_parts: list[str] = []
-            if len(blk.lines) > 1:
-                if blk.vertical:
-                    sorted_lines = sorted(
-                        blk.lines,
-                        key=lambda pts: -float(np.mean(pts.reshape(-1, 2)[:, 0])),
-                    )
-                else:
-                    sorted_lines = sorted(
-                        blk.lines,
-                        key=lambda pts: float(np.mean(pts.reshape(-1, 2)[:, 1])),
-                    )
-
-                for poly in sorted_lines:
-                    pts = poly.reshape(-1, 2)
-                    lx1, ly1 = int(pts[:, 0].min()) - 4, int(pts[:, 1].min()) - 4
-                    lx2, ly2 = int(pts[:, 0].max()) + 4, int(pts[:, 1].max()) + 4
-                    lx1, ly1, lx2, ly2 = _clamp_box(lx1, ly1, lx2, ly2, w, h)
-                    if (lx2 - lx1) < 8 or (ly2 - ly1) < 8:
-                        continue
-                    crop = Image.fromarray(rgb[ly1:ly2, lx1:lx2])
-                    t = self._mocr(crop).strip()
-                    if t:
-                        text_parts.append(t)
-
-            if not text_parts:
+        parts: list[list[str]] = [[] for _ in blocks]
+        crops: list[tuple[int, Image.Image]] = []
+        for index, block in enumerate(blocks):
+            if len(block.lines) <= 1:
+                continue
+            axis = 0 if block.vertical else 1
+            ordered_lines = sorted(
+                block.lines,
+                key=lambda poly: float(np.mean(poly.reshape(-1, 2)[:, axis])),
+                reverse=block.vertical,
+            )
+            for poly in ordered_lines:
+                points = poly.reshape(-1, 2)
                 x1, y1, x2, y2 = _clamp_box(
-                    blk.xyxy[0] - 4, blk.xyxy[1] - 4, blk.xyxy[2] + 4, blk.xyxy[3] + 4, w, h
+                    int(points[:, 0].min()) - 4, int(points[:, 1].min()) - 4,
+                    int(points[:, 0].max()) + 4, int(points[:, 1].max()) + 4, w, h,
                 )
-                crop = Image.fromarray(rgb[y1:y2, x1:x2])
-                t = self._mocr(crop).strip()
-                if t:
-                    text_parts.append(t)
+                if x2 - x1 >= 8 and y2 - y1 >= 8:
+                    crops.append((index, Image.fromarray(rgb[y1:y2, x1:x2])))
 
-            blk.text = "".join(text_parts) if blk.vertical else " ".join(text_parts)
+        self._recognize_crops(crops, parts)
+        fallback: list[tuple[int, Image.Image]] = []
+        for index, block in enumerate(blocks):
+            if not parts[index]:
+                x1, y1, x2, y2 = _clamp_box(
+                    block.xyxy[0] - 4, block.xyxy[1] - 4, block.xyxy[2] + 4, block.xyxy[3] + 4, w, h,
+                )
+                fallback.append((index, Image.fromarray(rgb[y1:y2, x1:x2])))
+        self._recognize_crops(fallback, parts)
+        for block, fragments in zip(blocks, parts):
+            block.text = ("" if block.vertical else " ").join(fragments)
+        return [block for block in blocks if _has_meaningful_text(block.text)]
 
-        return [b for b in blocks if _has_meaningful_text(b.text)]
+    def _recognize_crops(self, crops: list[tuple[int, Image.Image]], parts: list[list[str]]) -> None:
+        from manga_ocr.ocr import post_process
+
+        for start in range(0, len(crops), 4):
+            batch = crops[start:start + 4]
+            if len(batch) == 1:
+                results = [self._mocr(batch[0][1])]
+            else:
+                images = [image.convert("L").convert("RGB") for _, image in batch]
+                try:
+                    inputs = self._mocr.processor(images, return_tensors="pt").pixel_values
+                    tokens = self._mocr.model.generate(inputs.to(self._mocr.model.device), max_length=300)
+                    results = [
+                        post_process(text)
+                        for text in self._mocr.tokenizer.batch_decode(tokens.cpu(), skip_special_tokens=True)
+                    ]
+                except torch.OutOfMemoryError:
+                    results = [self._mocr(image) for _, image in batch]
+            for (index, _), text in zip(batch, results):
+                if text.strip():
+                    parts[index].append(text.strip())
 
 
 def _rapidocr_params_for_language(source_language: str) -> dict[str, object]:
@@ -437,11 +454,14 @@ def _group_rapidocr_lines(
 class RapidOCREngine:
     """Multilingual OCR & general text detector powered by RapidOCR (PP-OCRv5/v6 ONNX)."""
 
-    def __init__(self, source_language: str = "자동 (영·중·일·유럽어)") -> None:
+    def __init__(self, source_language: str = "자동 (영·중·일·유럽어)", *, fast_detection: bool = False) -> None:
         from rapidocr import RapidOCR
 
         self.source_language = source_language
         params = _rapidocr_params_for_language(source_language)
+        params["EngineConfig.onnxruntime.intra_op_num_threads"] = min(8, max(1, (os.cpu_count() or 2) // 2))
+        if fast_detection:
+            params.update({"Det.limit_side_len": 960, "Det.limit_type": "max"})
         self._engine = RapidOCR(params=params)
 
     def recognize_blocks(self, bgr_img: np.ndarray, blocks: list[DetectedBlock]) -> list[DetectedBlock]:

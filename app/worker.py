@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -16,6 +17,7 @@ class MonitorWorker(QThread):
     """Continuously monitors a target window or screen region and translates changed frames."""
 
     frame_translated = Signal(object, object)  # Rect, PipelineResult
+    frame_invalidated = Signal()
     rect_updated = Signal(object)  # Rect | None
     status_changed = Signal(str)
     error_occurred = Signal(str)
@@ -25,6 +27,7 @@ class MonitorWorker(QThread):
         self._config = replace(config)
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._wake = threading.Event()
         self._paused = False
         self._force_refresh = True
 
@@ -40,6 +43,7 @@ class MonitorWorker(QThread):
             self._target_hwnd = hwnd
             self._target_rect = None
             self._force_refresh = True
+            self._wake.set()
 
     def configure_region(self, rect: Rect | None) -> None:
         with self._lock:
@@ -47,27 +51,33 @@ class MonitorWorker(QThread):
             self._target_hwnd = None
             self._target_rect = rect
             self._force_refresh = True
+            self._wake.set()
 
     def update_config(self, config: AppConfig) -> None:
         with self._lock:
             self._config = replace(config)
             self._force_refresh = True
+            self._wake.set()
 
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self._paused = paused
+            self._wake.set()
         self.status_changed.emit("일시정지됨" if paused else "감시 중...")
 
     def request_refresh(self) -> None:
         with self._lock:
             self._force_refresh = True
+            self._wake.set()
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._wake.set()
         self._pipeline.close()
 
     def _current_target(self) -> tuple[str, int | None, Rect | None, AppConfig, bool, bool]:
         with self._lock:
+            self._wake.clear()
             force = self._force_refresh
             self._force_refresh = False
             return (
@@ -81,14 +91,25 @@ class MonitorWorker(QThread):
 
     def run(self) -> None:
         capturer = ScreenCapturer()
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="screen-analysis")
+        pending: Future[PipelineResult | None] | None = None
+        obsolete = threading.Event()
         last_seen_frame: np.ndarray | None = None
-        last_processed_frame: np.ndarray | None = None
+        reference_frame: np.ndarray | None = None
         last_rect: Rect | None = None
         last_target = None
         waiting_for_window = False
-        dirty = False
+        dirty = True
+        refresh = False
         last_change_ts = 0.0
         pipeline_config = self._pipeline.config
+
+        def invalidate() -> None:
+            nonlocal reference_frame
+            obsolete.set()
+            if reference_frame is not None:
+                reference_frame = None
+                self.frame_invalidated.emit()
 
         try:
             self.status_changed.emit("AI 모델 로드 중 (최초 1회)...")
@@ -97,14 +118,17 @@ class MonitorWorker(QThread):
 
             while not self._stop_event.is_set():
                 mode, hwnd, static_rect, cfg, paused, force = self._current_target()
-                if cfg is not pipeline_config:
-                    self._pipeline.update_config(cfg)
-                    pipeline_config = cfg
+                if self._stop_event.is_set():
+                    break
+                refresh |= force
+                if force:
+                    invalidate()
 
                 target = (mode, hwnd, static_rect)
                 if target != last_target:
+                    invalidate()
                     last_rect = None
-                    last_seen_frame = last_processed_frame = None
+                    last_seen_frame = None
                     last_target = target
 
                 if hwnd:
@@ -114,78 +138,100 @@ class MonitorWorker(QThread):
                     waiting_for_window = rect is None
                 else:
                     rect = static_rect
-                    waiting_for_window = False
 
                 if rect is None or not rect.is_valid():
+                    invalidate()
                     if last_rect is not None:
                         self.rect_updated.emit(None)
                         last_rect = None
-                    last_seen_frame = last_processed_frame = None
-                    self.msleep(150)
+                    last_seen_frame = None
+                    self._wake.wait(0.15)
                     continue
 
                 if rect != last_rect:
+                    invalidate()
                     self.rect_updated.emit(rect)
                     last_rect = rect
+                    last_seen_frame = None
                     dirty = True
                     last_change_ts = time.monotonic()
 
-                if paused and not force:
-                    self.msleep(200)
+                if paused and not refresh and pending is None:
+                    self._wake.wait(0.2)
                     continue
 
+                captured_at = time.monotonic()
                 try:
                     frame = capturer.grab_selected_window(hwnd, rect) if hwnd else capturer.grab(rect)
                 except Exception as exc:
+                    invalidate()
                     if hwnd:
                         self.rect_updated.emit(None)
                         last_rect = None
-                        last_seen_frame = last_processed_frame = None
+                        last_seen_frame = None
                     self.error_occurred.emit(f"화면 캡처 오류: {exc}")
-                    self.msleep(500)
+                    self._wake.wait(0.5)
                     continue
 
-                if hwnd and not is_foreground_window(hwnd):
+                if hwnd and (not is_foreground_window(hwnd) or get_window_rect(hwnd) != rect):
+                    invalidate()
+                    self._wake.wait(0.05)
                     continue
 
-                diff_seen = compute_frame_diff(frame, last_seen_frame)
-                if diff_seen >= cfg.diff_threshold:
+                if compute_frame_diff(frame, last_seen_frame) >= cfg.diff_threshold:
                     dirty = True
                     last_change_ts = time.monotonic()
                 last_seen_frame = frame
+                if reference_frame is not None and compute_frame_diff(frame, reference_frame) >= cfg.diff_threshold:
+                    invalidate()
+                    dirty = True
+                    last_change_ts = time.monotonic()
 
-                settled = (time.monotonic() - last_change_ts) * 1000.0 >= cfg.debounce_ms
-                diff_processed = compute_frame_diff(frame, last_processed_frame)
+                if pending is not None and pending.done():
+                    finished, pending = pending, None
+                    with self._lock:
+                        current_target = (self._mode, self._target_hwnd, self._target_rect)
+                        superseded = self._force_refresh or current_target != target
+                    if self._stop_event.is_set():
+                        break
+                    if not obsolete.is_set() and not superseded:
+                        try:
+                            result = finished.result()
+                            if result is not None:
+                                self.frame_translated.emit(rect, result)
+                                self.status_changed.emit(
+                                    f"감시 중 · {len(result.blocks)}개 말풍선 번역 완료 ({result.processing_ms:.0f}ms)"
+                                )
+                        except Exception as exc:
+                            self.error_occurred.emit(f"번역 파이프라인 오류: {exc}")
+                            self.status_changed.emit("오류 발생 (감시 계속 중)")
 
-                if force or (dirty and settled and diff_processed >= cfg.diff_threshold):
-                    dirty = False
-                    self.status_changed.emit("텍스트 감지 · OCR · 번역 · LaMa 복원 중...")
-                    try:
-                        result = self._pipeline.process_frame(frame)
-                        with self._lock:
-                            current_target = (self._mode, self._target_hwnd, self._target_rect)
-                        if (
-                            self._stop_event.is_set() or current_target != target
-                            or (hwnd and (not is_foreground_window(hwnd) or get_window_rect(hwnd) != rect))
-                        ):
-                            last_seen_frame = last_processed_frame = None
-                            dirty = True
-                            continue
-                        last_processed_frame = frame
-                        self.frame_translated.emit(rect, result)
-                        total_ms = sum(result.timings_ms.values())
-                        self.status_changed.emit(
-                            f"감시 중 · {len(result.blocks)}개 말풍선 번역 완료 ({total_ms:.0f}ms)"
-                        )
-                    except Exception as exc:
-                        if self._stop_event.is_set():
-                            break
-                        self.error_occurred.emit(f"번역 파이프라인 오류: {exc}")
-                        self.status_changed.emit("오류 발생 (감시 계속 중)")
+                settle_at = last_change_ts + cfg.debounce_ms / 1000
+                if pending is None and (refresh or (not paused and dirty and time.monotonic() >= settle_at)):
+                    if dirty and reference_frame is not None:
+                        dirty = False
+                    else:
+                        if cfg is not pipeline_config:
+                            self._pipeline.update_config(cfg)
+                            pipeline_config = cfg
+                        refresh = dirty = False
+                        reference_frame = frame
+                        obsolete = threading.Event()
+                        status = "텍스트 감지 · OCR · 번역"
+                        if not cfg.fast_text_overlay:
+                            status += " · LaMa 복원"
+                        self.status_changed.emit(f"{status} 중...")
+                        pending = pool.submit(self._pipeline.process_frame, frame, obsolete.is_set)
+                        pending.add_done_callback(lambda _: self._wake.set())
 
-                self.msleep(max(120, cfg.capture_interval_ms))
+                next_capture = captured_at + max(120, cfg.capture_interval_ms) / 1000
+                if dirty and pending is None and not paused:
+                    next_capture = min(next_capture, settle_at)
+                self._wake.wait(max(0, next_capture - time.monotonic()))
         except Exception as exc:
             self.error_occurred.emit(f"워커 치명적 오류: {exc}")
         finally:
+            obsolete.set()
             self._pipeline.close()
+            pool.shutdown(wait=True, cancel_futures=True)
             capturer.close()

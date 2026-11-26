@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 import torch
@@ -25,6 +27,8 @@ class PipelineResult:
     blocks: list[RenderedBlock]
     timings_ms: dict[str, float]
     error: str | None = None
+    processing_ms: float = 0.0
+    text_overlay: bool = False
 
 
 class TranslationPipeline:
@@ -35,9 +39,9 @@ class TranslationPipeline:
         self.device = "cuda" if (config.use_gpu and torch.cuda.is_available()) else "cpu"
         self.detector: ComicTextDetectorEngine | None = None
         self.manga_ocr: MangaOCREngine | None = None
-        self.rapid_ocrs: dict[str, RapidOCREngine] = {}
+        self.rapid_ocrs: dict[tuple[str, bool], RapidOCREngine] = {}
         self.inpainter: LamaInpainter | None = None
-        self.embedded = EmbeddedEngine(config.embedded_model) if config.embedded_local else None
+        self.embedded = EmbeddedEngine(config.embedded_model, config.embedded_compute) if config.embedded_local else None
         self.translator = GemmaTranslator(
             embedded=self.embedded,
             ollama_url=config.ollama_url,
@@ -54,9 +58,11 @@ class TranslationPipeline:
         return "일본어" in self.config.source_language and self._is_comic_mode()
 
     def _get_rapid_ocr(self, source_language: str) -> RapidOCREngine:
-        if source_language not in self.rapid_ocrs:
-            self.rapid_ocrs[source_language] = RapidOCREngine(source_language=source_language)
-        return self.rapid_ocrs[source_language]
+        fast = self.config.fast_general_ocr and not self._is_comic_mode()
+        key = (source_language, fast)
+        if key not in self.rapid_ocrs:
+            self.rapid_ocrs[key] = RapidOCREngine(source_language=source_language, fast_detection=fast)
+        return self.rapid_ocrs[key]
 
     def ensure_loaded(self) -> None:
         if self._is_comic_mode() and self.detector is None:
@@ -66,7 +72,7 @@ class TranslationPipeline:
                 self.manga_ocr = MangaOCREngine(device=self.device)
         else:
             self._get_rapid_ocr(self.config.source_language)
-        if self.inpainter is None:
+        if not self.config.fast_text_overlay and self.inpainter is None:
             self.inpainter = LamaInpainter(device=self.device)
 
     def update_config(self, config: AppConfig) -> None:
@@ -83,10 +89,11 @@ class TranslationPipeline:
         if self.embedded is not None:
             self.embedded.close()
 
-    def process_frame(self, bgr_img: np.ndarray) -> PipelineResult:
+    def process_frame(
+        self, bgr_img: np.ndarray, cancelled: Callable[[], bool] = lambda: False,
+    ) -> PipelineResult | None:
+        started = time.perf_counter()
         self.ensure_loaded()
-        assert self.inpainter is not None
-
         timings: dict[str, float] = {}
 
         if self._is_comic_mode():
@@ -97,8 +104,13 @@ class TranslationPipeline:
             )
             timings["detect"] = (time.perf_counter() - t0) * 1000.0
             if not blocks:
-                return PipelineResult(patch=None, blocks=[], timings_ms=timings)
+                return PipelineResult(
+                    patch=None, blocks=[], timings_ms=timings,
+                    processing_ms=(time.perf_counter() - started) * 1000,
+                )
 
+            if cancelled():
+                return None
             t1 = time.perf_counter()
             if self._use_manga_ocr():
                 assert self.manga_ocr is not None
@@ -111,33 +123,60 @@ class TranslationPipeline:
             t0 = time.perf_counter()
             rapid = self._get_rapid_ocr(self.config.source_language)
             mask, blocks = rapid.detect_and_recognize_general(bgr_img)
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            timings["detect"] = elapsed * 0.5
-            timings["ocr"] = elapsed * 0.5
+            timings["detect_ocr"] = (time.perf_counter() - t0) * 1000.0
 
         if not blocks:
-            return PipelineResult(patch=None, blocks=[], timings_ms=timings)
+            return PipelineResult(
+                patch=None, blocks=[], timings_ms=timings,
+                processing_ms=(time.perf_counter() - started) * 1000,
+            )
 
-        t2 = time.perf_counter()
-        translated_list = self.translator.translate_batch([b.text for b in blocks])
-        timings["translate"] = (time.perf_counter() - t2) * 1000.0
+        if cancelled():
+            return None
+        texts = [block.text for block in blocks]
 
-        h, w = bgr_img.shape[:2]
-        block_roi_mask = np.zeros((h, w), dtype=np.uint8)
-        for blk in blocks:
-            x1, y1, x2, y2 = blk.xyxy
-            block_roi_mask[max(0, y1 - 10):min(h, y2 + 10), max(0, x1 - 10):min(w, x2 + 10)] = 255
-        filtered_mask = np.bitwise_and(mask, block_roi_mask)
+        def translate() -> tuple[list[str], float]:
+            start = time.perf_counter()
+            return self.translator.translate_batch(texts), (time.perf_counter() - start) * 1000
 
-        t3 = time.perf_counter()
-        inpainted_bgr, eff_mask = self.inpainter.inpaint(
-            bgr_img,
-            filtered_mask,
-            dilate_px=self.config.mask_dilate,
-            roi_padding=self.config.inpaint_padding,
-        )
-        timings["inpaint"] = (time.perf_counter() - t3) * 1000.0
+        if self.config.fast_text_overlay:
+            translated_list, timings["translate"] = translate()
+            if cancelled():
+                return None
+            text_blocks = [
+                RenderedBlock(blk.xyxy, blk.text, tr, blk.vertical, blk.fg_rgb, blk.bg_rgb)
+                for blk, tr in zip(blocks, translated_list)
+            ]
+            return PipelineResult(
+                patch=None, blocks=text_blocks, timings_ms=timings, text_overlay=True,
+                processing_ms=(time.perf_counter() - started) * 1000,
+            )
 
+        assert self.inpainter is not None
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation") as pool:
+            translation = pool.submit(translate)
+            t3 = time.perf_counter()
+            h, w = bgr_img.shape[:2]
+            block_roi_mask = np.zeros((h, w), dtype=np.uint8)
+            for blk in blocks:
+                x1, y1, x2, y2 = blk.xyxy
+                block_roi_mask[max(0, y1 - 10):min(h, y2 + 10), max(0, x1 - 10):min(w, x2 + 10)] = 255
+            filtered_mask = np.bitwise_and(mask, block_roi_mask)
+
+            if cancelled():
+                return None
+            inpainted_bgr, eff_mask = self.inpainter.inpaint(
+                bgr_img,
+                filtered_mask,
+                dilate_px=self.config.mask_dilate,
+                roi_padding=self.config.inpaint_padding,
+            )
+            timings["inpaint"] = (time.perf_counter() - t3) * 1000.0
+            translated_list, timings["translate"] = translation.result()
+
+        if cancelled():
+            return None
+        t4 = time.perf_counter()
         rendered_blocks = [
             RenderedBlock(
                 xyxy=blk.xyxy,
@@ -154,7 +193,6 @@ class TranslationPipeline:
             for blk, tr in zip(blocks, translated_list)
         ]
 
-        t4 = time.perf_counter()
         patch = build_overlay_patch(
             inpainted_bgr=inpainted_bgr,
             text_mask=eff_mask,
@@ -167,4 +205,7 @@ class TranslationPipeline:
         )
         timings["render"] = (time.perf_counter() - t4) * 1000.0
 
-        return PipelineResult(patch=patch, blocks=rendered_blocks, timings_ms=timings)
+        return PipelineResult(
+            patch=patch, blocks=rendered_blocks, timings_ms=timings,
+            processing_ms=(time.perf_counter() - started) * 1000,
+        )

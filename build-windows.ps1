@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$Python,
     [string]$Destination = "$PSScriptRoot\dist",
@@ -11,7 +11,8 @@ $Python = (Resolve-Path -LiteralPath $Python).Path
 if ($LASTEXITCODE -ne 0) { throw "The Windows build requires Python 3.12.1 or newer within 3.12." }
 $models = Join-Path $PSScriptRoot 'models'
 $engine = Join-Path $PSScriptRoot 'llama-engine/llama-server.exe'
-if (!(Test-Path -LiteralPath $engine)) { throw "Run setup.bat to prepare the built-in engine." }
+$vulkan = Join-Path $PSScriptRoot 'llama-engine-vulkan/llama-server.exe'
+if (!(Test-Path -LiteralPath $engine) -or !(Test-Path -LiteralPath $vulkan)) { throw "Run setup.bat to prepare the built-in engine." }
 $verified = @{
     'big-lama.pt' = '344C77BBCB158F17DD143070D1E789F38A66C04202311AE3A258EF66667A9EA9'
     'comictextdetector.pt' = '1F90FA60AEEB1EB82E2AC1167A66BF139A8A61B8780ACD351EAD55268540CCCB'
@@ -29,6 +30,7 @@ $argsForBuild = @(
     '--workpath', $BuildDirectory, '--specpath', $BuildDirectory,
     '--add-data', "$PSScriptRoot/third_party;third_party",
     '--add-data', "$PSScriptRoot/llama-engine;llama-engine",
+    '--add-data', "$PSScriptRoot/llama-engine-vulkan;llama-engine-vulkan",
     '--add-data', "$PSScriptRoot/embedded-model.json;.",
     '--collect-all', 'rapidocr',
     '--collect-data', 'manga_ocr',

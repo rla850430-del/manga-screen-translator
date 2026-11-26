@@ -47,13 +47,12 @@ def install_model(destination: Path, url: str, checksum: str) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
-def install_engine() -> None:
-    destination = ROOT / "llama-engine"
+def install_engine(folder: str, variant: str, checksum: str) -> None:
+    destination = ROOT / folder
     if (destination / "llama-server.exe").is_file():
         return
 
-    url = "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip"
-    checksum = "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836"
+    url = f"https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-{variant}-x64.zip"
     with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
         archive = Path(temporary) / "llama-engine.zip"
         install_model(archive, url, checksum)
@@ -87,7 +86,8 @@ def main() -> None:
 
     for name, (url, checksum) in MODEL_FILES.items():
         install_model(ROOT / "models" / name, url, checksum)
-    install_engine()
+    install_engine("llama-engine", "cpu", "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836")
+    install_engine("llama-engine-vulkan", "vulkan", "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22")
     print("설치 완료. 이제 run.bat으로 실행하세요.")
 
 

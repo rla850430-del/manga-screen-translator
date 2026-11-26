@@ -51,7 +51,7 @@ def main() -> int:
                 import time
 
                 for selection in os.environ.get("MANGA_TRANSLATOR_TEST_MODELS", "qwen").split(","):
-                    engine = EmbeddedEngine(selection)
+                    engine = EmbeddedEngine(selection, os.environ.get("MANGA_TRANSLATOR_TEST_COMPUTE", "auto"))
                     try:
                         translator = GemmaTranslator(embedded=engine)
                         started = time.monotonic()
@@ -61,7 +61,7 @@ def main() -> int:
                         ])
                         if not all(any("가" <= ch <= "힣" for ch in text) for text in outputs):
                             raise RuntimeError(f"내장 모델 번역 실패 ({selection}): {outputs}")
-                        checks += f", {selection} Korean translation ({time.monotonic() - started:.2f}s): {outputs}"
+                        checks += f", {selection} {engine.active_backend} Korean translation ({time.monotonic() - started:.2f}s): {outputs}"
                     finally:
                         engine.close()
             smoke_output.write_text(checks, encoding="utf-8")

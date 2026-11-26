@@ -7,7 +7,7 @@ Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원�
 
 ## Windows에서 실행
 
-배포 ZIP 전체를 풀고 `MangaScreenTranslator.exe`를 실행하세요. **내장 로컬 엔진**은 Ollama 설치나 API 키 없이 CPU에서 번역합니다. 처음에는 모델을 고른 뒤 **모델 다운로드**를 누르거나 가지고 있는 **GGUF 파일**을 직접 선택하세요. 로컬 및 클라우드 Ollama 연결도 지원합니다.
+배포 ZIP 전체를 풀고 `MangaScreenTranslator.exe`를 실행하세요. **내장 로컬 엔진**은 Ollama 설치나 API 키 없이 CPU 또는 Vulkan GPU에서 번역합니다. 처음에는 모델을 고른 뒤 **모델 다운로드**를 누르거나 가지고 있는 **GGUF 파일**을 직접 선택하세요. 로컬 및 클라우드 Ollama 연결도 지원합니다.
 
 ## 소스에서 실행과 빌드
 
@@ -20,7 +20,7 @@ EXE를 빌드하려면 Python 3.12.1 이상 3.12 계열과 PyInstaller가 필요
 .\build-windows.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
-Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 엔진을 포함합니다. 사용자 설정은 Windows 로컬 앱 데이터에, API 키는 Windows 자격 증명 관리자에 저장됩니다.
+Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulkan 엔진을 포함합니다. 사용자 설정은 Windows 로컬 앱 데이터에, API 키는 Windows 자격 증명 관리자에 저장됩니다.
 
 ## 라이선스
 

@@ -17,8 +17,10 @@ import httpx
 import truststore
 
 from app.config import CONFIG_PATH, PROJECT_ROOT
+from app.local_hardware import GpuDevice, hardware_profile
 
 ENGINE_DIR = PROJECT_ROOT / "llama-engine"
+VULKAN_BINARY = PROJECT_ROOT / "llama-engine-vulkan" / "llama-server.exe"
 MANIFEST_PATH = PROJECT_ROOT / "embedded-model.json"
 MODEL_DIR = CONFIG_PATH.parent / "translation-models"
 
@@ -88,8 +90,10 @@ def download_model(selection: str, progress: Callable[[int], None], cancelled: C
 class EmbeddedEngine:
     """Own one authenticated llama.cpp server on an ephemeral loopback port."""
 
-    def __init__(self, model_selection: str = "qwen") -> None:
+    def __init__(self, model_selection: str = "qwen", compute: str = "auto") -> None:
         self._model_selection = model_selection
+        self._compute = compute
+        self.active_backend = ""
         self._process: subprocess.Popen | None = None
         self._url = ""
         self._lock = threading.Lock()
@@ -98,46 +102,67 @@ class EmbeddedEngine:
         self._headers = {"Authorization": f"Bearer {self._key}"}
 
     def _start(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            return
+        gpu = hardware_profile(VULKAN_BINARY).gpu if self._compute != "cpu" else None
+        if self._compute == "gpu" and gpu is None:
+            raise RuntimeError("내장 엔진이 사용할 수 있는 전용 Vulkan GPU를 찾지 못했습니다.")
+        if not model_available(self._model_selection):
+            raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
+        try:
+            self._start_process(gpu)
+        except (OSError, RuntimeError):
+            if self._compute != "auto" or gpu is None or self._closed.is_set():
+                raise
+            self._stop_process()
+            self._start_process(None)
+
+    def _start_process(self, gpu: GpuDevice | None) -> None:
         with self._lock:
             if self._closed.is_set():
                 raise RuntimeError("내장 번역 엔진이 중지되었습니다.")
-            if self._process is not None and self._process.poll() is None:
-                return
-            if not model_available(self._model_selection):
-                raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
-            binary = ENGINE_DIR / "llama-server.exe"
+            binary = VULKAN_BINARY if gpu else ENGINE_DIR / "llama-server.exe"
             if not binary.is_file():
                 raise RuntimeError("내장 번역 엔진 파일을 찾을 수 없습니다.")
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
             self._url = f"http://127.0.0.1:{port}"
+            device_args = (
+                ["--device", gpu.id, "--n-gpu-layers", "auto", "--fit", "on", "--fit-target", "1536"]
+                if gpu else ["--n-gpu-layers", "0"]
+            )
             self._process = subprocess.Popen(
                 [
                     str(binary), "--model", str(model_path(self._model_selection)), "--host", "127.0.0.1",
-                    "--port", str(port), "--api-key", self._key, "--ctx-size", "8192",
+                    "--port", str(port), "--api-key", self._key, "--ctx-size", "4096",
                     "--parallel", "1", "--threads", str(min(6, os.cpu_count() or 1)),
-                    "--n-gpu-layers", "0", "--reasoning", "off", "--no-webui",
+                    "--reasoning", "off", "--no-webui", *device_args,
                 ],
-                cwd=ENGINE_DIR,
+                cwd=binary.parent,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             process = self._process
-        with httpx.Client(trust_env=False, verify=False, timeout=1) as client:
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline and not self._closed.is_set():
-                if process.poll() is not None:
-                    raise RuntimeError(f"내장 번역 엔진을 시작하지 못했습니다 ({process.returncode}).")
-                try:
-                    response = client.get(f"{self._url}/health", headers=self._headers)
-                    if response.is_success:
-                        return
-                except httpx.RequestError:
-                    pass
-                self._closed.wait(0.2)
-        self.close()
-        raise RuntimeError("내장 번역 엔진 준비가 끝나지 않았습니다.")
+        try:
+            with httpx.Client(trust_env=False, verify=False, timeout=1) as client:
+                deadline = time.monotonic() + 75
+                while time.monotonic() < deadline and not self._closed.is_set():
+                    if process.poll() is not None:
+                        label = gpu.name if gpu else "CPU"
+                        raise RuntimeError(f"{label} 번역 엔진 시작 실패 ({process.returncode}).")
+                    try:
+                        response = client.get(f"{self._url}/health", headers=self._headers)
+                        if response.is_success:
+                            self.active_backend = gpu.name if gpu else "CPU"
+                            return
+                    except httpx.RequestError:
+                        pass
+                    self._closed.wait(0.2)
+            raise RuntimeError("내장 번역 엔진 준비가 끝나지 않았습니다.")
+        except Exception:
+            self._stop_process()
+            raise
 
     def chat(self, messages: list[dict], *, json_result: bool) -> str:
         self._start()
@@ -150,8 +175,11 @@ class EmbeddedEngine:
             return response.json()["choices"][0]["message"].get("content") or ""
 
     def close(self) -> None:
+        self._closed.set()
+        self._stop_process()
+
+    def _stop_process(self) -> None:
         with self._lock:
-            self._closed.set()
             process, self._process = self._process, None
             if process is not None and process.poll() is None:
                 process.terminate()

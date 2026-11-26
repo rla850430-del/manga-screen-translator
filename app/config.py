@@ -62,9 +62,12 @@ class AppConfig:
     click_through: bool = True
     show_overlay: bool = True
     use_gpu: bool = True
+    fast_text_overlay: bool = False
+    fast_general_ocr: bool = False
     auto_font_size: bool = True
     embedded_local: bool = False
     embedded_model: str = ""
+    embedded_compute: str = "auto"
     show_region_outline: bool = True
     local_ollama_url: str = "http://localhost:11434"
 

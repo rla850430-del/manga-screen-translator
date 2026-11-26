@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import time
+
 import os
+import ctypes
 from ctypes import wintypes
 from urllib.parse import urlsplit
 from pathlib import Path
@@ -8,7 +11,7 @@ from pathlib import Path
 import httpx
 
 from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -36,7 +39,8 @@ from app.config import (
     TARGET_LANGUAGES,
     AppConfig,
 )
-from app.embedded_engine import ENGINE_DIR, MODEL_DIR, download_model, model_available, model_manifest, model_path
+from app.local_hardware import hardware_profile
+from app.embedded_engine import ENGINE_DIR, MODEL_DIR, VULKAN_BINARY, download_model, model_available, model_manifest, model_path
 from app.overlay import RegionOutlineWindow, RegionSelectorOverlay, TranslationOverlayWindow
 from app.pipeline import PipelineResult
 from pywintypes import error as WindowsCredentialError
@@ -46,6 +50,8 @@ from app.translator import OllamaModelInfo, list_ollama_model_infos, verify_olla
 from app.worker import MonitorWorker
 
 WM_HOTKEY = 0x0312
+MOD_CONTROL = 0x0002
+MOD_NOREPEAT = 0x4000
 HOTKEY_TOGGLE_OVERLAY = 1
 HOTKEY_TOGGLE_PAUSE = 2
 HOTKEY_FORCE_REFRESH = 3
@@ -234,7 +240,18 @@ class MainWindow(QMainWindow):
         llm_form.addRow("Ollama 주소", self.edit_ollama_url)
         llm_form.addRow("API 키", self.ollama_key_controls)
         llm_form.addRow("Ollama 모델", self.ollama_model_controls)
+        self.combo_embedded_compute = QComboBox()
+        self.combo_embedded_compute.addItem("자동 (GPU 우선)", "auto")
+        self.combo_embedded_compute.addItem("GPU (Vulkan)", "gpu")
+        self.combo_embedded_compute.addItem("CPU", "cpu")
+        index = self.combo_embedded_compute.findData(self.config.embedded_compute)
+        self.combo_embedded_compute.setCurrentIndex(max(0, index))
+        self.combo_embedded_compute.currentIndexChanged.connect(self._sync_translation_backend)
+        self.lbl_hardware = QLabel()
+        self.lbl_hardware.setWordWrap(True)
+        llm_form.addRow("실행 장치", self.combo_embedded_compute)
         llm_form.addRow("내장 모델", self.embedded_model_controls)
+        llm_form.addRow("권장 사양", self.lbl_hardware)
         llm_form.addRow("모델 폴더", self.embedded_folder_controls)
         self.llm_form = llm_form
         self._sync_translation_backend()
@@ -300,6 +317,13 @@ class MainWindow(QMainWindow):
         opt_form.addRow("캡처 주기:", self.spin_interval)
         opt_form.addRow("스크롤 멈춤 대기:", self.spin_debounce)
         opt_form.addRow("화면 변화 민감도:", self.spin_diff)
+        self.chk_fast_text_overlay = QCheckBox("빠른 텍스트 · 배경색으로 덮기")
+        self.chk_fast_text_overlay.setChecked(self.config.fast_text_overlay)
+        opt_form.addRow("표시 방식", self.chk_fast_text_overlay)
+        self.chk_fast_general_ocr = QCheckBox("일반 화면 OCR 가속")
+        self.chk_fast_general_ocr.setChecked(self.config.fast_general_ocr)
+        self.chk_fast_general_ocr.setToolTip("일반 화면의 글자 감지 해상도를 낮춥니다. 작은 글자가 누락될 수 있습니다.")
+        opt_form.addRow("인식 속도", self.chk_fast_general_ocr)
         opt_form.addRow("번역 글자 크기:", self.chk_auto_font)
         opt_form.addRow("수동 크기 범위 (px)", font_row)
         opt_form.addRow(self.chk_show_overlay)
@@ -481,12 +505,14 @@ class MainWindow(QMainWindow):
     def _sync_translation_backend(self) -> None:
         for field in (self.edit_ollama_url, self.ollama_key_controls, self.ollama_model_controls):
             self.llm_form.setRowVisible(field, not self._embedded)
-        for field in (self.embedded_model_controls, self.embedded_folder_controls):
+        for field in (self.embedded_model_controls, self.embedded_folder_controls,
+                      self.combo_embedded_compute, self.lbl_hardware):
             self.llm_form.setRowVisible(field, self._embedded)
         if not self._embedded:
             return
         selected = self._selected_embedded_model()
         metadata = model_manifest().get(selected)
+        self._show_hardware_recommendation(metadata, selected)
         available = model_available(selected)
         folder = model_path(selected).parent if selected and not metadata else MODEL_DIR
         self.edit_model_folder.setText(str(folder))
@@ -502,6 +528,33 @@ class MainWindow(QMainWindow):
         else:
             self.lbl_ollama_status.setText("선택한 GGUF 파일을 찾을 수 없습니다.")
         self.lbl_ollama_status.setStyleSheet("color: #9aa4b2; font-size: 11px;")
+
+    def _show_hardware_recommendation(self, metadata: dict | None, selected: str) -> None:
+        profile = hardware_profile(VULKAN_BINARY)
+        compute = self.combo_embedded_compute.currentData()
+        gpu = profile.gpu
+        ram = f"RAM {profile.ram_gib:.0f}GB" if profile.ram_gib else "RAM 확인 불가"
+        gpu_info = f"{gpu.name} · 전용 VRAM {gpu.dedicated_gib:.0f}GB" if gpu else "지원 GPU 감지 안 됨"
+        lines = [f"이 PC · {ram} · {gpu_info}"]
+        if metadata:
+            ram_min = metadata["ram_gib"]
+            vram_min = metadata["vram_gib"]
+            requirements = f"권장 · RAM {ram_min}GB"
+            if compute != "cpu":
+                requirements += f" / 전용 VRAM {vram_min}GB (GPU)"
+            lines.append(requirements)
+            if compute == "gpu" and not gpu:
+                lines.append("GPU를 감지하지 못했습니다. 자동 또는 CPU를 선택하세요.")
+            elif profile.ram_gib and profile.ram_gib + 0.5 < ram_min:
+                lines.append("이 PC의 RAM이 권장 용량보다 적습니다.")
+            elif gpu and compute != "cpu" and gpu.dedicated_gib + 0.25 < vram_min:
+                lines.append("전용 VRAM이 권장 용량보다 적습니다. 느려질 수 있습니다.")
+            elif profile.ram_gib:
+                device = "CPU" if compute == "cpu" or not gpu else "GPU"
+                lines.append(f"{device} 실행 기준 권장 메모리 충족")
+        elif selected:
+            lines.append("직접 선택한 모델의 권장 사양은 모델 배포 페이지를 확인하세요.")
+        self.lbl_hardware.setText("\n".join(lines))
 
     def _toggle_model_download(self) -> None:
         if self._model_download is not None:
@@ -519,6 +572,7 @@ class MainWindow(QMainWindow):
         job.failed.connect(self._on_model_failed)
         job.finished.connect(self._on_model_download_finished)
         self.combo_ollama_mode.setEnabled(False)
+        self.combo_embedded_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
         self.btn_start.setEnabled(False)
@@ -539,6 +593,7 @@ class MainWindow(QMainWindow):
             self._model_download = None
         self.btn_download_model.setText("모델 다운로드")
         self.combo_ollama_mode.setEnabled(True)
+        self.combo_embedded_compute.setEnabled(True)
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
         self.btn_start.setEnabled(True)
@@ -703,6 +758,9 @@ class MainWindow(QMainWindow):
     def _collect_config(self) -> AppConfig:
         self.config.embedded_local = self._embedded
         self.config.embedded_model = self._selected_embedded_model()
+        self.config.embedded_compute = self.combo_embedded_compute.currentData()
+        self.config.fast_text_overlay = self.chk_fast_text_overlay.isChecked()
+        self.config.fast_general_ocr = self.chk_fast_general_ocr.isChecked()
         if not self._embedded:
             self.config.ollama_url = self._ollama_url()
             if not self._use_cloud:
@@ -753,6 +811,7 @@ class MainWindow(QMainWindow):
             self._worker = MonitorWorker(cfg)
             self._worker.frame_translated.connect(self._on_frame_translated)
             self._worker.rect_updated.connect(self._on_rect_updated)
+            self._worker.frame_invalidated.connect(self._on_frame_invalidated)
             self._worker.status_changed.connect(self._on_status_changed)
             self._worker.error_occurred.connect(self._on_error)
         else:
@@ -775,9 +834,12 @@ class MainWindow(QMainWindow):
 
         self.combo_ollama_mode.setEnabled(False)
         self.edit_ollama_url.setEnabled(False)
+        self.combo_embedded_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
         self.btn_download_model.setEnabled(False)
+        self.chk_fast_text_overlay.setEnabled(False)
+        self.chk_fast_general_ocr.setEnabled(False)
         self.chk_watch_window.setEnabled(False)
         self.chk_watch_region.setEnabled(False)
         self.btn_start.setEnabled(False)
@@ -799,10 +861,13 @@ class MainWindow(QMainWindow):
         self.overlay.hide()
         self.combo_ollama_mode.setEnabled(True)
         self.edit_ollama_url.setEnabled(True)
+        self.combo_embedded_compute.setEnabled(True)
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
         if self._embedded:
             self._sync_translation_backend()
+        self.chk_fast_text_overlay.setEnabled(True)
+        self.chk_fast_general_ocr.setEnabled(True)
         self.chk_watch_window.setEnabled(True)
         self.chk_watch_region.setEnabled(True)
         self.btn_start.setEnabled(True)
@@ -856,22 +921,41 @@ class MainWindow(QMainWindow):
         if self.chk_show_overlay.isChecked() and not self.overlay.isVisible():
             self.overlay.show()
 
+    def _on_frame_invalidated(self) -> None:
+        if self.sender() is self._worker:
+            self.overlay.clear_patch()
+            self.txt_log.clear()
+
     def _on_frame_translated(self, rect: Rect, result: PipelineResult) -> None:
-        if not self._target_is_active(rect):
+        sender = self.sender()
+        if (sender is not None and sender is not self._worker) or not self._target_is_active(rect):
             return
-        if result.patch is None:
+        display_started = time.perf_counter()
+        if result.text_overlay:
+            self.overlay.set_text(
+                rect, result.blocks, auto=self.config.auto_font_size,
+                minimum=self.config.min_font_size, maximum=self.config.max_font_size,
+            )
+        elif result.patch is None:
             self.overlay.clear_patch()
         else:
             self.overlay.set_patch(rect, result.patch)
-            if not self.chk_show_overlay.isChecked():
-                self.overlay.hide()
+        if self.chk_show_overlay.isChecked():
+            self.overlay.show()
+        else:
+            self.overlay.hide()
 
+        display_ms = (time.perf_counter() - display_started) * 1000.0
         lines = []
         t = result.timings_ms
         model = model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
+        if "detect_ocr" in t:
+            ocr_timing = f"감지·OCR {t['detect_ocr']:.0f}ms"
+        else:
+            ocr_timing = f"감지 {t.get('detect', 0):.0f}ms | OCR {t.get('ocr', 0):.0f}ms"
         lines.append(
-            f"[처리 시간 · {model}] Detect {t.get('detect', 0):.0f}ms | OCR {t.get('ocr', 0):.0f}ms | "
-            f"AI {t.get('translate', 0):.0f}ms | LaMa {t.get('inpaint', 0):.0f}ms | Render {t.get('render', 0):.0f}ms"
+            f"[처리 시간 · {model}] {ocr_timing} | "
+            f"AI {t.get('translate', 0):.0f}ms | LaMa {t.get('inpaint', 0):.0f}ms | 합성 {t.get('render', 0):.0f}ms | 화면 갱신 요청 {display_ms:.1f}ms"
         )
         for idx, b in enumerate(result.blocks, start=1):
             lines.append(f"{idx}. {b.source_text}  →  {b.translated_text}")
@@ -887,39 +971,53 @@ class MainWindow(QMainWindow):
     def _on_error(self, msg: str) -> None:
         self.txt_log.append(f"\n[오류] {msg}")
 
+    def _toggle_overlay_hotkey(self) -> None:
+        self.chk_show_overlay.toggle()
+
     def _register_hotkeys(self) -> None:
-        try:
-            import ctypes
-            user32 = ctypes.windll.user32
-            hwnd = wintypes.HWND(int(self.winId()))
-            # F8 = 0x77, F9 = 0x78, F10 = 0x79
-            user32.RegisterHotKey(hwnd, HOTKEY_TOGGLE_OVERLAY, 0, 0x77)
-            user32.RegisterHotKey(hwnd, HOTKEY_TOGGLE_PAUSE, 0, 0x78)
-            user32.RegisterHotKey(hwnd, HOTKEY_FORCE_REFRESH, 0, 0x79)
-        except Exception:
-            pass
+        user32 = ctypes.windll.user32
+        hwnd = wintypes.HWND(int(self.winId()))
+        self._registered_hotkeys = set()
+        overlay_key = "F8"
+        if user32.RegisterHotKey(hwnd, HOTKEY_TOGGLE_OVERLAY, MOD_NOREPEAT, 0x77):
+            self._registered_hotkeys.add(HOTKEY_TOGGLE_OVERLAY)
+        elif user32.RegisterHotKey(hwnd, HOTKEY_TOGGLE_OVERLAY, MOD_CONTROL | MOD_NOREPEAT, 0x77):
+            self._registered_hotkeys.add(HOTKEY_TOGGLE_OVERLAY)
+            overlay_key = "Ctrl+F8"
+        else:
+            self._overlay_shortcut = QShortcut(QKeySequence("F8"), self)
+            self._overlay_shortcut.setAutoRepeat(False)
+            self._overlay_shortcut.activated.connect(self._toggle_overlay_hotkey)
+            overlay_key = "F8 (앱 창 활성화 시)"
+        self.chk_show_overlay.setText(f"번역 오버레이 표시 · {overlay_key}")
+        shortcuts = [f"{overlay_key}(오버레이 토글)"]
+        for hk, vk, label in (
+            (HOTKEY_TOGGLE_PAUSE, 0x78, "F9(일시정지)"),
+            (HOTKEY_FORCE_REFRESH, 0x79, "F10(즉시 번역)"),
+        ):
+            if user32.RegisterHotKey(hwnd, hk, MOD_NOREPEAT, vk):
+                self._registered_hotkeys.add(hk)
+                shortcuts.append(label)
+        self.lbl_status.setText("대기 중 · 단축키 " + " / ".join(shortcuts))
 
     def _unregister_hotkeys(self) -> None:
-        try:
-            import ctypes
-            user32 = ctypes.windll.user32
-            hwnd = wintypes.HWND(int(self.winId()))
-            for hk in (HOTKEY_TOGGLE_OVERLAY, HOTKEY_TOGGLE_PAUSE, HOTKEY_FORCE_REFRESH):
-                user32.UnregisterHotKey(hwnd, hk)
-        except Exception:
-            pass
+        hwnd = wintypes.HWND(int(self.winId()))
+        for hk in self._registered_hotkeys:
+            ctypes.windll.user32.UnregisterHotKey(hwnd, hk)
+        self._registered_hotkeys.clear()
 
     def nativeEvent(self, eventType, message):
-        if eventType == b"windows_generic_MSG":
+        if eventType in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
             msg = wintypes.MSG.from_address(int(message))
             if msg.message == WM_HOTKEY:
-                hk_id = msg.wParam
-                if hk_id == HOTKEY_TOGGLE_OVERLAY:
-                    self.chk_show_overlay.setChecked(not self.chk_show_overlay.isChecked())
-                elif hk_id == HOTKEY_TOGGLE_PAUSE:
+                if msg.wParam == HOTKEY_TOGGLE_OVERLAY:
+                    self._toggle_overlay_hotkey()
+                elif msg.wParam == HOTKEY_TOGGLE_PAUSE:
                     self._toggle_pause()
-                elif hk_id == HOTKEY_FORCE_REFRESH:
+                elif msg.wParam == HOTKEY_FORCE_REFRESH:
                     self._force_refresh()
+                else:
+                    return super().nativeEvent(eventType, message)
                 return True, 0
         return super().nativeEvent(eventType, message)
 

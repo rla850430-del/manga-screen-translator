@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPixm
 from PySide6.QtWidgets import QWidget
 
 from app.capture import Rect, exclude_window_from_capture
-from app.renderer import OverlayPatch
+from app.renderer import OverlayPatch, RenderedBlock
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -39,6 +39,8 @@ class TranslationOverlayWindow(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._pixmap: QPixmap | None = None
+        self._text_blocks: list[RenderedBlock] = []
+        self._text_font: tuple[bool, int, int] = (True, 11, 28)
         self._dpr: float = 1.0
         self._click_through: bool = True
         self._affinity_applied: bool = False
@@ -91,6 +93,7 @@ class TranslationOverlayWindow(QWidget):
 
     def set_patch(self, rect: Rect, patch: OverlayPatch | None) -> None:
         self.update_geometry_physical(rect)
+        self._text_blocks = []
         if patch is None:
             self._pixmap = None
             self.update()
@@ -102,20 +105,75 @@ class TranslationOverlayWindow(QWidget):
         pm = QPixmap.fromImage(qimg)
         pm.setDevicePixelRatio(self._dpr)
         self._pixmap = pm
-        if not self.isVisible():
-            self.show()
+        self.update()
+
+    def set_text(self, rect: Rect, blocks: list[RenderedBlock], *, auto: bool, minimum: int, maximum: int) -> None:
+        self.update_geometry_physical(rect)
+        self._pixmap = None
+        self._text_blocks = blocks
+        self._text_font = (auto, minimum, max(minimum, maximum))
         self.update()
 
     def clear_patch(self) -> None:
         self._pixmap = None
+        self._text_blocks = []
         self.update()
 
     def paintEvent(self, event) -> None:
-        if self._pixmap is None:
+        if self._pixmap is None and not self._text_blocks:
             return
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-        painter.drawPixmap(0, 0, self._pixmap)
+        if self._pixmap is not None:
+            painter.drawPixmap(0, 0, self._pixmap)
+            return
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        auto, minimum, maximum = self._text_font
+        font = painter.font()
+        for block in self._text_blocks:
+            text = block.translated_text.strip()
+            if not text:
+                continue
+            left, top, right, bottom = (round(value / self._dpr) for value in block.xyxy)
+            box = QRect(left, top, max(1, right - left), max(1, bottom - top)).intersected(self.rect())
+            if box.isEmpty():
+                continue
+            short_edge = min(box.width(), box.height())
+            size = max(6, min(26, round(short_edge * 0.7))) if auto else maximum
+            font.setPixelSize(size)
+            align = Qt.AlignmentFlag.AlignCenter
+            flags = int(align) | int(Qt.TextFlag.TextWrapAnywhere)
+            if block.vertical:
+                chars = [char for char in text if not char.isspace()]
+                floor = 6 if auto else minimum
+                while size > floor and (box.width() // size) * (box.height() // size) < len(chars):
+                    size -= 1
+                font.setPixelSize(size)
+            else:
+                floor = 6 if auto else minimum
+                while size > floor:
+                    painter.setFont(font)
+                    if painter.boundingRect(box, flags, text).height() <= box.height():
+                        break
+                    size -= 1
+                    font.setPixelSize(size)
+            painter.setFont(font)
+            painter.save()
+            painter.setClipRect(box)
+            red, green, blue = block.bg_rgb
+            painter.fillRect(box, QColor(red, green, blue))
+            luminance = 0.299 * red + 0.587 * green + 0.114 * blue
+            painter.setPen(QColor(20, 20, 20) if luminance >= 140 else QColor(250, 250, 250))
+            if block.vertical:
+                rows = max(1, box.height() // size)
+                for index, char in enumerate(chars):
+                    x = box.left() + (index // rows) * size
+                    if x >= box.right() + 1:
+                        break
+                    y = box.top() + (index % rows) * size
+                    painter.drawText(QRect(x, y, size, size), int(align), char)
+            else:
+                painter.drawText(box, flags, text)
+            painter.restore()
 
 
 class RegionOutlineWindow(TranslationOverlayWindow):

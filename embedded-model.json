@@ -5,7 +5,9 @@
     "bytes": 2841481184,
     "revision": "2a8538c2e2d4687953a86c422c7c623cfd022880",
     "sha256": "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52",
-    "label": "Gemma 4 E2B \u00b7 Q4_0"
+    "label": "Gemma 4 E2B · Q4_0",
+    "ram_gib": 12,
+    "vram_gib": 8
   },
   "qwen": {
     "revision": "daeb8e2d528a760970442092f6bf1e55c3b659eb",
@@ -13,6 +15,28 @@
     "url": "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/daeb8e2d528a760970442092f6bf1e55c3b659eb/Qwen3-1.7B-Q4_K_M.gguf",
     "name": "Qwen3-1.7B-Q4_K_M.gguf",
     "sha256": "d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5",
-    "label": "Qwen3 1.7B \u00b7 Q4_K_M"
+    "label": "Qwen3 1.7B · Q4_K_M",
+    "ram_gib": 8,
+    "vram_gib": 4
+  },
+  "deepseek": {
+    "revision": "361004151d4f4f6b446dc5e6d46fbf4422a80d5f",
+    "url": "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/361004151d4f4f6b446dc5e6d46fbf4422a80d5f/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
+    "ram_gib": 16,
+    "sha256": "731ece8d06dc7eda6f6572997feb9ee1258db0784827e642909d9b565641937b",
+    "label": "DeepSeek R1 Distill Qwen 7B · 실험용",
+    "name": "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
+    "bytes": 4683073504,
+    "vram_gib": 8
+  },
+  "gemma12": {
+    "revision": "501d13dba70e3c02b1b12c78fd9e6b08ad413960",
+    "url": "https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/501d13dba70e3c02b1b12c78fd9e6b08ad413960/gemma-4-12B-it-Q4_0.gguf",
+    "ram_gib": 24,
+    "sha256": "3712b9bd32cae83a22f67ee7a4466d8d7a4f21646ac8a07d19bf9418e8767a70",
+    "label": "Gemma 4 12B · Q4_0",
+    "name": "gemma-4-12B-it-Q4_0.gguf",
+    "bytes": 7219673216,
+    "vram_gib": 16
   }
 }
