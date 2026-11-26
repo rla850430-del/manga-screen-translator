@@ -52,6 +52,14 @@ def _has_meaningful_text(text: str) -> bool:
     return any(ch.isalnum() for ch in text)
 
 
+def _has_translatable_screen_text(text: str) -> bool:
+    # Leave numeric values, signs, and compact uppercase UI/stat abbreviations in place.
+    letters = "".join(char for char in text if char.isalpha())
+    if not letters:
+        return False
+    return not (letters.isascii() and (len(letters) == 1 or (len(letters) == 2 and letters.isupper())))
+
+
 def _sort_reading_order(
     blocks: list[DetectedBlock], img_h: int, source_language: str
 ) -> list[DetectedBlock]:
@@ -350,37 +358,59 @@ def _group_rapidocr_lines(
     if not line_items:
         return []
 
-    sorted_items = sorted(line_items, key=lambda it: (it[0][1], it[0][0]))
+    sorted_items = sorted(line_items, key=lambda item: (item[0][1], item[0][0]))
     groups: list[list[tuple]] = []
 
     for item in sorted_items:
         x1, y1, x2, y2 = item[0]
-        h = max(8, y2 - y1)
-        placed = False
-        for grp in groups:
-            gx1 = min(g[0][0] for g in grp)
-            gy1 = min(g[0][1] for g in grp)
-            gx2 = max(g[0][2] for g in grp)
-            gy2 = max(g[0][3] for g in grp)
-            gh_avg = float(np.mean([max(8, g[0][3] - g[0][1]) for g in grp]))
+        best = None
+        for index, group in enumerate(groups):
+            previous = group[-1]
+            px1, py1, px2, py2 = previous[0]
+            size = min(y2 - y1, py2 - py1)
+            if max(y2 - y1, py2 - py1) > 1.6 * size:
+                continue
+            colors_match = all(
+                max(abs(a - b) for a, b in zip(current, prior)) <= 45
+                for current, prior in zip(item[3:5], previous[3:5])
+            )
+            if not colors_match:
+                continue
 
-            horiz_overlap = min(gx2, x2) - max(gx1, x1)
-            horiz_close = horiz_overlap > -max(h, gh_avg) * 1.4
-            vert_gap = y1 - gy2
-            same_row = abs((y1 + y2) / 2 - (gy1 + gy2) / 2) < max(h, gh_avg) * 0.45 and (x1 - gx2) < max(h, gh_avg) * 2.0
-            similar_size = 0.45 <= (h / gh_avg) <= 2.2
+            center_gap = abs((y1 + y2 - py1 - py2) / 2)
+            side_gap = max(x1 - px2, px1 - x2)
+            same_line = center_gap <= 0.35 * size and -0.3 * size <= side_gap <= 0.35 * size
+            overlap = min(x2, px2) - max(x1, px1)
+            next_line = (
+                abs(x1 - px1) <= 0.4 * size
+                and -0.15 * size <= y1 - py2 <= 0.4 * size
+                and overlap >= 0.65 * min(x2 - x1, px2 - px1)
+            )
+            if same_line or next_line:
+                distance = center_gap + max(0, side_gap) if same_line else center_gap + abs(x1 - px1)
+                candidate = (not same_line, distance, index)
+                if best is None or candidate < best:
+                    best = candidate
 
-            if similar_size and ((horiz_close and -0.4 * gh_avg <= vert_gap <= 0.9 * gh_avg) or same_row):
-                grp.append(item)
-                placed = True
-                break
-        if not placed:
+        if best is None:
             groups.append([item])
+        else:
+            groups[best[2]].append(item)
 
     blocks: list[DetectedBlock] = []
     for grp in groups:
-        # Sort lines within a block top-to-bottom, left-to-right
-        grp_sorted = sorted(grp, key=lambda g: (round(g[0][1] / max(8, (g[0][3] - g[0][1]) * 0.6)), g[0][0]))
+        # Merge fragments on the same line in x order, keeping separate lines in y order.
+        rows: list[list[tuple]] = []
+        for item in sorted(grp, key=lambda entry: (entry[0][1] + entry[0][3]) / 2):
+            _, top, _, bottom = item[0]
+            if rows:
+                _, row_top, _, row_bottom = rows[-1][0][0]
+                size = min(bottom - top, row_bottom - row_top)
+                if abs(top + bottom - row_top - row_bottom) <= 0.7 * size:
+                    rows[-1].append(item)
+                    continue
+            rows.append([item])
+        grp_sorted = [item for row in rows for item in sorted(row, key=lambda entry: entry[0][0])]
         bx1 = min(g[0][0] for g in grp_sorted)
         by1 = min(g[0][1] for g in grp_sorted)
         bx2 = max(g[0][2] for g in grp_sorted)
@@ -467,7 +497,7 @@ class RapidOCREngine:
         for idx, (poly, txt) in enumerate(zip(boxes, txts)):
             text = str(txt).strip()
             score = float(scores[idx]) if idx < len(scores) else 1.0
-            if score < 0.45 or not _has_meaningful_text(text):
+            if score < 0.45 or not _has_translatable_screen_text(text):
                 continue
 
             pts = np.round(poly / scale).astype(np.int32).reshape(-1, 2)
