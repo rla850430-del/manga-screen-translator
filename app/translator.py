@@ -65,6 +65,14 @@ def _extract_json_object(raw: str) -> dict | None:
     return None
 
 
+def _ollama_client(url: str, timeout: float) -> httpx.Client:
+    endpoint = urlsplit(url)
+    if endpoint.scheme == "http" and endpoint.hostname in {"localhost", "127.0.0.1", "::1"}:
+        # Plain loopback HTTP needs neither a system proxy nor TLS initialization.
+        return httpx.Client(timeout=timeout, trust_env=False, verify=False)
+    return httpx.Client(timeout=timeout)
+
+
 def list_ollama_model_infos(
     ollama_url: str = "http://localhost:11434",
     api_key: str = "",
@@ -75,7 +83,7 @@ def list_ollama_model_infos(
     base_url = ollama_base_url(ollama_url)
     try:
         headers = authorization_headers(base_url, api_key)
-        with httpx.Client(timeout=3.0) as client:
+        with _ollama_client(base_url, timeout=3.0) as client:
             resp = client.get(f"{base_url}/api/tags", headers=headers)
             resp.raise_for_status()
             data = resp.json()
@@ -273,7 +281,7 @@ class GemmaTranslator:
             request_body["think"] = False
 
         try:
-            with httpx.Client(timeout=60.0) as client:
+            with _ollama_client(self.ollama_url, timeout=60.0) as client:
                 resp = client.post(
                     f"{self.ollama_url}/api/chat", json=request_body,
                     headers=authorization_headers(self.ollama_url, self.api_key),
@@ -329,7 +337,7 @@ class GemmaTranslator:
             body["think"] = False
 
         try:
-            with httpx.Client(timeout=30.0) as client:
+            with _ollama_client(self.ollama_url, timeout=30.0) as client:
                 resp = client.post(
                     f"{self.ollama_url}/api/chat", json=body,
                     headers=authorization_headers(self.ollama_url, self.api_key),

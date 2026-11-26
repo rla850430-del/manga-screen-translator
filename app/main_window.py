@@ -369,9 +369,17 @@ class MainWindow(QMainWindow):
         self.lbl_ollama_status.setText("주소가 변경되었습니다 · 연결 및 모델 확인")
 
     def _connect_ollama(self) -> None:
-        if self._refresh_models():
-            self._collect_config()
-            self._on_live_setting_changed()
+        self.btn_refresh_models.setEnabled(False)
+        self.lbl_ollama_status.setText("Ollama 연결 확인 중…")
+        self.lbl_ollama_status.repaint()
+        try:
+            if self._refresh_models():
+                self._collect_config()
+                self._on_live_setting_changed()
+        except OSError:
+            self._show_ollama_error("연결 설정을 저장하지 못했습니다. 사용자 폴더의 쓰기 권한을 확인하세요.")
+        finally:
+            self.btn_refresh_models.setEnabled(True)
 
     def _show_ollama_error(self, message: str) -> None:
         self.lbl_ollama_status.setText(message)
@@ -440,7 +448,10 @@ class MainWindow(QMainWindow):
             self._show_ollama_error(f"{stage} 응답 시간 초과")
             return False
         except httpx.RequestError:
-            self._show_ollama_error(f"{stage} 통신 오류 · 인터넷 연결과 서버 주소를 확인하세요.")
+            self._show_ollama_error(f"{stage} 통신 오류 · Ollama 실행 상태와 서버 주소를 확인하세요.")
+            return False
+        except Exception as exc:
+            self._show_ollama_error(f"{stage} 실패 ({type(exc).__name__})")
             return False
 
         self.edit_ollama_key.setPlaceholderText(

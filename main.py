@@ -36,6 +36,12 @@ def main() -> int:
                 raise RuntimeError("LaMa did not inpaint the test image")
             ComicTextDetectorEngine(model_path=MODELS_DIR / "comictextdetector.pt", device="cpu")
             checks = "OK: window, OCR, LaMa and comic detector"
+            if server := os.environ.get("MANGA_TRANSLATOR_TEST_OLLAMA"):
+                win.edit_ollama_url.setText(server)
+                win.btn_refresh_models.click()
+                if not win.lbl_ollama_status.text().startswith("Ollama 연결됨") or not win.combo_models.count():
+                    raise RuntimeError(win.lbl_ollama_status.text())
+                checks += ", Ollama connection button"
             if os.environ.get("MANGA_TRANSLATOR_TEST_MANGA_OCR") == "1":
                 MangaOCREngine(device="cpu")
                 checks += ", Japanese OCR"

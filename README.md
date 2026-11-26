@@ -17,7 +17,7 @@
 - **고품질 AI 배경 복원**: `big-lama.pt` (RTX 5070 CUDA 가속)로 원본 글자 자리를 자연스럽게 복원
 
 ## 실행 방법
-1. `run.bat`를 더블클릭하거나 터미널에서 아래 명령으로 실행합니다:
+1. 소스 ZIP을 풀고 Python 3.12와 Python Launcher를 설치한 뒤, `setup.bat`을 한 번 실행합니다. 실행 환경과 모델 두 개를 내려받으며 인터넷 연결이 필요합니다. 이후 `run.bat`을 더블클릭하거나 아래 명령으로 실행합니다:
    ```powershell
    .\.venv\Scripts\python.exe main.py
    ```
@@ -40,7 +40,7 @@
 
 ## Windows 배포본
 
-ZIP 전체를 풀고 `MangaScreenTranslator.exe`를 실행합니다. 같은 폴더의 `_internal`을 함께 유지해야 합니다. Windows x64용 CPU 빌드이며, Python을 따로 설치할 필요는 없습니다. OCR 모델 종류에 따라 최초 사용 시 인터넷 연결이 필요합니다. 일반 설정은 압축을 푼 폴더에 저장되고, API 키는 Windows 자격 증명 관리자에 저장됩니다.
+ZIP 전체를 풀고 `MangaScreenTranslator.exe`를 실행합니다. 같은 폴더의 `_internal`을 함께 유지해야 합니다. Windows x64용 CPU 빌드이며, Python을 따로 설치할 필요는 없습니다. OCR 모델 종류에 따라 최초 사용 시 인터넷 연결이 필요합니다. 일반 설정은 Windows 사용자별 로컬 앱 데이터 폴더에 저장되고, API 키는 Windows 자격 증명 관리자에 저장됩니다.
 
 로컬 번역을 사용하려면 [Ollama](https://ollama.com/download/windows)를 설치·실행하고 원하는 모델을 준비합니다. 설치된 모델이 없다면 예를 들어 `ollama pull gemma4:e2b`를 사용할 수 있습니다. 앱에서 **로컬 Ollama → 연결 및 모델 확인**을 누르고 해당 모델을 선택합니다.
 
