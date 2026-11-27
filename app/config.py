@@ -9,7 +9,10 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"
 THIRD_PARTY_DIR = PROJECT_ROOT / "third_party"
-if getattr(sys, "frozen", False):
+config_dir = os.environ.get("MANGA_TRANSLATOR_CONFIG_DIR")
+if config_dir:
+    CONFIG_PATH = Path(config_dir) / "config.json"
+elif getattr(sys, "frozen", False):
     settings_root = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
     CONFIG_PATH = settings_root / "MangaScreenTranslator" / "config.json"
 else:

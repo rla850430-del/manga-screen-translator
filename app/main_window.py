@@ -281,6 +281,7 @@ class MainWindow(QMainWindow):
         self.spin_diff.setRange(0.5, 20.0)
         self.spin_diff.setSingleStep(0.3)
         self.spin_diff.setValue(self.config.diff_threshold)
+        self.spin_diff.setToolTip("값을 높이면 작은 화면 변화에 덜 반응합니다. 감시를 다시 시작하면 적용됩니다.")
 
         font_row = QHBoxLayout()
         self.spin_min_font = QSpinBox()
@@ -316,7 +317,7 @@ class MainWindow(QMainWindow):
 
         opt_form.addRow("캡처 주기:", self.spin_interval)
         opt_form.addRow("스크롤 멈춤 대기:", self.spin_debounce)
-        opt_form.addRow("화면 변화 민감도:", self.spin_diff)
+        opt_form.addRow("화면 변화 감지 임계값:", self.spin_diff)
         self.chk_fast_text_overlay = QCheckBox("빠른 텍스트 · 배경색으로 덮기")
         self.chk_fast_text_overlay.setChecked(self.config.fast_text_overlay)
         opt_form.addRow("표시 방식", self.chk_fast_text_overlay)
@@ -953,6 +954,14 @@ class MainWindow(QMainWindow):
             ocr_timing = f"감지·OCR {t['detect_ocr']:.0f}ms"
         else:
             ocr_timing = f"감지 {t.get('detect', 0):.0f}ms | OCR {t.get('ocr', 0):.0f}ms"
+        if "ocr_manga_cuda" in t:
+            device = "CUDA" if t["ocr_manga_cuda"] else "CPU"
+            ocr_timing += f" (Manga OCR · {device})"
+        if "ocr_gpu_blocks" in t:
+            ocr_timing += (
+                f" (GPU {t['ocr_gpu_blocks']:.0f}개/{t['ocr_gpu']:.0f}ms"
+                f", CPU {t['ocr_cpu_blocks']:.0f}개/{t['ocr_cpu']:.0f}ms)"
+            )
         lines.append(
             f"[처리 시간 · {model}] {ocr_timing} | "
             f"AI {t.get('translate', 0):.0f}ms | LaMa {t.get('inpaint', 0):.0f}ms | 합성 {t.get('render', 0):.0f}ms | 화면 갱신 요청 {display_ms:.1f}ms"

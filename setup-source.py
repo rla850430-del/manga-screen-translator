@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -77,11 +78,23 @@ def main() -> None:
     python = venv / "Scripts" / "python.exe"
     if not python.is_file():
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    torch_variant = "cu128" if os.environ.get("MANGA_TRANSLATOR_TORCH_CUDA") == "1" else "cpu"
     subprocess.run([
         str(python), "-m", "pip", "install",
-        "--index-url", "https://download.pytorch.org/whl/cpu",
-        "torch==2.11.0", "torchvision==0.26.0",
+        "--index-url", f"https://download.pytorch.org/whl/{torch_variant}",
+        f"torch==2.11.0+{torch_variant}", f"torchvision==0.26.0+{torch_variant}",
     ], check=True)
+    if sys.platform == "win32":
+        cpu_runtime = subprocess.run(
+            [str(python), "-m", "pip", "show", "onnxruntime"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ).returncode == 0
+        if cpu_runtime:
+            subprocess.run([str(python), "-m", "pip", "uninstall", "-y", "onnxruntime"], check=True)
+            subprocess.run([
+                str(python), "-m", "pip", "install", "--force-reinstall", "--no-deps",
+                "onnxruntime-directml==1.24.4",
+            ], check=True)
     subprocess.run([str(python), "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")], check=True)
 
     for name, (url, checksum) in MODEL_FILES.items():

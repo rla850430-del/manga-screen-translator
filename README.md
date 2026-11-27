@@ -13,6 +13,8 @@ Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원�
 
 Windows x64에서 Python 3.12와 Python Launcher를 설치한 뒤 `setup.bat`을 실행하면 가상 환경, 화면 인식·복원 모델, 내장 번역 엔진을 준비합니다. 이후 `run.bat`으로 실행하세요. 번역용 GGUF는 앱에서 선택한 경우에 다운로드됩니다.
 
+CUDA 버전을 소스에서 빌드하려면 PowerShell에서 `$env:MANGA_TRANSLATOR_TORCH_CUDA = "1"`을 설정한 뒤 `.\setup.bat`을 실행하세요. CUDA를 사용할 수 있는 NVIDIA GPU에서는 일본어 Manga OCR, 만화 감지 및 배경 복원이 GPU에서 실행됩니다.
+
 EXE를 빌드하려면 Python 3.12.1 이상 3.12 계열과 PyInstaller가 필요합니다. `setup.bat`이 만든 가상 환경에서 아래 명령을 실행하세요.
 
 ```powershell

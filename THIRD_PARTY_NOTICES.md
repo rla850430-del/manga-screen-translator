@@ -9,3 +9,5 @@
 - The Windows release includes the [llama.cpp Windows CPU and Vulkan runtimes](https://github.com/ggml-org/llama.cpp/releases/tag/b12774), licensed under MIT. See `licenses/llama.cpp.txt` and the OpenMP license alongside the engine.
 - [Qwen3-1.7B GGUF](https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF) is downloaded on demand and distributed upstream under Apache-2.0.
 - [Gemma 4 E2B GGUF](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF) is downloaded on demand from its upstream model repository.
+
+- The CUDA build includes the official [PyTorch CUDA 12.8 runtime](https://pytorch.org/get-started/previous-versions/) and [ONNX Runtime DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html). Their notices are included in the `licenses` directory.

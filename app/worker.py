@@ -113,8 +113,17 @@ class MonitorWorker(QThread):
 
         try:
             self.status_changed.emit("AI 모델 로드 중 (최초 1회)...")
+            engine = self._pipeline.embedded
+            preparation = pool.submit(engine.prepare) if engine is not None else None
             self._pipeline.ensure_loaded()
-            self.status_changed.emit("감시 준비 완료")
+            if preparation is not None:
+                try:
+                    preparation.result()
+                except (OSError, RuntimeError) as exc:
+                    if not self._stop_event.is_set():
+                        self.error_occurred.emit(f"내장 엔진 준비 오류: {exc}")
+            if not self._stop_event.is_set():
+                self.status_changed.emit("감시 준비 완료")
 
             while not self._stop_event.is_set():
                 mode, hwnd, static_rect, cfg, paused, force = self._current_target()

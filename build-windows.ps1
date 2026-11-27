@@ -24,6 +24,8 @@ foreach ($name in $verified.Keys) {
 }
 
 $ocrModelSource = & $Python -c 'from pathlib import Path; import rapidocr; print(Path(rapidocr.__file__).resolve().parent / "models")'
+$onnxRuntime = & $Python -c 'import onnxruntime as ort; from pathlib import Path; assert "DmlExecutionProvider" in ort.get_available_providers(); print(Path(ort.__file__).parent)'
+if ($LASTEXITCODE -ne 0) { throw "Install onnxruntime-directml before building." }
 $argsForBuild = @(
     '--noconfirm', '--windowed', '--onedir', '--noupx',
     '--name', 'MangaScreenTranslator', '--distpath', $Destination,
@@ -33,6 +35,7 @@ $argsForBuild = @(
     '--add-data', "$PSScriptRoot/llama-engine-vulkan;llama-engine-vulkan",
     '--add-data', "$PSScriptRoot/embedded-model.json;.",
     '--collect-all', 'rapidocr',
+    '--collect-binaries', 'onnxruntime',
     '--collect-data', 'manga_ocr',
     '--collect-data', 'unidic_lite',
     '--recursive-copy-metadata', 'manga-ocr',
@@ -71,3 +74,16 @@ $example = Join-Path $app '_internal/manga_ocr/assets/example.jpg'
 & $Python -c 'import sys; from PIL import Image, ImageDraw; im = Image.new("RGB", (160, 64), "white"); ImageDraw.Draw(im).text((12, 24), "OCR warm up", fill="black"); im.save(sys.argv[1])' $example
 if ($LASTEXITCODE -ne 0) { throw "Could not prepare the OCR warm-up image" }
 & (Join-Path $PSScriptRoot "copy-licenses.ps1") -Python $Python -AppDirectory $app
+
+$onnxLicenses = Join-Path $app 'licenses/onnxruntime-directml'
+New-Item -ItemType Directory -Path $onnxLicenses -Force | Out-Null
+foreach ($name in @('LICENSE', 'ThirdPartyNotices.txt')) {
+    Copy-Item -LiteralPath (Join-Path $onnxRuntime $name) -Destination $onnxLicenses
+}
+
+foreach ($package in @('torch', 'torchvision')) {
+    $packageLicenses = & $Python -c 'import sys; from importlib.metadata import distribution; d=distribution(sys.argv[1]); print(chr(10).join(str(d.locate_file(p)) for p in d.files if p.name in ("LICENSE","NOTICE") and ".dist-info/" in str(p)))' $package
+    $target = Join-Path $app "licenses/$package"
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    foreach ($license in $packageLicenses) { Copy-Item -LiteralPath $license -Destination $target }
+}

@@ -164,6 +164,10 @@ class EmbeddedEngine:
             self._stop_process()
             raise
 
+    def prepare(self) -> None:
+        """Load the model while the OCR models are starting."""
+        self._start()
+
     def chat(self, messages: list[dict], *, json_result: bool) -> str:
         self._start()
         body = {"messages": messages, "stream": False, "temperature": 0.2, "max_tokens": 1024 if json_result else 256}

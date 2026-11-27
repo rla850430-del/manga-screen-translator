@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import logging
 import os
 import sys
+import time
 import types
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -121,13 +125,15 @@ class ComicTextDetectorEngine:
             )
 
     def detect(
-        self, bgr_img: np.ndarray, source_language: str = "일본어 (만화 세로/가로)"
+        self, bgr_img: np.ndarray, source_language: str = "일본어 (만화 세로/가로)", *,
+        refine_text_mask: bool = True,
     ) -> tuple[np.ndarray, list[DetectedBlock]]:
         h, w = bgr_img.shape[:2]
         _mask, mask_refined, blk_list = self._detector(
             bgr_img,
             refine_mode=self._refine_mode,
-            keep_undetected_mask=True,
+            keep_undetected_mask=refine_text_mask,
+            refine_text_mask=refine_text_mask,
         )
 
         blocks: list[DetectedBlock] = []
@@ -170,6 +176,11 @@ class MangaOCREngine:
 
         force_cpu = device == "cpu" if device else (not torch.cuda.is_available())
         self._mocr = MangaOcr(force_cpu=force_cpu)
+        self._recognized: OrderedDict[tuple[tuple[int, int], bytes], str] = OrderedDict()
+
+    @property
+    def device(self) -> str:
+        return self._mocr.model.device.type
 
     def recognize_blocks(self, bgr_img: np.ndarray, blocks: list[DetectedBlock]) -> list[DetectedBlock]:
         rgb = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
@@ -211,24 +222,43 @@ class MangaOCREngine:
     def _recognize_crops(self, crops: list[tuple[int, Image.Image]], parts: list[list[str]]) -> None:
         from manga_ocr.ocr import post_process
 
-        for start in range(0, len(crops), 4):
-            batch = crops[start:start + 4]
-            if len(batch) == 1:
-                results = [self._mocr(batch[0][1])]
+        keys = []
+        unseen = {}
+        for _, image in crops:
+            grayscale = image.convert("L")
+            key = (grayscale.size, hashlib.blake2b(grayscale.tobytes(), digest_size=16).digest())
+            keys.append(key)
+            if key in self._recognized:
+                self._recognized.move_to_end(key)
             else:
-                images = [image.convert("L").convert("RGB") for _, image in batch]
+                unseen.setdefault(key, grayscale)
+        results = {key: self._recognized[key] for key in keys if key in self._recognized}
+        new_items = list(unseen.items())
+        batch_size = 8 if self.device == "cuda" else 4
+        for start in range(0, len(new_items), batch_size):
+            batch = new_items[start:start + batch_size]
+            images = [image.convert("RGB") for _, image in batch]
+            if len(images) == 1:
+                texts = [self._mocr(images[0])]
+            else:
                 try:
                     inputs = self._mocr.processor(images, return_tensors="pt").pixel_values
                     tokens = self._mocr.model.generate(inputs.to(self._mocr.model.device), max_length=300)
-                    results = [
+                    texts = [
                         post_process(text)
                         for text in self._mocr.tokenizer.batch_decode(tokens.cpu(), skip_special_tokens=True)
                     ]
                 except torch.OutOfMemoryError:
-                    results = [self._mocr(image) for _, image in batch]
-            for (index, _), text in zip(batch, results):
-                if text.strip():
-                    parts[index].append(text.strip())
+                    texts = [self._mocr(image) for image in images]
+            for (key, _), text in zip(batch, texts):
+                results[key] = text.strip()
+                self._recognized[key] = results[key]
+            while len(self._recognized) > 256:
+                self._recognized.popitem(last=False)
+
+        for (index, _), key in zip(crops, keys):
+            if results[key]:
+                parts[index].append(results[key])
 
 
 def _rapidocr_params_for_language(source_language: str) -> dict[str, object]:
@@ -454,25 +484,137 @@ def _group_rapidocr_lines(
 class RapidOCREngine:
     """Multilingual OCR & general text detector powered by RapidOCR (PP-OCRv5/v6 ONNX)."""
 
-    def __init__(self, source_language: str = "자동 (영·중·일·유럽어)", *, fast_detection: bool = False) -> None:
+    def __init__(self, source_language: str = "자동 (영·중·일·유럽어)", *, fast_detection: bool = False, comic_crops: bool = False) -> None:
         from rapidocr import RapidOCR
 
         self.source_language = source_language
         params = _rapidocr_params_for_language(source_language)
         params["EngineConfig.onnxruntime.intra_op_num_threads"] = min(8, max(1, (os.cpu_count() or 2) // 2))
-        if fast_detection:
+        self._comic_crops = comic_crops
+        if comic_crops:
+            params.update({"Det.limit_side_len": 768, "Det.limit_type": "max"})
+        elif fast_detection:
             params.update({"Det.limit_side_len": 960, "Det.limit_type": "max"})
         self._engine = RapidOCR(params=params)
+        self._comic_sessions = None
+        self.reset_comic_timings()
+
+    def reset_comic_timings(self) -> None:
+        self.comic_timings = dict(ocr_gpu=0.0, ocr_cpu=0.0, ocr_gpu_blocks=0, ocr_cpu_blocks=0)
+
+    def prepare_comic_ocr(self) -> None:
+        """Prepare DirectML line recognition, retaining the CPU OCR for fallback."""
+        from onnxruntime import ExecutionMode, InferenceSession, SessionOptions, get_available_providers
+        from app.local_hardware import _dedicated_memory
+
+        if "DmlExecutionProvider" not in get_available_providers():
+            return
+        try:
+            adapters = list(_dedicated_memory())
+            if not adapters:
+                return
+            device_id, (_, dedicated) = max(enumerate(adapters), key=lambda adapter: adapter[1][1])
+            if dedicated < 1024 ** 3:
+                return
+            self._engine.recognize_txt([np.full((48, 112, 3), 255, dtype=np.uint8)])
+            recognizer = self._engine.text_rec
+            cpu = recognizer.session.session
+            options = SessionOptions()
+            options.enable_mem_pattern = False
+            options.execution_mode = ExecutionMode.ORT_SEQUENTIAL
+            gpu = InferenceSession(
+                cpu._model_path, sess_options=options,
+                providers=[("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"],
+            )
+            if gpu.get_providers()[0] == "DmlExecutionProvider":
+                gpu.disable_fallback()
+                recognizer.session.session = gpu
+                try:
+                    self._engine.recognize_txt([np.full((48, 160, 3), 255, dtype=np.uint8)] * 6)
+                finally:
+                    recognizer.session.session = cpu
+                self._comic_sessions = (cpu, gpu)
+        except Exception:
+            logging.getLogger(__name__).warning("DirectML OCR initialization failed", exc_info=True)
+
+    def _recognize_comic_lines(self, image: np.ndarray, blocks: list[DetectedBlock]) -> set[int]:
+        if self._comic_sessions is None:
+            return set()
+        crops = []
+        ranges = {}
+        h, w = image.shape[:2]
+        for index, block in enumerate(blocks):
+            if block.vertical or not block.lines:
+                continue
+            lines = sorted(block.lines, key=lambda line: tuple(np.mean(line.reshape(-1, 2), axis=0)[::-1]))
+            line_crops = []
+            for line in lines:
+                points = line.reshape(-1, 2)
+                x1, y1, x2, y2 = _clamp_box(
+                    points[:, 0].min() - 3, points[:, 1].min() - 3,
+                    points[:, 0].max() + 3, points[:, 1].max() + 3, w, h,
+                )
+                if y2 - y1 < 8 or x2 - x1 < y2 - y1:
+                    break
+                line_crops.append(image[y1:y2, x1:x2])
+            if len(line_crops) == len(lines):
+                ranges[index] = range(len(crops), len(crops) + len(line_crops))
+                crops.extend(line_crops)
+
+        if not crops:
+            return set()
+        recognizer = self._engine.text_rec
+        cpu, gpu = self._comic_sessions
+        try:
+            recognizer.session.session = gpu
+            result = self._engine.recognize_txt(crops)
+            texts, scores = result.txts, result.scores
+            if texts is None or scores is None or len(texts) != len(crops) or len(scores) != len(crops):
+                return set()
+        except Exception:
+            logging.getLogger(__name__).warning("DirectML OCR failed, reverting to CPU", exc_info=True)
+            self._comic_sessions = None
+            return set()
+        finally:
+            recognizer.session.session = cpu
+
+        recognized = set()
+        for index, positions in ranges.items():
+            if all(scores[pos] >= 0.80 and _has_meaningful_text(texts[pos]) for pos in positions):
+                blocks[index].text = " ".join(texts[pos].strip() for pos in positions)
+                recognized.add(index)
+        return recognized
+
+    @property
+    def comic_gpu_active(self) -> bool:
+        return self._comic_sessions is not None
 
     def recognize_blocks(self, bgr_img: np.ndarray, blocks: list[DetectedBlock]) -> list[DetectedBlock]:
         """Recognize text inside ComicTextDetector blocks using RapidOCR."""
+        started = time.perf_counter()
+        if self._comic_sessions is not None:
+            recognized = self._recognize_comic_lines(bgr_img, blocks)
+            self.comic_timings["ocr_gpu"] += (time.perf_counter() - started) * 1000
+        else:
+            recognized = set()
+        self.comic_timings["ocr_gpu_blocks"] += len(recognized)
+        self.comic_timings["ocr_cpu_blocks"] += len(blocks) - len(recognized)
+        started = time.perf_counter()
         h, w = bgr_img.shape[:2]
-        for blk in blocks:
+        for index, blk in enumerate(blocks):
+            if index in recognized:
+                continue
             x1, y1, x2, y2 = _clamp_box(
                 blk.xyxy[0] - 6, blk.xyxy[1] - 6, blk.xyxy[2] + 6, blk.xyxy[3] + 6, w, h
             )
             crop = bgr_img[y1:y2, x1:x2]
-            res = self._engine(crop, use_det=True, use_cls=False, use_rec=True)
+            det_crop = crop
+            if self._comic_crops:
+                height, width = crop.shape[:2]
+                scale = min(2.0, 768 / max(height, width))
+                if scale > 1:
+                    det_crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            res = self._engine(det_crop, use_det=True, use_cls=False, use_rec=True)
             txts = getattr(res, "txts", None) or ()
             boxes = getattr(res, "boxes", None)
 
@@ -491,6 +633,8 @@ class RapidOCREngine:
 
             blk.text = joined
 
+        if len(recognized) < len(blocks):
+            self.comic_timings["ocr_cpu"] += (time.perf_counter() - started) * 1000
         return [b for b in blocks if _has_meaningful_text(b.text)]
 
     def detect_and_recognize_general(
@@ -556,7 +700,9 @@ class LamaInpainter:
         if not self.model_path.exists():
             raise FileNotFoundError(f"LaMa 인페인팅 모델을 찾을 수 없습니다: {self.model_path}")
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-        self.model = torch.jit.load(str(self.model_path), map_location=self.device)
+        # Windows native fopen can reject Unicode paths. Python opens the file first.
+        with self.model_path.open("rb") as model_file:
+            self.model = torch.jit.load(model_file, map_location=self.device)
         self.model.eval()
 
     @torch.inference_mode()

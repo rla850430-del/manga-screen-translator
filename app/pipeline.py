@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Callable
 
@@ -15,6 +16,7 @@ from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measu
 from app.translator import GemmaTranslator
 from app.vision import (
     ComicTextDetectorEngine,
+    DetectedBlock,
     LamaInpainter,
     MangaOCREngine,
     RapidOCREngine,
@@ -39,7 +41,7 @@ class TranslationPipeline:
         self.device = "cuda" if (config.use_gpu and torch.cuda.is_available()) else "cpu"
         self.detector: ComicTextDetectorEngine | None = None
         self.manga_ocr: MangaOCREngine | None = None
-        self.rapid_ocrs: dict[tuple[str, bool], RapidOCREngine] = {}
+        self.rapid_ocrs: dict[tuple[str, bool, bool], RapidOCREngine] = {}
         self.inpainter: LamaInpainter | None = None
         self.embedded = EmbeddedEngine(config.embedded_model, config.embedded_compute) if config.embedded_local else None
         self.translator = GemmaTranslator(
@@ -59,9 +61,14 @@ class TranslationPipeline:
 
     def _get_rapid_ocr(self, source_language: str) -> RapidOCREngine:
         fast = self.config.fast_general_ocr and not self._is_comic_mode()
-        key = (source_language, fast)
+        comic = self._is_comic_mode()
+        key = (source_language, fast, comic)
         if key not in self.rapid_ocrs:
-            self.rapid_ocrs[key] = RapidOCREngine(source_language=source_language, fast_detection=fast)
+            self.rapid_ocrs[key] = RapidOCREngine(
+                source_language=source_language, fast_detection=fast, comic_crops=comic,
+            )
+            if self._is_comic_mode() and self.config.use_gpu:
+                self.rapid_ocrs[key].prepare_comic_ocr()
         return self.rapid_ocrs[key]
 
     def ensure_loaded(self) -> None:
@@ -92,15 +99,42 @@ class TranslationPipeline:
     def process_frame(
         self, bgr_img: np.ndarray, cancelled: Callable[[], bool] = lambda: False,
     ) -> PipelineResult | None:
+        with ExitStack() as stack:
+            return self._process_frame(bgr_img, cancelled, stack)
+
+    def _process_frame(
+        self, bgr_img: np.ndarray, cancelled: Callable[[], bool], stack: ExitStack,
+    ) -> PipelineResult | None:
         started = time.perf_counter()
         self.ensure_loaded()
+        translations: list[Future[tuple[list[str], float]]] = []
+        pool: ThreadPoolExecutor | None = None
+
+        def translate(blocks: list[DetectedBlock]) -> tuple[list[str], float]:
+            if cancelled():
+                return [], 0.0
+            start = time.perf_counter()
+            texts = self.translator.translate_batch([block.text for block in blocks])
+            return texts, (time.perf_counter() - start) * 1000
+
+        def collect_translations() -> tuple[list[str], float]:
+            lines = []
+            elapsed = 0.0
+            for future in translations:
+                if cancelled():
+                    break
+                texts, duration = future.result()
+                lines.extend(texts)
+                elapsed += duration
+            return lines, elapsed
         timings: dict[str, float] = {}
 
         if self._is_comic_mode():
             assert self.detector is not None
             t0 = time.perf_counter()
             mask, blocks = self.detector.detect(
-                bgr_img, source_language=self.config.source_language
+                bgr_img, source_language=self.config.source_language,
+                refine_text_mask=not self.config.fast_text_overlay,
             )
             timings["detect"] = (time.perf_counter() - t0) * 1000.0
             if not blocks:
@@ -114,11 +148,29 @@ class TranslationPipeline:
             t1 = time.perf_counter()
             if self._use_manga_ocr():
                 assert self.manga_ocr is not None
-                blocks = self.manga_ocr.recognize_blocks(bgr_img, blocks)
+                ocr = self.manga_ocr
             else:
-                rapid = self._get_rapid_ocr(self.config.source_language)
-                blocks = rapid.recognize_blocks(bgr_img, blocks)
+                ocr = self._get_rapid_ocr(self.config.source_language)
+                ocr.reset_comic_timings()
+
+            if len(blocks) <= 8:
+                blocks = ocr.recognize_blocks(bgr_img, blocks)
+            else:
+                pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation"))
+                recognized = []
+                for offset in range(0, len(blocks), 8):
+                    if cancelled():
+                        return None
+                    batch = ocr.recognize_blocks(bgr_img, blocks[offset:offset + 8])
+                    if batch and not cancelled():
+                        recognized.extend(batch)
+                        translations.append(pool.submit(translate, batch))
+                blocks = recognized
             timings["ocr"] = (time.perf_counter() - t1) * 1000.0
+            if isinstance(ocr, MangaOCREngine):
+                timings["ocr_manga_cuda"] = int(ocr.device == "cuda")
+            elif isinstance(ocr, RapidOCREngine):
+                timings.update(ocr.comic_timings)
         else:
             t0 = time.perf_counter()
             rapid = self._get_rapid_ocr(self.config.source_language)
@@ -133,14 +185,10 @@ class TranslationPipeline:
 
         if cancelled():
             return None
-        texts = [block.text for block in blocks]
-
-        def translate() -> tuple[list[str], float]:
-            start = time.perf_counter()
-            return self.translator.translate_batch(texts), (time.perf_counter() - start) * 1000
-
         if self.config.fast_text_overlay:
-            translated_list, timings["translate"] = translate()
+            translated_list, timings["translate"] = (
+                collect_translations() if translations else translate(blocks)
+            )
             if cancelled():
                 return None
             text_blocks = [
@@ -153,26 +201,27 @@ class TranslationPipeline:
             )
 
         assert self.inpainter is not None
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation") as pool:
-            translation = pool.submit(translate)
-            t3 = time.perf_counter()
-            h, w = bgr_img.shape[:2]
-            block_roi_mask = np.zeros((h, w), dtype=np.uint8)
-            for blk in blocks:
-                x1, y1, x2, y2 = blk.xyxy
-                block_roi_mask[max(0, y1 - 10):min(h, y2 + 10), max(0, x1 - 10):min(w, x2 + 10)] = 255
-            filtered_mask = np.bitwise_and(mask, block_roi_mask)
+        if pool is None:
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation"))
+            translations.append(pool.submit(translate, blocks))
+        t3 = time.perf_counter()
+        h, w = bgr_img.shape[:2]
+        block_roi_mask = np.zeros((h, w), dtype=np.uint8)
+        for blk in blocks:
+            x1, y1, x2, y2 = blk.xyxy
+            block_roi_mask[max(0, y1 - 10):min(h, y2 + 10), max(0, x1 - 10):min(w, x2 + 10)] = 255
+        filtered_mask = np.bitwise_and(mask, block_roi_mask)
 
-            if cancelled():
-                return None
-            inpainted_bgr, eff_mask = self.inpainter.inpaint(
-                bgr_img,
-                filtered_mask,
-                dilate_px=self.config.mask_dilate,
-                roi_padding=self.config.inpaint_padding,
-            )
-            timings["inpaint"] = (time.perf_counter() - t3) * 1000.0
-            translated_list, timings["translate"] = translation.result()
+        if cancelled():
+            return None
+        inpainted_bgr, eff_mask = self.inpainter.inpaint(
+            bgr_img,
+            filtered_mask,
+            dilate_px=self.config.mask_dilate,
+            roi_padding=self.config.inpaint_padding,
+        )
+        timings["inpaint"] = (time.perf_counter() - t3) * 1000.0
+        translated_list, timings["translate"] = collect_translations()
 
         if cancelled():
             return None

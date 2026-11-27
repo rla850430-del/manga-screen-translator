@@ -42,6 +42,24 @@ def main() -> int:
                 if not win.lbl_ollama_status.text().startswith("Ollama 연결됨") or not win.combo_models.count():
                     raise RuntimeError(win.lbl_ollama_status.text())
                 checks += ", Ollama connection button"
+            if os.environ.get("MANGA_TRANSLATOR_TEST_GPU_OCR") == "1":
+                from app.vision import DetectedBlock
+
+                gpu_ocr = RapidOCREngine(source_language="English")
+                gpu_ocr.prepare_comic_ocr()
+                if not gpu_ocr.comic_gpu_active:
+                    raise RuntimeError("DirectML OCR unavailable")
+                line = np.array([[17, 39], [240, 39], [240, 70], [17, 70]])
+                block = DetectedBlock((12, 32, 250, 80), [line], False, (0, 0, 0), (255, 255, 255))
+                recognized = gpu_ocr._recognize_comic_lines(frame, [block])
+                if not recognized or "SCREEN TEXT" not in block.text.upper():
+                    raise RuntimeError(f"DirectML line recognition failed: {block.text!r}")
+                checks += ", DirectML OCR"
+            if os.environ.get("MANGA_TRANSLATOR_TEST_CUDA_OCR") == "1":
+                cuda_ocr = MangaOCREngine(device="cuda")
+                if cuda_ocr.device != "cuda":
+                    raise RuntimeError("Manga OCR did not start on CUDA")
+                checks += ", Manga OCR CUDA"
             if os.environ.get("MANGA_TRANSLATOR_TEST_MANGA_OCR") == "1":
                 MangaOCREngine(device="cpu")
                 checks += ", Japanese OCR"

@@ -139,7 +139,7 @@ class TextDetector:
         self.seg_rep = SegDetectorRepresenter(thresh=0.3)
 
     @torch.no_grad()
-    def __call__(self, img, refine_mode=REFINEMASK_INPAINT, keep_undetected_mask=False):
+    def __call__(self, img, refine_mode=REFINEMASK_INPAINT, keep_undetected_mask=False, *, refine_text_mask=True):
         img_in, ratio, dw, dh = preprocess_img(img, input_size=self.input_size, device=self.device, half=self.half, to_tensor=self.backend=='torch')
         im_h, im_w = img.shape[:2]
 
@@ -171,6 +171,8 @@ class TextDetector:
             lines[..., 1] *= resize_ratio[1]
             lines = lines.astype(np.int32)
         blk_list = group_output(blks, lines, im_w, im_h, mask)
+        if not refine_text_mask:
+            return mask, mask, blk_list
         mask_refined = refine_mask(img, mask, blk_list, refine_mode=refine_mode)
         if keep_undetected_mask:
             mask_refined = refine_undetected_mask(img, mask, mask_refined, blk_list, refine_mode=refine_mode)
