@@ -85,3 +85,7 @@ F8은 번역 오버레이의 표시를 전환합니다. 다른 프로그램이 F
 Windows에서 RapidOCR을 사용하는 만화 모드는 지원되는 전용 GPU를 감지하면 글자 줄 인식에 DirectML을 사용합니다. 글자 줄이 없거나 인식 신뢰도가 낮은 말풍선은 CPU에서 다시 인식합니다. 일본어 전용 Manga OCR은 별도의 인식 엔진을 사용합니다.
 
 CUDA 런타임을 포함한 배포 ZIP에서는 NVIDIA 드라이버와 CUDA를 지원하는 GPU를 사용할 수 있을 때 일본어 만화 OCR에 GPU가 자동으로 선택됩니다. 로그의 **Manga OCR · CUDA**로 확인할 수 있습니다. 첫 실행 시 일본어 Manga OCR 모델이 없으면 다운로드합니다.
+
+### OCR 실행 장치
+
+감시 시작 전에 **OCR 실행 장치**를 고르세요. 기본값인 **자동 · GPU 우선**은 RapidOCR에서 Windows DirectML을 시도하고, 사용할 수 없으면 CPU를 사용합니다. 지원되는 AMD에서도 RapidOCR을 가속할 수 있습니다. 일본어 전용 Manga OCR은 CUDA를 포함한 배포판과 호환 NVIDIA GPU를 사용할 때만 GPU로 실행하며, AMD에서는 CPU로 실행합니다. **CPU**를 선택하면 글자 감지와 OCR을 CPU로 처리합니다. 번역 모델 실행 장치는 별도로 선택할 수 있습니다.

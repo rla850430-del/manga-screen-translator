@@ -65,6 +65,7 @@ class AppConfig:
     click_through: bool = True
     show_overlay: bool = True
     use_gpu: bool = True
+    ocr_compute: str = "auto"
     fast_text_overlay: bool = False
     fast_general_ocr: bool = False
     auto_font_size: bool = True

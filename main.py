@@ -45,8 +45,8 @@ def main() -> int:
             if os.environ.get("MANGA_TRANSLATOR_TEST_GPU_OCR") == "1":
                 from app.vision import DetectedBlock
 
-                gpu_ocr = RapidOCREngine(source_language="English")
-                gpu_ocr.prepare_comic_ocr()
+                gpu_ocr = RapidOCREngine(source_language="English", comic_crops=True)
+                gpu_ocr.prepare_gpu()
                 if not gpu_ocr.comic_gpu_active:
                     raise RuntimeError("DirectML OCR unavailable")
                 line = np.array([[17, 39], [240, 39], [240, 70], [17, 70]])
@@ -54,7 +54,12 @@ def main() -> int:
                 recognized = gpu_ocr._recognize_comic_lines(frame, [block])
                 if not recognized or "SCREEN TEXT" not in block.text.upper():
                     raise RuntimeError(f"DirectML line recognition failed: {block.text!r}")
-                checks += ", DirectML OCR"
+                screen_ocr = RapidOCREngine()
+                screen_ocr.prepare_gpu()
+                _, screen_blocks = screen_ocr.detect_and_recognize_general(frame)
+                if not screen_ocr.general_gpu_active or not screen_blocks:
+                    raise RuntimeError("DirectML screen OCR failed")
+                checks += ", DirectML comic and screen OCR"
             if os.environ.get("MANGA_TRANSLATOR_TEST_CUDA_OCR") == "1":
                 cuda_ocr = MangaOCREngine(device="cuda")
                 if cuda_ocr.device != "cuda":

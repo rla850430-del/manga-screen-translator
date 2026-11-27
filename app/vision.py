@@ -497,45 +497,77 @@ class RapidOCREngine:
             params.update({"Det.limit_side_len": 960, "Det.limit_type": "max"})
         self._engine = RapidOCR(params=params)
         self._comic_sessions = None
+        self._general_sessions = []
         self.reset_comic_timings()
 
     def reset_comic_timings(self) -> None:
         self.comic_timings = dict(ocr_gpu=0.0, ocr_cpu=0.0, ocr_gpu_blocks=0, ocr_cpu_blocks=0)
 
-    def prepare_comic_ocr(self) -> None:
-        """Prepare DirectML line recognition, retaining the CPU OCR for fallback."""
+    def prepare_gpu(self) -> None:
+        """Prepare the relevant DirectML sessions while retaining CPU fallback."""
         from onnxruntime import ExecutionMode, InferenceSession, SessionOptions, get_available_providers
         from app.local_hardware import _dedicated_memory
 
         if "DmlExecutionProvider" not in get_available_providers():
             return
         try:
-            adapters = list(_dedicated_memory())
+            adapters = [
+                (index, dedicated)
+                for index, (name, dedicated) in enumerate(_dedicated_memory())
+                if "basic render" not in name.lower()
+            ]
             if not adapters:
                 return
-            device_id, (_, dedicated) = max(enumerate(adapters), key=lambda adapter: adapter[1][1])
-            if dedicated < 1024 ** 3:
-                return
-            self._engine.recognize_txt([np.full((48, 112, 3), 255, dtype=np.uint8)])
-            recognizer = self._engine.text_rec
-            cpu = recognizer.session.session
-            options = SessionOptions()
-            options.enable_mem_pattern = False
-            options.execution_mode = ExecutionMode.ORT_SEQUENTIAL
-            gpu = InferenceSession(
-                cpu._model_path, sess_options=options,
-                providers=[("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"],
-            )
-            if gpu.get_providers()[0] == "DmlExecutionProvider":
+            device_id, _ = max(adapters, key=lambda adapter: adapter[1])
+            recognizer = self._engine._load_rec_model().session
+            sessions = [recognizer]
+            if not self._comic_crops:
+                sessions.append(self._engine._load_det_model().session)
+            prepared = []
+            for wrapper in sessions:
+                cpu = wrapper.session
+                options = SessionOptions()
+                options.enable_mem_pattern = False
+                options.execution_mode = ExecutionMode.ORT_SEQUENTIAL
+                gpu = InferenceSession(
+                    cpu._model_path, sess_options=options,
+                    providers=[("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"],
+                )
+                if gpu.get_providers()[0] != "DmlExecutionProvider":
+                    return
                 gpu.disable_fallback()
-                recognizer.session.session = gpu
+                prepared.append((wrapper, cpu, gpu))
+            if self._comic_crops:
+                wrapper, cpu, gpu = prepared[0]
+                wrapper.session = gpu
                 try:
                     self._engine.recognize_txt([np.full((48, 160, 3), 255, dtype=np.uint8)] * 6)
                 finally:
-                    recognizer.session.session = cpu
+                    wrapper.session = cpu
                 self._comic_sessions = (cpu, gpu)
+            else:
+                self._general_sessions = prepared
         except Exception:
             logging.getLogger(__name__).warning("DirectML OCR initialization failed", exc_info=True)
+
+    @property
+    def general_gpu_active(self) -> bool:
+        return bool(self._general_sessions)
+
+    def _recognize_general_image(self, image: np.ndarray):
+        if self._general_sessions:
+            sessions = self._general_sessions
+            try:
+                for wrapper, _, gpu in sessions:
+                    wrapper.session = gpu
+                return self._engine(image, use_det=True, use_cls=False, use_rec=True)
+            except Exception:
+                logging.getLogger(__name__).warning("DirectML OCR failed, reverting to CPU", exc_info=True)
+                self._general_sessions = []
+            finally:
+                for wrapper, cpu, _ in sessions:
+                    wrapper.session = cpu
+        return self._engine(image, use_det=True, use_cls=False, use_rec=True)
 
     def _recognize_comic_lines(self, image: np.ndarray, blocks: list[DetectedBlock]) -> set[int]:
         if self._comic_sessions is None:
@@ -648,7 +680,7 @@ class RapidOCREngine:
         ocr_frame = bgr_img
         if scale > 1:
             ocr_frame = cv2.resize(bgr_img, (w * scale, h * scale), interpolation=cv2.INTER_CUBIC)
-        res = self._engine(ocr_frame, use_det=True, use_cls=False, use_rec=True)
+        res = self._recognize_general_image(ocr_frame)
 
         boxes = getattr(res, "boxes", None)
         txts = getattr(res, "txts", None) or ()

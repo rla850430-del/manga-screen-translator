@@ -230,7 +230,6 @@ class GemmaTranslator:
 
         results: list[str] = [""] * len(raw_list)
         uncached_indices: list[int] = []
-        payload_items: list[dict[str, object]] = []
 
         for idx, text in enumerate(raw_list):
             if not text:
@@ -240,9 +239,8 @@ class GemmaTranslator:
                 results[idx] = cached
             else:
                 uncached_indices.append(idx)
-                payload_items.append({"id": idx, "text": text})
 
-        if not payload_items:
+        if not uncached_indices:
             return results
 
         src_desc = _describe_source_language(self.source_language)
@@ -256,7 +254,7 @@ class GemmaTranslator:
         )
 
         all_context = [{"id": i, "text": t} for i, t in enumerate(raw_list) if t]
-        needed_ids = [str(item["id"]) for item in payload_items]
+        needed_ids = [str(idx) for idx in uncached_indices]
         user_prompt = (
             "Text blocks on screen in reading order (JSON list):\n"
             f"{json.dumps(all_context, ensure_ascii=False)}\n\n"

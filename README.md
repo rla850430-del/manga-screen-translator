@@ -2,14 +2,14 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.4.0 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.4.0)
+- [Windows x64 v0.5.0 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.5.0)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
 
 ## Windows 배포판 선택
 
 | 배포판 | 권장 환경 | OCR 실행 방식 |
 | --- | --- | --- |
-| **기본판** | AMD 사용자 권장. NVIDIA·Intel PC에서도 사용 가능 | 일본어 만화의 Manga OCR은 CPU로 실행합니다. RapidOCR을 사용하는 만화 모드는 지원 GPU에서 DirectML을 사용할 수 있습니다. |
+| **기본판** | AMD 사용자 권장. NVIDIA·Intel PC에서도 사용 가능 | 일본어 만화의 Manga OCR은 CPU로 실행합니다. 일반 화면과 만화에서 RapidOCR은 지원 GPU의 DirectML을 사용할 수 있습니다. |
 | **NVIDIA CUDA판** | 일본어 만화의 Manga OCR을 NVIDIA GPU로 가속하려는 사용자 | 호환 NVIDIA 드라이버가 필요합니다. 배포판에 CUDA 런타임이 포함됩니다. |
 
 기본판은 ZIP 하나를 풉니다. NVIDIA CUDA판은 `part1`과 `part2` ZIP을 모두 받아 같은 위치에 풀고, 합쳐진 폴더에서 실행합니다.

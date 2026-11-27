@@ -28,7 +28,6 @@ class PipelineResult:
     patch: OverlayPatch | None
     blocks: list[RenderedBlock]
     timings_ms: dict[str, float]
-    error: str | None = None
     processing_ms: float = 0.0
     text_overlay: bool = False
 
@@ -38,10 +37,12 @@ class TranslationPipeline:
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
-        self.device = "cuda" if (config.use_gpu and torch.cuda.is_available()) else "cpu"
+        cuda_available = torch.cuda.is_available()
+        self.device = "cuda" if config.use_gpu and cuda_available else "cpu"
+        self.ocr_device = "cuda" if config.ocr_compute != "cpu" and cuda_available else "cpu"
         self.detector: ComicTextDetectorEngine | None = None
         self.manga_ocr: MangaOCREngine | None = None
-        self.rapid_ocrs: dict[tuple[str, bool, bool], RapidOCREngine] = {}
+        self.rapid_ocrs: dict[tuple[str, bool, bool, bool], RapidOCREngine] = {}
         self.inpainter: LamaInpainter | None = None
         self.embedded = EmbeddedEngine(config.embedded_model, config.embedded_compute) if config.embedded_local else None
         self.translator = GemmaTranslator(
@@ -60,29 +61,45 @@ class TranslationPipeline:
         return "일본어" in self.config.source_language and self._is_comic_mode()
 
     def _get_rapid_ocr(self, source_language: str) -> RapidOCREngine:
-        fast = self.config.fast_general_ocr and not self._is_comic_mode()
         comic = self._is_comic_mode()
-        key = (source_language, fast, comic)
+        fast = self.config.fast_general_ocr and not comic
+        gpu = self.config.ocr_compute != "cpu"
+        key = (source_language, fast, comic, gpu)
         if key not in self.rapid_ocrs:
             self.rapid_ocrs[key] = RapidOCREngine(
                 source_language=source_language, fast_detection=fast, comic_crops=comic,
             )
-            if self._is_comic_mode() and self.config.use_gpu:
-                self.rapid_ocrs[key].prepare_comic_ocr()
+            if gpu:
+                self.rapid_ocrs[key].prepare_gpu()
         return self.rapid_ocrs[key]
 
     def ensure_loaded(self) -> None:
         if self._is_comic_mode() and self.detector is None:
-            self.detector = ComicTextDetectorEngine(device=self.device)
+            try:
+                self.detector = ComicTextDetectorEngine(device=self.ocr_device)
+            except RuntimeError:
+                if self.ocr_device != "cuda":
+                    raise
+                self.detector = ComicTextDetectorEngine(device="cpu")
         if self._use_manga_ocr():
             if self.manga_ocr is None:
-                self.manga_ocr = MangaOCREngine(device=self.device)
+                try:
+                    self.manga_ocr = MangaOCREngine(device=self.ocr_device)
+                except RuntimeError:
+                    if self.ocr_device != "cuda":
+                        raise
+                    self.manga_ocr = MangaOCREngine(device="cpu")
         else:
             self._get_rapid_ocr(self.config.source_language)
         if not self.config.fast_text_overlay and self.inpainter is None:
             self.inpainter = LamaInpainter(device=self.device)
 
     def update_config(self, config: AppConfig) -> None:
+        if config.ocr_compute != self.config.ocr_compute:
+            self.ocr_device = "cuda" if config.ocr_compute != "cpu" and torch.cuda.is_available() else "cpu"
+            self.detector = None
+            self.manga_ocr = None
+            self.rapid_ocrs.clear()
         self.config = config
         self.translator.update_settings(
             ollama_url=config.ollama_url,
@@ -176,6 +193,7 @@ class TranslationPipeline:
             rapid = self._get_rapid_ocr(self.config.source_language)
             mask, blocks = rapid.detect_and_recognize_general(bgr_img)
             timings["detect_ocr"] = (time.perf_counter() - t0) * 1000.0
+            timings["ocr_directml"] = int(rapid.general_gpu_active)
 
         if not blocks:
             return PipelineResult(

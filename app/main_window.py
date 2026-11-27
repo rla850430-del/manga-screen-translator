@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 
-from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -257,6 +257,11 @@ class MainWindow(QMainWindow):
         self._sync_translation_backend()
         llm_form.addRow("", self.lbl_ollama_status)
         llm_form.addRow("인식 모드:", self.combo_detection_mode)
+        self.combo_ocr_compute = QComboBox()
+        self.combo_ocr_compute.addItem("자동 · GPU 우선", "auto")
+        self.combo_ocr_compute.addItem("CPU", "cpu")
+        self.combo_ocr_compute.setCurrentIndex(max(0, self.combo_ocr_compute.findData(self.config.ocr_compute)))
+        llm_form.addRow("OCR 실행 장치", self.combo_ocr_compute)
         llm_form.addRow("원본 언어:", self.combo_source_lang)
         llm_form.addRow("번역 언어:", self.combo_target_lang)
         root.addWidget(llm_group)
@@ -762,6 +767,7 @@ class MainWindow(QMainWindow):
         self.config.embedded_compute = self.combo_embedded_compute.currentData()
         self.config.fast_text_overlay = self.chk_fast_text_overlay.isChecked()
         self.config.fast_general_ocr = self.chk_fast_general_ocr.isChecked()
+        self.config.ocr_compute = self.combo_ocr_compute.currentData()
         if not self._embedded:
             self.config.ollama_url = self._ollama_url()
             if not self._use_cloud:
@@ -841,6 +847,7 @@ class MainWindow(QMainWindow):
         self.btn_download_model.setEnabled(False)
         self.chk_fast_text_overlay.setEnabled(False)
         self.chk_fast_general_ocr.setEnabled(False)
+        self.combo_ocr_compute.setEnabled(False)
         self.chk_watch_window.setEnabled(False)
         self.chk_watch_region.setEnabled(False)
         self.btn_start.setEnabled(False)
@@ -869,6 +876,7 @@ class MainWindow(QMainWindow):
             self._sync_translation_backend()
         self.chk_fast_text_overlay.setEnabled(True)
         self.chk_fast_general_ocr.setEnabled(True)
+        self.combo_ocr_compute.setEnabled(True)
         self.chk_watch_window.setEnabled(True)
         self.chk_watch_region.setEnabled(True)
         self.btn_start.setEnabled(True)
@@ -951,7 +959,8 @@ class MainWindow(QMainWindow):
         t = result.timings_ms
         model = model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
         if "detect_ocr" in t:
-            ocr_timing = f"감지·OCR {t['detect_ocr']:.0f}ms"
+            device = "DirectML" if t.get("ocr_directml") else "CPU"
+            ocr_timing = f"감지·OCR {t['detect_ocr']:.0f}ms ({device})"
         else:
             ocr_timing = f"감지 {t.get('detect', 0):.0f}ms | OCR {t.get('ocr', 0):.0f}ms"
         if "ocr_manga_cuda" in t:
