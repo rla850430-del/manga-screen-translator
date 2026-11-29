@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 from PIL import ImageFont
 
-from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
@@ -32,7 +32,9 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QStyle,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -89,6 +91,23 @@ class ModelDownloadThread(QThread):
                 self.failed.emit(f"모델 다운로드 실패: {exc}")
 
 
+class SettingsContent(QWidget):
+    def heightForWidth(self, width: int) -> int:
+        # The log can shrink to its minimum height before the settings need to scroll.
+        return self.layout().minimumHeightForWidth(width)
+
+
+class SettingsScrollArea(QScrollArea):
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
+            self.update_minimum_width()
+        return super().eventFilter(watched, event)
+
+    def update_minimum_width(self) -> None:
+        gutter = self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, self)
+        self.setMinimumWidth(self.widget().minimumSizeHint().width() + gutter)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -120,11 +139,33 @@ class MainWindow(QMainWindow):
         self._update_network = QNetworkAccessManager(self)
 
         self.setWindowTitle(self._tr("실시간 다국어 화면 번역기"))
+        self._initial_size_pending = True
         self.resize(560, 720)
         self._build_ui()
         self._apply_dark_theme()
         self._refresh_windows()
         self._register_hotkeys()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._initial_size_pending:
+            return
+        self._initial_size_pending = False
+        scroll_area = self.centralWidget()
+        scroll_area.update_minimum_width()
+        content = scroll_area.widget()
+        initial_size = QSize(560, 720).expandedTo(content.minimumSizeHint())
+        initial_size.setWidth(max(initial_size.width(), scroll_area.minimumWidth()))
+        screen = self.screen()
+        if screen is not None:
+            available = screen.availableGeometry().size()
+            margins = self.windowHandle().frameMargins()
+            available -= QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+            initial_size = initial_size.boundedTo(available)
+        initial_size.setHeight(max(initial_size.height(), content.heightForWidth(initial_size.width())))
+        if screen is not None:
+            initial_size = initial_size.boundedTo(available)
+        self.resize(initial_size)
 
     def _tr(self, text: str) -> str:
         return localize(self._ui_language, text)
@@ -185,8 +226,9 @@ class MainWindow(QMainWindow):
         self.lbl_ui_language_note.setVisible(self.config.ui_language != self._ui_language)
 
     def _build_ui(self) -> None:
-        central = QWidget()
+        central = SettingsContent()
         root = QVBoxLayout(central)
+        root.setContentsMargins(12, 9, 12, 9)
         root.setSpacing(10)
         update_row = QHBoxLayout()
         update_row.addWidget(QLabel(self._tr("현재 버전 {version}").format(version=f"v{APP_VERSION}")))
@@ -524,6 +566,7 @@ class MainWindow(QMainWindow):
         root.addLayout(btn_row)
 
         self.lbl_status = QLabel(self._tr("대기 중 · 단축키: F8(오버레이 토글) / F9(일시정지) / F10(즉시 번역)"))
+        self.lbl_status.setWordWrap(True)
         root.addWidget(self.lbl_status)
 
         # 5. Live translation preview log
@@ -532,7 +575,12 @@ class MainWindow(QMainWindow):
         self.txt_log.setPlaceholderText(self._tr("번역된 대사와 처리 시간이 여기에 표시됩니다..."))
         root.addWidget(self.txt_log, 1)
 
-        self.setCentralWidget(central)
+        scroll_area = SettingsScrollArea()
+        scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setWidget(central)
+        self.setCentralWidget(scroll_area)
         self._on_mode_changed()
 
     def _apply_dark_theme(self) -> None:

@@ -1,7 +1,7 @@
 """Identify downloadable Windows packages in the public GitHub release."""
 import re
 
-APP_VERSION = "0.7.3"
+APP_VERSION = "0.7.4"
 REPOSITORY = "rla850430-del/manga-screen-translator"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 

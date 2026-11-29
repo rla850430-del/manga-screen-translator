@@ -4,7 +4,7 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.7.3 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.3)
+- [Windows x64 v0.7.4 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.4)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
 
 ## Windows 배포판 선택
