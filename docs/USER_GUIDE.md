@@ -1,10 +1,12 @@
 # 화면 번역기 사용 설명서
 
+[English user guide](USER_GUIDE.en.md)
+
 Windows에서 지정한 창이나 화면 영역의 문자를 읽고 번역문을 원래 위치 위에 표시합니다. 처음 쓰는 분은 아래 순서대로 실행 파일을 열고 모델과 감시 대상을 선택하세요.
 
 ## 설치와 첫 실행
 
-1. [GitHub 최신 릴리스](https://github.com/rla850430-del/manga-screen-translator/releases/latest)에서 파일 이름이 `windows-x64.zip`으로 끝나는 배포 ZIP을 받으세요.
+1. [GitHub 최신 릴리스](https://github.com/rla850430-del/manga-screen-translator/releases/latest)에서 Windows 기본판 ZIP 하나 또는 NVIDIA CUDA판 ZIP 두 개를 받으세요. CUDA판을 선택했다면 두 ZIP을 같은 위치에 풉니다.
 2. ZIP 전체를 원하는 폴더에 풀고 `MangaScreenTranslator.exe`를 실행하세요. 같은 폴더의 `_internal`에는 실행에 필요한 파일이 들어 있습니다.
 3. **번역 엔진 → 연결 방식**에서 **내장 로컬 엔진**을 선택하세요. Windows x64 배포본에서 이 방식은 Python, Ollama, 클라우드 계정이나 API 키 없이 사용할 수 있습니다.
 
