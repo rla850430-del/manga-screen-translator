@@ -17,7 +17,7 @@ from app.pipeline import PipelineResult, TranslationPipeline
 class MonitorWorker(QThread):
     """Continuously monitors a target window or screen region and translates changed frames."""
 
-    frame_translated = Signal(object, object, object)  # Rect, PipelineResult, cancellation event
+    frame_translated = Signal(object, object, object, object)  # Rect, result, cancellation event, source frame
     frame_invalidated = Signal()
     rect_updated = Signal(object)  # Rect | None
     status_changed = Signal(str)
@@ -238,7 +238,7 @@ class MonitorWorker(QThread):
                         try:
                             result = finished.result()
                             if result is not None:
-                                self.frame_translated.emit(rect, result, obsolete)
+                                self.frame_translated.emit(rect, result, obsolete, reference_frame)
                                 self.status_changed.emit(
                                     self._tr("감시 중 · {count}개 말풍선 번역 완료 ({elapsed:.0f}ms)").format(
                                         count=len(result.blocks), elapsed=result.processing_ms,

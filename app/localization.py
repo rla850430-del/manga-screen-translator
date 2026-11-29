@@ -1,5 +1,11 @@
 """Interface strings for the supported display languages."""
 ENGLISH = {
+    "복사할 번역 화면이 없습니다.": "There is no translated screen to copy.",
+    "번역 화면을 클립보드에 복사했습니다.": "Copied the translated screen to the clipboard.",
+    "Alt+Num/(번역 화면 복사)": "Alt+Num/ (copy translated screen)",
+    "복사할 번역문이 없습니다.": "There is no translation to copy.",
+    "최근 번역문을 클립보드에 복사했습니다.": "Copied the latest translation to the clipboard.",
+    "Alt+Num*(번역문 복사)": "Alt+Num* (copy translation)",
     "단축키 {shortcut}을 등록할 수 없습니다.": "Could not register the {shortcut} shortcut.",
     "현재 버전 {version}": "Current version {version}",
     "업데이트 확인": "Check for updates",
@@ -200,6 +206,12 @@ ENGLISH = {
 
 
 CHINESE = {
+    "복사할 번역 화면이 없습니다.": "没有可复制的翻译画面。",
+    "번역 화면을 클립보드에 복사했습니다.": "已将翻译画面复制到剪贴板。",
+    "Alt+Num/(번역 화면 복사)": "Alt+Num/（复制翻译画面）",
+    "복사할 번역문이 없습니다.": "没有可复制的译文。",
+    "최근 번역문을 클립보드에 복사했습니다.": "已将最近的译文复制到剪贴板。",
+    "Alt+Num*(번역문 복사)": "Alt+Num*（复制译文）",
     "단축키 {shortcut}을 등록할 수 없습니다.": "无法注册快捷键 {shortcut}。",
     "현재 버전 {version}": "当前版本 {version}",
     "업데이트 확인": "检查更新",

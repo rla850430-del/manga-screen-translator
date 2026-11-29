@@ -13,10 +13,11 @@ from pathlib import Path
 import httpx
 from PIL import ImageFont
 
-from PySide6.QtCore import QEvent, QSize, QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -70,6 +71,10 @@ HOTKEY_TOGGLE_PAUSE = 2
 HOTKEY_FORCE_REFRESH = 3
 HOTKEY_SELECT_REGION = 4
 HOTKEY_CLEAR_REGION = 5
+HOTKEY_COPY_TRANSLATION = 6
+HOTKEY_COPY_TRANSLATED_IMAGE = 7
+VK_MULTIPLY = 0x6A
+VK_DIVIDE = 0x6F
 VK_ADD = 0x6B
 VK_SUBTRACT = 0x6D
 OLLAMA_CLOUD_URL = "https://ollama.com"
@@ -101,6 +106,9 @@ class SettingsScrollArea(QScrollArea):
     def eventFilter(self, watched, event) -> bool:
         if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
             self.update_minimum_width()
+        if event.type() == QEvent.Type.Wheel and isinstance(watched, (QComboBox, QAbstractSpinBox, QLineEdit)):
+            QCoreApplication.sendEvent(self.viewport(), event)
+            return True
         return super().eventFilter(watched, event)
 
     def update_minimum_width(self) -> None:
@@ -133,6 +141,7 @@ class MainWindow(QMainWindow):
         self._is_paused = False
         self._watched_hwnd: int | None = None
         self._registered_hotkeys: set[int] = set()
+        self._latest_translation = ""
         self._foreground_timer = QTimer(self)
         self._foreground_timer.setInterval(100)
         self._foreground_timer.timeout.connect(self._hide_inactive_overlay)
@@ -580,6 +589,9 @@ class MainWindow(QMainWindow):
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll_area.setWidgetResizable(True)
         scroll_area.setWidget(central)
+        for control_type in (QComboBox, QAbstractSpinBox, QLineEdit):
+            for control in central.findChildren(control_type):
+                control.installEventFilter(scroll_area)
         self.setCentralWidget(scroll_area)
         self._on_mode_changed()
 
@@ -1260,7 +1272,7 @@ class MainWindow(QMainWindow):
             self.overlay.clear_patch()
             self.txt_log.clear()
 
-    def _on_frame_translated(self, rect: Rect, result: PipelineResult, cancelled=None) -> None:
+    def _on_frame_translated(self, rect: Rect, result: PipelineResult, cancelled=None, source_frame=None) -> None:
         sender = self.sender()
         if (sender is not None and sender is not self._worker) or not self._target_is_active(rect):
             return
@@ -1272,11 +1284,12 @@ class MainWindow(QMainWindow):
                 rect, result.blocks, auto=self.config.auto_font_size,
                 minimum=self.config.min_font_size, maximum=self.config.max_font_size,
                 font_path=self.config.overlay_font_path,
+                source_frame=source_frame,
             )
         elif result.patch is None:
             self.overlay.clear_patch()
         else:
-            self.overlay.set_patch(rect, result.patch)
+            self.overlay.set_patch(rect, result.patch, source_frame=source_frame)
         if self.chk_show_overlay.isChecked():
             self.overlay.show()
         else:
@@ -1310,6 +1323,9 @@ class MainWindow(QMainWindow):
         )
         for idx, b in enumerate(result.blocks, start=1):
             lines.append(f"{idx}. {b.source_text}  →  {b.translated_text}")
+        translated = "\n".join(block.translated_text.strip() for block in result.blocks if block.translated_text.strip())
+        if translated:
+            self._latest_translation = translated
         if not result.blocks:
             lines.append(self._tr("감지된 텍스트가 없습니다."))
         self.txt_log.setPlainText("\n".join(lines))
@@ -1327,6 +1343,21 @@ class MainWindow(QMainWindow):
 
     def _toggle_overlay_hotkey(self) -> None:
         self.chk_show_overlay.toggle()
+
+    def _copy_latest_translation(self) -> None:
+        if not self._latest_translation:
+            self.lbl_status.setText(self._tr("복사할 번역문이 없습니다."))
+            return
+        QGuiApplication.clipboard().setText(self._latest_translation)
+        self.lbl_status.setText(self._tr("최근 번역문을 클립보드에 복사했습니다."))
+
+    def _copy_translated_image(self) -> None:
+        image = self.overlay.translated_image() if self.overlay.isVisible() and self._target_is_active() else None
+        if image is None:
+            self.lbl_status.setText(self._tr("복사할 번역 화면이 없습니다."))
+            return
+        QGuiApplication.clipboard().setImage(image)
+        self.lbl_status.setText(self._tr("번역 화면을 클립보드에 복사했습니다."))
 
     def _register_hotkeys(self) -> None:
         user32 = ctypes.windll.user32
@@ -1351,6 +1382,17 @@ class MainWindow(QMainWindow):
             if user32.RegisterHotKey(hwnd, hk, MOD_NOREPEAT, vk):
                 self._registered_hotkeys.add(hk)
                 shortcuts.append(label)
+        unavailable = []
+        for hk, vk, shortcut, label in (
+            (HOTKEY_COPY_TRANSLATION, VK_MULTIPLY, "Alt+Num*", "Alt+Num*(번역문 복사)"),
+            (HOTKEY_COPY_TRANSLATED_IMAGE, VK_DIVIDE, "Alt+Num/", "Alt+Num/(번역 화면 복사)"),
+        ):
+            if user32.RegisterHotKey(hwnd, hk, MOD_ALT | MOD_NOREPEAT, vk):
+                self._registered_hotkeys.add(hk)
+                shortcuts.append(self._tr(label))
+            else:
+                unavailable.append(self._tr("단축키 {shortcut}을 등록할 수 없습니다.").format(shortcut=shortcut))
+        self.lbl_status.setToolTip("\n".join(unavailable))
         self.lbl_status.setText(self._tr("대기 중 · 단축키 ") + " / ".join(shortcuts))
 
     def _sync_region_hotkeys(self) -> None:
@@ -1396,6 +1438,12 @@ class MainWindow(QMainWindow):
                 elif msg.wParam == HOTKEY_CLEAR_REGION:
                     if self.chk_watch_region.isChecked() and HOTKEY_CLEAR_REGION in self._registered_hotkeys:
                         self._clear_region()
+                elif msg.wParam == HOTKEY_COPY_TRANSLATION:
+                    if HOTKEY_COPY_TRANSLATION in self._registered_hotkeys:
+                        self._copy_latest_translation()
+                elif msg.wParam == HOTKEY_COPY_TRANSLATED_IMAGE:
+                    if HOTKEY_COPY_TRANSLATED_IMAGE in self._registered_hotkeys:
+                        self._copy_translated_image()
                 else:
                     return super().nativeEvent(eventType, message)
                 return True, 0

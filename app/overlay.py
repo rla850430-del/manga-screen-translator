@@ -39,6 +39,7 @@ class TranslationOverlayWindow(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._pixmap: QPixmap | None = None
+        self._source_frame: np.ndarray | None = None
         self._text_blocks: list[RenderedBlock] = []
         self._text_font: tuple[bool, int, int] = (True, 11, 28)
         self._font_path = ""
@@ -94,9 +95,10 @@ class TranslationOverlayWindow(QWidget):
         if self.geometry() != QRect(lx, ly, lw, lh):
             self.setGeometry(lx, ly, lw, lh)
 
-    def set_patch(self, rect: Rect, patch: OverlayPatch | None) -> None:
+    def set_patch(self, rect: Rect, patch: OverlayPatch | None, *, source_frame: np.ndarray | None = None) -> None:
         self.update_geometry_physical(rect)
         self._text_blocks = []
+        self._source_frame = source_frame if patch is not None else None
         if patch is None:
             self._pixmap = None
             self.update()
@@ -112,11 +114,12 @@ class TranslationOverlayWindow(QWidget):
 
     def set_text(
         self, rect: Rect, blocks: list[RenderedBlock], *, auto: bool,
-        minimum: int, maximum: int, font_path: str = "",
+        minimum: int, maximum: int, font_path: str = "", source_frame: np.ndarray | None = None,
     ) -> None:
         self.update_geometry_physical(rect)
         self._pixmap = None
         self._text_blocks = blocks
+        self._source_frame = source_frame if blocks else None
         self._text_font = (auto, minimum, max(minimum, maximum))
         if font_path != self._font_path:
             if self._font_id >= 0:
@@ -132,12 +135,32 @@ class TranslationOverlayWindow(QWidget):
     def clear_patch(self) -> None:
         self._pixmap = None
         self._text_blocks = []
+        self._source_frame = None
         self.update()
+
+    def translated_image(self) -> QImage | None:
+        if self._source_frame is None:
+            return None
+        frame = np.ascontiguousarray(self._source_frame)
+        height, width = frame.shape[:2]
+        image = QImage(frame.data, width, height, frame.strides[0], QImage.Format.Format_BGR888)
+        image = image.convertToFormat(QImage.Format.Format_RGB32)
+        painter = QPainter(image)
+        try:
+            painter.scale(self._dpr, self._dpr)
+            painter.setFont(self.font())
+            self._paint_translation(painter)
+        finally:
+            painter.end()
+        return image
 
     def paintEvent(self, event) -> None:
         if self._pixmap is None and not self._text_blocks:
             return
         painter = QPainter(self)
+        self._paint_translation(painter)
+
+    def _paint_translation(self, painter: QPainter) -> None:
         if self._pixmap is not None:
             painter.drawPixmap(0, 0, self._pixmap)
             return

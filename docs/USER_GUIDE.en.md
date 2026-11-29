@@ -48,6 +48,10 @@ The default monthly limit is 500,000 characters. Set it to zero to block new req
 | `F8` | Toggle the overlay and automatic translation |
 | `F9` | Pause or resume monitoring |
 | `F10` | Translate the current screen again |
+| `Alt + Numpad *` | Copy the latest translated text to the clipboard |
+| `Alt + Numpad /` | Copy the watched window or region with its translation overlay as an image |
+
+Press `Ctrl+V` in an app that accepts the copied text or image.
 | `Alt + Numpad +` | Open the region selector. Confirming the selection switches to screen-region monitoring |
 | `Alt + Numpad −` | Clear the selection in screen-region mode |
 
