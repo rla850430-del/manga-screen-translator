@@ -48,6 +48,17 @@ def main() -> int:
                 if win.combo_target_lang.count() < 100 or win._selected_target_language() != "Romansh":
                     raise RuntimeError("Extended or custom target languages were not loaded")
                 checks += ", English UI and custom target language"
+            if os.environ.get("MANGA_TRANSLATOR_TEST_UI_LANGUAGE") == "zh":
+                if win.windowTitle() != "实时屏幕翻译器" or win.combo_ui_language.currentData() != "zh":
+                    raise RuntimeError("Chinese interface was not applied")
+                for alias in ("Русский", "러시아어", "Russian"):
+                    win.combo_target_lang.completer().setCompletionPrefix(alias)
+                    if not win.combo_target_lang.completer().completionCount():
+                        raise RuntimeError(f"Missing language suggestion: {alias}")
+                    win.combo_target_lang.setEditText(alias)
+                    if win._selected_target_language() != "Russian":
+                        raise RuntimeError(f"Wrong language selected: {alias}")
+                checks += ", Chinese UI and native-language search"
             if os.environ.get("MANGA_TRANSLATOR_TEST_GPU_OCR") == "1":
                 from app.vision import DetectedBlock
 
