@@ -1,5 +1,6 @@
 """Interface strings for the supported display languages."""
 ENGLISH = {
+    "단축키 {shortcut}을 등록할 수 없습니다.": "Could not register the {shortcut} shortcut.",
     "현재 버전 {version}": "Current version {version}",
     "업데이트 확인": "Check for updates",
     "업데이트 확인 중…": "Checking for updates…",
@@ -199,6 +200,7 @@ ENGLISH = {
 
 
 CHINESE = {
+    "단축키 {shortcut}을 등록할 수 없습니다.": "无法注册快捷键 {shortcut}。",
     "현재 버전 {version}": "当前版本 {version}",
     "업데이트 확인": "检查更新",
     "업데이트 확인 중…": "正在检查更新…",

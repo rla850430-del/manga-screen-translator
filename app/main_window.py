@@ -60,11 +60,16 @@ from app.updates import APP_VERSION, LATEST_RELEASE_API, REPOSITORY, available_u
 from app.worker import MonitorWorker
 
 WM_HOTKEY = 0x0312
+MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
 MOD_NOREPEAT = 0x4000
 HOTKEY_TOGGLE_OVERLAY = 1
 HOTKEY_TOGGLE_PAUSE = 2
 HOTKEY_FORCE_REFRESH = 3
+HOTKEY_SELECT_REGION = 4
+HOTKEY_CLEAR_REGION = 5
+VK_ADD = 0x6B
+VK_SUBTRACT = 0x6D
 OLLAMA_CLOUD_URL = "https://ollama.com"
 
 
@@ -108,6 +113,7 @@ class MainWindow(QMainWindow):
         self._worker: MonitorWorker | None = None
         self._is_paused = False
         self._watched_hwnd: int | None = None
+        self._registered_hotkeys: set[int] = set()
         self._foreground_timer = QTimer(self)
         self._foreground_timer.setInterval(100)
         self._foreground_timer.timeout.connect(self._hide_inactive_overlay)
@@ -621,6 +627,7 @@ class MainWindow(QMainWindow):
         self.btn_refresh_windows.setEnabled(win_mode)
         self.btn_select_region.setEnabled(not win_mode)
         self._sync_region_outline()
+        self._sync_region_hotkeys()
 
     def _sync_region_outline(self) -> None:
         rect = self._selected_region
@@ -963,14 +970,19 @@ class MainWindow(QMainWindow):
         self.combo_models.blockSignals(was_blocked)
 
     def _open_region_selector(self) -> None:
+        if self._selector is not None:
+            return
         self.chk_watch_region.setChecked(True)
         self._selector = RegionSelectorOverlay()
         self._selector.region_selected.connect(self._on_region_selected)
         self._sync_region_outline()
         self._selector.show()
+        self._selector.raise_()
+        self._selector.activateWindow()
 
     def _on_region_selected(self, rect: Rect | None) -> None:
         if self._selector is not None:
+            self._selector.close()
             self._selector.deleteLater()
             self._selector = None
         if rect is None:
@@ -988,6 +1000,10 @@ class MainWindow(QMainWindow):
 
     def _clear_region(self) -> None:
         self._selected_region = None
+        if self._selector is not None:
+            self._selector.close()
+            self._selector.deleteLater()
+            self._selector = None
         self.btn_clear_region.setEnabled(False)
         self.lbl_region.setText(self._tr("선택된 영역 없음"))
         self._sync_region_outline()
@@ -1267,7 +1283,6 @@ class MainWindow(QMainWindow):
     def _register_hotkeys(self) -> None:
         user32 = ctypes.windll.user32
         hwnd = wintypes.HWND(int(self.winId()))
-        self._registered_hotkeys = set()
         overlay_key = "F8"
         if user32.RegisterHotKey(hwnd, HOTKEY_TOGGLE_OVERLAY, MOD_NOREPEAT, 0x77):
             self._registered_hotkeys.add(HOTKEY_TOGGLE_OVERLAY)
@@ -1290,6 +1305,27 @@ class MainWindow(QMainWindow):
                 shortcuts.append(label)
         self.lbl_status.setText(self._tr("대기 중 · 단축키 ") + " / ".join(shortcuts))
 
+    def _sync_region_hotkeys(self) -> None:
+        enabled = self.chk_watch_region.isChecked()
+        user32 = ctypes.windll.user32
+        hwnd = wintypes.HWND(int(self.winId()))
+        for hotkey, vk, button, label, shortcut in (
+            (HOTKEY_SELECT_REGION, VK_ADD, self.btn_select_region, "영역 드래그 선택", "Alt+Num+"),
+            (HOTKEY_CLEAR_REGION, VK_SUBTRACT, self.btn_clear_region, "영역 해제", "Alt+Num−"),
+        ):
+            if enabled and hotkey not in self._registered_hotkeys:
+                if user32.RegisterHotKey(hwnd, hotkey, MOD_ALT | MOD_NOREPEAT, vk):
+                    self._registered_hotkeys.add(hotkey)
+            elif not enabled and hotkey in self._registered_hotkeys:
+                user32.UnregisterHotKey(hwnd, hotkey)
+                self._registered_hotkeys.discard(hotkey)
+            registered = hotkey in self._registered_hotkeys
+            button.setText(self._tr(label) + (f" ({shortcut})" if registered else ""))
+            button.setToolTip(
+                self._tr("단축키 {shortcut}을 등록할 수 없습니다.").format(shortcut=shortcut)
+                if enabled and not registered else ""
+            )
+
     def _unregister_hotkeys(self) -> None:
         hwnd = wintypes.HWND(int(self.winId()))
         for hk in self._registered_hotkeys:
@@ -1306,6 +1342,12 @@ class MainWindow(QMainWindow):
                     self._toggle_pause()
                 elif msg.wParam == HOTKEY_FORCE_REFRESH:
                     self._force_refresh()
+                elif msg.wParam in (HOTKEY_SELECT_REGION, HOTKEY_CLEAR_REGION):
+                    if self.chk_watch_region.isChecked() and msg.wParam in self._registered_hotkeys:
+                        if msg.wParam == HOTKEY_SELECT_REGION:
+                            self._open_region_selector()
+                        else:
+                            self._clear_region()
                 else:
                     return super().nativeEvent(eventType, message)
                 return True, 0
@@ -1318,6 +1360,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._unregister_hotkeys()
+        if self._selector is not None:
+            self._on_region_selected(None)
         self._stop_monitoring()
         self._collect_config()
         self.overlay.close()
