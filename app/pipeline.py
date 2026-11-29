@@ -129,7 +129,11 @@ class TranslationPipeline:
         self, bgr_img: np.ndarray, cancelled: Callable[[], bool], stack: ExitStack,
     ) -> PipelineResult | None:
         started = time.perf_counter()
+        if cancelled():
+            return None
         self.ensure_loaded()
+        if cancelled():
+            return None
         translations: list[Future[tuple[list[str], float]]] = []
         pool: ThreadPoolExecutor | None = None
 

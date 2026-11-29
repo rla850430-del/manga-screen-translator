@@ -1,5 +1,17 @@
 """Interface strings for the supported display languages."""
 ENGLISH = {
+    "현재 버전 {version}": "Current version {version}",
+    "업데이트 확인": "Check for updates",
+    "업데이트 확인 중…": "Checking for updates…",
+    "업데이트 정보를 가져오지 못했습니다.": "Could not retrieve update information.",
+    "최신 버전을 사용 중입니다.": "You’re using the latest version.",
+    "새 버전 {version}을 다운로드할 수 있습니다.": "Version {version} is available to download.",
+    "Windows 기본판 다운로드": "Download Windows Standard",
+    "NVIDIA CUDA판 Part 1 다운로드": "Download NVIDIA CUDA Part 1",
+    "NVIDIA CUDA판 Part 2 다운로드": "Download NVIDIA CUDA Part 2",
+    "CUDA판은 두 파일을 받아 같은 폴더에 압축을 푸세요.": "Download both CUDA parts and extract them into the same folder.",
+    "릴리스 페이지 열기": "Open release page",
+    "오버레이 꺼짐 · 번역 대기 중": "Overlay off · Translation on hold",
     "이번 달 전송 시도 {used:,} / {limit:,}자 · 남은 한도 {remaining:,}자": "Attempted this month {used:,} / {limit:,} characters · {remaining:,} remaining",
     "다음 집계 시작 {date} (PC 시간)": "Next month starts {date} (PC time)",
     "월간 사용량을 읽을 수 없습니다.": "Could not read monthly usage.",
@@ -187,6 +199,18 @@ ENGLISH = {
 
 
 CHINESE = {
+    "현재 버전 {version}": "当前版本 {version}",
+    "업데이트 확인": "检查更新",
+    "업데이트 확인 중…": "正在检查更新…",
+    "업데이트 정보를 가져오지 못했습니다.": "无法获取更新信息。",
+    "최신 버전을 사용 중입니다.": "当前已是最新版本。",
+    "새 버전 {version}을 다운로드할 수 있습니다.": "可以下载新版本 {version}。",
+    "Windows 기본판 다운로드": "下载 Windows 标准版",
+    "NVIDIA CUDA판 Part 1 다운로드": "下载 NVIDIA CUDA 版第 1 部分",
+    "NVIDIA CUDA판 Part 2 다운로드": "下载 NVIDIA CUDA 版第 2 部分",
+    "CUDA판은 두 파일을 받아 같은 폴더에 압축을 푸세요.": "请下载 CUDA 版的两个文件，并解压到同一文件夹。",
+    "릴리스 페이지 열기": "打开发行页面",
+    "오버레이 꺼짐 · 번역 대기 중": "叠加层已关闭 · 翻译暂停",
     "이번 달 전송 시도 {used:,} / {limit:,}자 · 남은 한도 {remaining:,}자": "本月尝试发送 {used:,} / {limit:,} 字符 · 剩余 {remaining:,} 字符",
     "다음 집계 시작 {date} (PC 시간)": "下一统计周期开始于 {date}（本机时间）",
     "월간 사용량을 읽을 수 없습니다.": "无法读取每月用量。",

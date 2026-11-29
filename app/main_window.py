@@ -4,6 +4,7 @@ import time
 
 import os
 import sqlite3
+import json
 import ctypes
 from ctypes import wintypes
 from urllib.parse import urlsplit
@@ -14,11 +15,13 @@ from PIL import ImageFont
 
 from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QCompleter,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -53,6 +56,7 @@ from pywintypes import error as WindowsCredentialError
 
 from app.ollama_connection import load_google_key, load_ollama_key, ollama_base_url, save_google_key, save_ollama_key
 from app.translator import OllamaModelInfo, list_ollama_model_infos, verify_ollama_cloud_chat
+from app.updates import APP_VERSION, LATEST_RELEASE_API, REPOSITORY, available_update
 from app.worker import MonitorWorker
 
 WM_HOTKEY = 0x0312
@@ -107,6 +111,7 @@ class MainWindow(QMainWindow):
         self._foreground_timer = QTimer(self)
         self._foreground_timer.setInterval(100)
         self._foreground_timer.timeout.connect(self._hide_inactive_overlay)
+        self._update_network = QNetworkAccessManager(self)
 
         self.setWindowTitle(self._tr("실시간 다국어 화면 번역기"))
         self.resize(560, 720)
@@ -118,6 +123,56 @@ class MainWindow(QMainWindow):
     def _tr(self, text: str) -> str:
         return localize(self._ui_language, text)
 
+    def _check_for_updates(self) -> None:
+        request = QNetworkRequest(QUrl(LATEST_RELEASE_API))
+        request.setRawHeader(b"Accept", b"application/vnd.github+json")
+        request.setRawHeader(b"User-Agent", b"MangaScreenTranslator")
+        request.setTransferTimeout(10000)
+        self.btn_check_update.setEnabled(False)
+        self.btn_check_update.setText(self._tr("업데이트 확인 중…"))
+        reply = self._update_network.get(request)
+        reply.finished.connect(lambda: self._show_update_result(reply))
+
+    def _show_update_result(self, reply: QNetworkReply) -> None:
+        self.btn_check_update.setEnabled(True)
+        self.btn_check_update.setText(self._tr("업데이트 확인"))
+        try:
+            if reply.error() != QNetworkReply.NetworkError.NoError:
+                raise ValueError("Release request failed.")
+            update = available_update(json.loads(bytes(reply.readAll())))
+        except (ValueError, AttributeError, KeyError, TypeError):
+            QMessageBox.warning(self, self._tr("업데이트 확인"), self._tr("업데이트 정보를 가져오지 못했습니다."))
+            return
+        finally:
+            reply.deleteLater()
+        if update is None:
+            QMessageBox.information(self, self._tr("업데이트 확인"), self._tr("최신 버전을 사용 중입니다."))
+            return
+        tag, downloads = update
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self._tr("업데이트 확인"))
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(self._tr("새 버전 {version}을 다운로드할 수 있습니다.").format(version=tag)))
+        buttons = (
+            ("standard", self._tr("Windows 기본판 다운로드")),
+            ("cuda1", self._tr("NVIDIA CUDA판 Part 1 다운로드")),
+            ("cuda2", self._tr("NVIDIA CUDA판 Part 2 다운로드")),
+        )
+        for key, title in buttons:
+            if key in downloads:
+                button = QPushButton(title)
+                button.clicked.connect(lambda _checked=False, url=downloads[key]: QDesktopServices.openUrl(QUrl(url)))
+                layout.addWidget(button)
+        if "cuda1" in downloads and "cuda2" in downloads:
+            layout.addWidget(QLabel(self._tr("CUDA판은 두 파일을 받아 같은 폴더에 압축을 푸세요.")))
+        release_page = QPushButton(self._tr("릴리스 페이지 열기"))
+        release_page.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{REPOSITORY}/releases/tag/{tag}"))
+        )
+        layout.addWidget(release_page)
+        dialog.exec()
+        dialog.deleteLater()
+
     def _on_ui_language_changed(self) -> None:
         self.config.ui_language = self.combo_ui_language.currentData()
         self.config.save()
@@ -127,6 +182,13 @@ class MainWindow(QMainWindow):
         central = QWidget()
         root = QVBoxLayout(central)
         root.setSpacing(10)
+        update_row = QHBoxLayout()
+        update_row.addWidget(QLabel(self._tr("현재 버전 {version}").format(version=f"v{APP_VERSION}")))
+        update_row.addStretch()
+        self.btn_check_update = QPushButton(self._tr("업데이트 확인"))
+        self.btn_check_update.clicked.connect(self._check_for_updates)
+        update_row.addWidget(self.btn_check_update)
+        root.addLayout(update_row)
 
         language_form = QFormLayout()
         self.combo_ui_language = QComboBox()
@@ -1046,7 +1108,9 @@ class MainWindow(QMainWindow):
         self.btn_start.setEnabled(False)
         self.btn_pause.setEnabled(True)
         self.btn_pause.setText(self._tr("⏸ 일시정지 (F9)"))
-        self.btn_refresh_now.setEnabled(True)
+        self.btn_refresh_now.setEnabled(cfg.show_overlay)
+        if not cfg.show_overlay:
+            self.lbl_status.setText(self._tr("오버레이 꺼짐 · 번역 대기 중"))
         self.btn_stop.setEnabled(True)
         if cfg.show_overlay and self._target_is_active():
             self.overlay.show()
@@ -1088,7 +1152,7 @@ class MainWindow(QMainWindow):
         self.btn_pause.setText(self._tr("▶ 재개 (F9)") if self._is_paused else self._tr("⏸ 일시정지 (F9)"))
 
     def _force_refresh(self) -> None:
-        if self._worker is not None:
+        if self._worker is not None and self.chk_show_overlay.isChecked():
             self._worker.update_config(self._collect_config())
             self._worker.request_refresh()
 
@@ -1107,10 +1171,12 @@ class MainWindow(QMainWindow):
 
     def _on_toggle_overlay(self, checked: bool) -> None:
         self.config.show_overlay = checked
-        if checked and self._target_is_active():
-            self.overlay.show()
-        else:
-            self.overlay.hide()
+        self.overlay.clear_patch()
+        self.overlay.hide()
+        self.btn_refresh_now.setEnabled(checked and self._worker is not None)
+        if self._worker is not None:
+            self._worker.set_overlay_enabled(checked)
+            self._on_status_changed(self._tr("일시정지됨") if self._is_paused else self._tr("감시 중..."))
 
     def _on_toggle_click_through(self, checked: bool) -> None:
         self.config.click_through = checked
@@ -1130,9 +1196,11 @@ class MainWindow(QMainWindow):
             self.overlay.clear_patch()
             self.txt_log.clear()
 
-    def _on_frame_translated(self, rect: Rect, result: PipelineResult) -> None:
+    def _on_frame_translated(self, rect: Rect, result: PipelineResult, cancelled=None) -> None:
         sender = self.sender()
         if (sender is not None and sender is not self._worker) or not self._target_is_active(rect):
+            return
+        if not self.chk_show_overlay.isChecked() or (cancelled is not None and cancelled.is_set()):
             return
         display_started = time.perf_counter()
         if result.text_overlay:
@@ -1183,8 +1251,11 @@ class MainWindow(QMainWindow):
         self.txt_log.setPlainText("\n".join(lines))
 
     def _on_status_changed(self, text: str) -> None:
-        if self._worker is not None and self._watched_hwnd is None and self._selected_region is None:
-            text = self._tr("새 감시 영역을 선택하세요.")
+        if self._worker is not None:
+            if not self.chk_show_overlay.isChecked():
+                text = self._tr("오버레이 꺼짐 · 번역 대기 중")
+            elif self._watched_hwnd is None and self._selected_region is None:
+                text = self._tr("새 감시 영역을 선택하세요.")
         self.lbl_status.setText(text)
 
     def _on_error(self, msg: str) -> None:
