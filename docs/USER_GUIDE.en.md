@@ -48,10 +48,10 @@ The default monthly limit is 500,000 characters. Set it to zero to block new req
 | `F8` | Toggle the overlay and automatic translation |
 | `F9` | Pause or resume monitoring |
 | `F10` | Translate the current screen again |
-| `Alt + Numpad +` | Start dragging a new region in screen-region mode |
+| `Alt + Numpad +` | Open the region selector. Confirming the selection switches to screen-region monitoring |
 | `Alt + Numpad −` | Clear the selection in screen-region mode |
 
-In screen-region mode, you can use the two region shortcuts while another app is in the foreground. Drag a new selection to replace the previous one directly.
+Use `Alt + Numpad +` while another app is in the foreground. If window monitoring is already running, it continues on the selected region. Canceling the drag keeps the previous monitoring target. Drag a new selection to replace an existing region directly.
 
 Turning off the overlay stops new captures, OCR, and translation requests. Turning it on resumes from the current screen. If you paused with F9, press F9 again to resume. If another app has reserved F8, the translator tries Ctrl+F8. If both shortcuts are unavailable globally, F8 works when the translator window has focus.
 

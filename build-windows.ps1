@@ -66,9 +66,9 @@ New-Item -ItemType Directory -Path (Join-Path $app '_internal/models') -Force | 
 foreach ($name in $verified.Keys) {
     Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $app '_internal/models')
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $app
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'README.en.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $app
 New-Item -ItemType Directory -Path (Join-Path $app 'docs') -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/USER_GUIDE.md') -Destination (Join-Path $app 'docs')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/USER_GUIDE.md'), (Join-Path $PSScriptRoot 'docs/USER_GUIDE.en.md') -Destination (Join-Path $app 'docs')
 # Manga OCR opens an example image at startup. Ship a synthetic warm-up image.
 $example = Join-Path $app '_internal/manga_ocr/assets/example.jpg'
 & $Python -c 'import sys; from PIL import Image, ImageDraw; im = Image.new("RGB", (160, 64), "white"); ImageDraw.Draw(im).text((12, 24), "OCR warm up", fill="black"); im.save(sys.argv[1])' $example

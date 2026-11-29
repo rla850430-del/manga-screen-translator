@@ -972,7 +972,6 @@ class MainWindow(QMainWindow):
     def _open_region_selector(self) -> None:
         if self._selector is not None:
             return
-        self.chk_watch_region.setChecked(True)
         self._selector = RegionSelectorOverlay()
         self._selector.region_selected.connect(self._on_region_selected)
         self._sync_region_outline()
@@ -991,6 +990,7 @@ class MainWindow(QMainWindow):
         self._selected_region = rect
         self.btn_clear_region.setEnabled(True)
         self.lbl_region.setText(f"({rect.left}, {rect.top}) {rect.width}x{rect.height}")
+        self.chk_watch_region.setChecked(True)
         if self._worker is not None and self._worker.isRunning():
             self._watched_hwnd = None
             self._foreground_timer.stop()
@@ -1306,13 +1306,13 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText(self._tr("대기 중 · 단축키 ") + " / ".join(shortcuts))
 
     def _sync_region_hotkeys(self) -> None:
-        enabled = self.chk_watch_region.isChecked()
         user32 = ctypes.windll.user32
         hwnd = wintypes.HWND(int(self.winId()))
         for hotkey, vk, button, label, shortcut in (
             (HOTKEY_SELECT_REGION, VK_ADD, self.btn_select_region, "영역 드래그 선택", "Alt+Num+"),
             (HOTKEY_CLEAR_REGION, VK_SUBTRACT, self.btn_clear_region, "영역 해제", "Alt+Num−"),
         ):
+            enabled = hotkey == HOTKEY_SELECT_REGION or self.chk_watch_region.isChecked()
             if enabled and hotkey not in self._registered_hotkeys:
                 if user32.RegisterHotKey(hwnd, hotkey, MOD_ALT | MOD_NOREPEAT, vk):
                     self._registered_hotkeys.add(hotkey)
@@ -1342,12 +1342,12 @@ class MainWindow(QMainWindow):
                     self._toggle_pause()
                 elif msg.wParam == HOTKEY_FORCE_REFRESH:
                     self._force_refresh()
-                elif msg.wParam in (HOTKEY_SELECT_REGION, HOTKEY_CLEAR_REGION):
-                    if self.chk_watch_region.isChecked() and msg.wParam in self._registered_hotkeys:
-                        if msg.wParam == HOTKEY_SELECT_REGION:
-                            self._open_region_selector()
-                        else:
-                            self._clear_region()
+                elif msg.wParam == HOTKEY_SELECT_REGION:
+                    if HOTKEY_SELECT_REGION in self._registered_hotkeys:
+                        self._open_region_selector()
+                elif msg.wParam == HOTKEY_CLEAR_REGION:
+                    if self.chk_watch_region.isChecked() and HOTKEY_CLEAR_REGION in self._registered_hotkeys:
+                        self._clear_region()
                 else:
                     return super().nativeEvent(eventType, message)
                 return True, 0
