@@ -10,6 +10,7 @@ from PySide6.QtCore import QThread, Signal
 
 from app.capture import Rect, ScreenCapturer, compute_frame_diff, get_window_rect, is_foreground_window
 from app.config import AppConfig
+from app.localization import localize
 from app.pipeline import PipelineResult, TranslationPipeline
 
 
@@ -22,9 +23,10 @@ class MonitorWorker(QThread):
     status_changed = Signal(str)
     error_occurred = Signal(str)
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, *, ui_language: str | None = None) -> None:
         super().__init__()
         self._config = replace(config)
+        self._ui_language = ui_language or config.ui_language
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._wake = threading.Event()
@@ -59,11 +61,14 @@ class MonitorWorker(QThread):
             self._force_refresh = True
             self._wake.set()
 
+    def _tr(self, text: str) -> str:
+        return localize(self._ui_language, text)
+
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self._paused = paused
             self._wake.set()
-        self.status_changed.emit("일시정지됨" if paused else "감시 중...")
+        self.status_changed.emit(self._tr("일시정지됨") if paused else self._tr("감시 중..."))
 
     def request_refresh(self) -> None:
         with self._lock:
@@ -112,7 +117,7 @@ class MonitorWorker(QThread):
                 self.frame_invalidated.emit()
 
         try:
-            self.status_changed.emit("AI 모델 로드 중 (최초 1회)...")
+            self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
             engine = self._pipeline.embedded
             preparation = pool.submit(engine.prepare) if engine is not None else None
             self._pipeline.ensure_loaded()
@@ -121,9 +126,9 @@ class MonitorWorker(QThread):
                     preparation.result()
                 except (OSError, RuntimeError) as exc:
                     if not self._stop_event.is_set():
-                        self.error_occurred.emit(f"내장 엔진 준비 오류: {exc}")
+                        self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
             if not self._stop_event.is_set():
-                self.status_changed.emit("감시 준비 완료")
+                self.status_changed.emit(self._tr("감시 준비 완료"))
 
             while not self._stop_event.is_set():
                 mode, hwnd, static_rect, cfg, paused, force = self._current_target()
@@ -143,7 +148,7 @@ class MonitorWorker(QThread):
                 if hwnd:
                     rect = get_window_rect(hwnd) if is_foreground_window(hwnd) else None
                     if rect is None and not waiting_for_window:
-                        self.status_changed.emit("선택한 창이 앞에 오면 번역을 재개합니다.")
+                        self.status_changed.emit(self._tr("선택한 창이 앞에 오면 번역을 재개합니다."))
                     waiting_for_window = rect is None
                 else:
                     rect = static_rect
@@ -178,7 +183,7 @@ class MonitorWorker(QThread):
                         self.rect_updated.emit(None)
                         last_rect = None
                         last_seen_frame = None
-                    self.error_occurred.emit(f"화면 캡처 오류: {exc}")
+                    self.error_occurred.emit(self._tr("화면 캡처 오류: ") + str(exc))
                     self._wake.wait(0.5)
                     continue
 
@@ -209,11 +214,13 @@ class MonitorWorker(QThread):
                             if result is not None:
                                 self.frame_translated.emit(rect, result)
                                 self.status_changed.emit(
-                                    f"감시 중 · {len(result.blocks)}개 말풍선 번역 완료 ({result.processing_ms:.0f}ms)"
+                                    self._tr("감시 중 · {count}개 말풍선 번역 완료 ({elapsed:.0f}ms)").format(
+                                        count=len(result.blocks), elapsed=result.processing_ms,
+                                    )
                                 )
                         except Exception as exc:
-                            self.error_occurred.emit(f"번역 파이프라인 오류: {exc}")
-                            self.status_changed.emit("오류 발생 (감시 계속 중)")
+                            self.error_occurred.emit(self._tr("번역 파이프라인 오류: ") + str(exc))
+                            self.status_changed.emit(self._tr("오류 발생 (감시 계속 중)"))
 
                 settle_at = last_change_ts + cfg.debounce_ms / 1000
                 if pending is None and (refresh or (not paused and dirty and time.monotonic() >= settle_at)):
@@ -226,10 +233,10 @@ class MonitorWorker(QThread):
                         refresh = dirty = False
                         reference_frame = frame
                         obsolete = threading.Event()
-                        status = "텍스트 감지 · OCR · 번역"
+                        status = self._tr("텍스트 감지 · OCR · 번역")
                         if not cfg.fast_text_overlay:
-                            status += " · LaMa 복원"
-                        self.status_changed.emit(f"{status} 중...")
+                            status += self._tr(" · LaMa 복원")
+                        self.status_changed.emit(self._tr("{} 중...").format(status))
                         pending = pool.submit(self._pipeline.process_frame, frame, obsolete.is_set)
                         pending.add_done_callback(lambda _: self._wake.set())
 
@@ -238,7 +245,7 @@ class MonitorWorker(QThread):
                     next_capture = min(next_capture, settle_at)
                 self._wake.wait(max(0, next_capture - time.monotonic()))
         except Exception as exc:
-            self.error_occurred.emit(f"워커 치명적 오류: {exc}")
+            self.error_occurred.emit(self._tr("워커 치명적 오류: ") + str(exc))
         finally:
             obsolete.set()
             self._pipeline.close()

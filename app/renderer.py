@@ -26,6 +26,18 @@ TARGET_FONT_MAP = {
     ],
 }
 
+SCRIPT_FONT_CANDIDATES = {
+    ("japanese",): TARGET_FONT_MAP["일본어"],
+    ("chinese",): TARGET_FONT_MAP["중국어"],
+    ("arabic", "persian", "urdu", "pashto", "hebrew", "yiddish"): [r"C:\Windows\Fonts\arial.ttf"],
+    ("hindi", "bengali", "gujarati", "kannada", "malayalam", "marathi", "nepali",
+     "odia", "punjabi", "sinhala", "tamil", "telugu"): [r"C:\Windows\Fonts\Nirmala.ttf"],
+    ("thai", "lao"): [r"C:\Windows\Fonts\LeelawUI.ttf"],
+    ("khmer",): [r"C:\Windows\Fonts\KhmerUI.ttf"],
+    ("burmese",): [r"C:\Windows\Fonts\mmrtext.ttf"],
+    ("armenian", "georgian"): [r"C:\Windows\Fonts\sylfaen.ttf"],
+}
+
 FALLBACK_FONT_CANDIDATES = [
     r"C:\Windows\Fonts\malgunbd.ttf",
     r"C:\Windows\Fonts\malgun.ttf",
@@ -113,6 +125,12 @@ def _resolve_font_path(preferred: str, target_language: str = "한국어") -> st
             for c in candidates:
                 if Path(c).exists():
                     return c
+    language = target_language.strip().casefold().partition(" (")[0]
+    for languages, candidates in SCRIPT_FONT_CANDIDATES.items():
+        if language in languages:
+            for candidate in candidates:
+                if Path(candidate).is_file():
+                    return candidate
     if preferred and Path(preferred).exists():
         return preferred
     for candidate in FALLBACK_FONT_CANDIDATES:

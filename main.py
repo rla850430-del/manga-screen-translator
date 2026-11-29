@@ -42,6 +42,12 @@ def main() -> int:
                 if not win.lbl_ollama_status.text().startswith("Ollama 연결됨") or not win.combo_models.count():
                     raise RuntimeError(win.lbl_ollama_status.text())
                 checks += ", Ollama connection button"
+            if os.environ.get("MANGA_TRANSLATOR_TEST_UI_LANGUAGE") == "1":
+                if win.windowTitle() != "Live Screen Translator" or win.combo_ui_language.currentData() != "en":
+                    raise RuntimeError("English interface was not applied")
+                if win.combo_target_lang.count() < 100 or win._selected_target_language() != "Romansh":
+                    raise RuntimeError("Extended or custom target languages were not loaded")
+                checks += ", English UI and custom target language"
             if os.environ.get("MANGA_TRANSLATOR_TEST_GPU_OCR") == "1":
                 from app.vision import DetectedBlock
 
