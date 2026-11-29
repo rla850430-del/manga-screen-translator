@@ -119,7 +119,14 @@ def measure_source_layout(
     return SourceLayout((int(left.min()), int(top.min()), int(right.max()), int(bottom.max())), size, left_aligned)
 
 
-def _resolve_font_path(preferred: str, target_language: str = "한국어") -> str:
+def _resolve_font_path(preferred: str, target_language: str = "한국어", *, override: str = "") -> str:
+    if override:
+        try:
+            ImageFont.truetype(override, 12)
+        except (OSError, ValueError):
+            pass
+        else:
+            return override
     for prefix, candidates in TARGET_FONT_MAP.items():
         if prefix in target_language:
             for c in candidates:
@@ -325,6 +332,7 @@ def build_overlay_patch(
     max_font_size: int = 28,
     target_language: str = "한국어",
     auto_font_size: bool = True,
+    overlay_font_path: str = "",
 ) -> OverlayPatch | None:
     """
     Create a single RGBA overlay patch where ONLY erased text areas + rendered
@@ -334,7 +342,7 @@ def build_overlay_patch(
         return None
 
     h, w = inpainted_bgr.shape[:2]
-    resolved_font = _resolve_font_path(font_path, target_language=target_language)
+    resolved_font = _resolve_font_path(font_path, target_language=target_language, override=overlay_font_path)
 
     # Alpha mask: cover erased text pixels (soft feathered) + area needed for Korean text
     alpha_mask = np.zeros((h, w), dtype=np.uint8)

@@ -29,9 +29,9 @@ def _credential_target(url: str) -> str:
     return f"MangaScreenTranslator/Ollama/{digest}"
 
 
-def load_ollama_key(url: str) -> str:
+def _load_key(target: str) -> str:
     try:
-        credential = win32cred.CredRead(_credential_target(url), win32cred.CRED_TYPE_GENERIC, 0)
+        credential = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC, 0)
     except pywintypes.error as exc:
         if exc.winerror == 1168:
             return ""
@@ -39,15 +39,14 @@ def load_ollama_key(url: str) -> str:
     return credential["CredentialBlob"].decode("utf-16-le")
 
 
-def save_ollama_key(url: str, key: str) -> None:
-    target = _credential_target(url)
+def _save_key(target: str, key: str, service: str) -> None:
     if key:
         win32cred.CredWrite({
             "Type": win32cred.CRED_TYPE_GENERIC,
             "TargetName": target,
             "CredentialBlob": key,
             "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
-            "UserName": "Ollama",
+            "UserName": service,
         }, 0)
         return
 
@@ -56,3 +55,19 @@ def save_ollama_key(url: str, key: str) -> None:
     except pywintypes.error as exc:
         if exc.winerror != 1168:
             raise
+
+
+def load_ollama_key(url: str) -> str:
+    return _load_key(_credential_target(url))
+
+
+def save_ollama_key(url: str, key: str) -> None:
+    _save_key(_credential_target(url), key, "Ollama")
+
+
+def load_google_key() -> str:
+    return _load_key("MangaScreenTranslator/GoogleCloudTranslation")
+
+
+def save_google_key(key: str) -> None:
+    _save_key("MangaScreenTranslator/GoogleCloudTranslation", key, "Google Cloud Translation")

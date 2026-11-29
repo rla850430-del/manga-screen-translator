@@ -1,4 +1,5 @@
 config.json
+/google-translation-usage.sqlite3*
 /models/
 /.venv/
 /build/

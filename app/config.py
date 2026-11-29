@@ -147,6 +147,8 @@ DETECTION_MODES = [
 @dataclass
 class AppConfig:
     ui_language: str = "ko"
+    google_translation: bool = False
+    google_monthly_limit: int = 500_000
     ollama_url: str = ""
     model_name: str = "huihui_ai/gemma-4-abliterated:e2b"
     source_language: str = "자동 (영·중·일·유럽어)"
@@ -158,6 +160,7 @@ class AppConfig:
     inpaint_padding: int = 28
     mask_dilate: int = 7
     font_path: str = r"C:\Windows\Fonts\malgunbd.ttf"
+    overlay_font_path: str = ""
     min_font_size: int = 11
     max_font_size: int = 28
     click_through: bool = True
@@ -167,7 +170,7 @@ class AppConfig:
     fast_text_overlay: bool = False
     fast_general_ocr: bool = False
     auto_font_size: bool = True
-    embedded_local: bool = False
+    embedded_local: bool = True
     embedded_model: str = ""
     embedded_compute: str = "auto"
     show_region_outline: bool = True
@@ -180,6 +183,8 @@ class AppConfig:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
                 filtered = {k: v for k, v in data.items() if k in valid_keys}
+                if filtered.get("ollama_url"):
+                    filtered.setdefault("embedded_local", False)
                 return cls(**filtered)
             except Exception:
                 pass

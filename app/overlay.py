@@ -5,7 +5,7 @@ from ctypes import wintypes
 
 import numpy as np
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRawFont
 from PySide6.QtWidgets import QWidget
 
 from app.capture import Rect, exclude_window_from_capture
@@ -41,6 +41,9 @@ class TranslationOverlayWindow(QWidget):
         self._pixmap: QPixmap | None = None
         self._text_blocks: list[RenderedBlock] = []
         self._text_font: tuple[bool, int, int] = (True, 11, 28)
+        self._font_path = ""
+        self._font_id = -1
+        self._custom_font: QFont | None = None
         self._dpr: float = 1.0
         self._click_through: bool = True
         self._affinity_applied: bool = False
@@ -107,11 +110,23 @@ class TranslationOverlayWindow(QWidget):
         self._pixmap = pm
         self.update()
 
-    def set_text(self, rect: Rect, blocks: list[RenderedBlock], *, auto: bool, minimum: int, maximum: int) -> None:
+    def set_text(
+        self, rect: Rect, blocks: list[RenderedBlock], *, auto: bool,
+        minimum: int, maximum: int, font_path: str = "",
+    ) -> None:
         self.update_geometry_physical(rect)
         self._pixmap = None
         self._text_blocks = blocks
         self._text_font = (auto, minimum, max(minimum, maximum))
+        if font_path != self._font_path:
+            if self._font_id >= 0:
+                QFontDatabase.removeApplicationFont(self._font_id)
+            self._font_path = font_path
+            self._font_id = QFontDatabase.addApplicationFont(font_path) if font_path else -1
+            families = QFontDatabase.applicationFontFamilies(self._font_id) if self._font_id >= 0 else []
+            self._custom_font = QFont(families[0]) if families else None
+            if self._custom_font is not None:
+                self._custom_font.setStyleName(QRawFont(font_path, 12).styleName())
         self.update()
 
     def clear_patch(self) -> None:
@@ -128,7 +143,7 @@ class TranslationOverlayWindow(QWidget):
             return
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         auto, minimum, maximum = self._text_font
-        font = painter.font()
+        font = QFont(self._custom_font) if self._custom_font is not None else painter.font()
         for block in self._text_blocks:
             text = block.translated_text.strip()
             if not text:

@@ -2,7 +2,7 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.6.0 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.6.0)
+- [Windows x64 v0.7.0 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.0)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
 
 ## Windows 배포판 선택
@@ -16,7 +16,7 @@ Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원�
 
 ## Windows에서 실행
 
-배포 ZIP 전체를 풀고 `MangaScreenTranslator.exe`를 실행하세요. **내장 로컬 엔진**은 Ollama 설치나 API 키 없이 CPU 또는 Vulkan GPU에서 번역합니다. 처음에는 모델을 고른 뒤 **모델 다운로드**를 누르거나 가지고 있는 **GGUF 파일**을 직접 선택하세요. 로컬 및 클라우드 Ollama 연결도 지원합니다.
+배포 ZIP 전체를 풀고 `MangaScreenTranslator.exe`를 실행하세요. 기본 연결 방식인 **내장 로컬 엔진**은 Ollama 설치나 API 키 없이 CPU 또는 Vulkan GPU에서 번역합니다. 처음에는 모델을 고른 뒤 **모델 다운로드**를 누르거나 가지고 있는 **GGUF 파일**을 직접 선택하세요. Google Cloud Translation과 로컬 및 클라우드 Ollama 연결도 지원합니다.
 
 ## 소스에서 실행과 빌드
 

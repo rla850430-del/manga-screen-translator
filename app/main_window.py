@@ -3,12 +3,14 @@ from __future__ import annotations
 import time
 
 import os
+import sqlite3
 import ctypes
 from ctypes import wintypes
 from urllib.parse import urlsplit
 from pathlib import Path
 
 import httpx
+from PIL import ImageFont
 
 from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
@@ -43,12 +45,13 @@ from app.config import (
     AppConfig,
 )
 from app.local_hardware import hardware_profile
+from app.google_translation import MAX_MONTHLY_CHARACTERS, monthly_usage
 from app.embedded_engine import ENGINE_DIR, MODEL_DIR, VULKAN_BINARY, download_model, model_available, model_manifest, model_path
 from app.overlay import RegionOutlineWindow, RegionSelectorOverlay, TranslationOverlayWindow
 from app.pipeline import PipelineResult
 from pywintypes import error as WindowsCredentialError
 
-from app.ollama_connection import load_ollama_key, ollama_base_url, save_ollama_key
+from app.ollama_connection import load_google_key, load_ollama_key, ollama_base_url, save_google_key, save_ollama_key
 from app.translator import OllamaModelInfo, list_ollama_model_infos, verify_ollama_cloud_chat
 from app.worker import MonitorWorker
 
@@ -85,7 +88,8 @@ class MainWindow(QMainWindow):
         self._use_cloud = urlsplit(self.config.ollama_url).hostname == "ollama.com"
         if self.config.ollama_url and not self._use_cloud:
             self.config.local_ollama_url = self.config.ollama_url
-        self._embedded = self.config.embedded_local or not self.config.ollama_url
+        self._google = self.config.google_translation
+        self._embedded = not self._google and (self.config.embedded_local or not self.config.ollama_url)
         self._server_models = {self._use_cloud: self.config.model_name}
         self._model_download: ModelDownloadThread | None = None
         self._download_error = ""
@@ -211,7 +215,8 @@ class MainWindow(QMainWindow):
         self.combo_ollama_mode.addItem(self._tr("로컬 Ollama"), False)
         self.combo_ollama_mode.addItem("Ollama Cloud", True)
         self.combo_ollama_mode.addItem(self._tr("내장 로컬 엔진"), "embedded")
-        self.combo_ollama_mode.setCurrentIndex(2 if self._embedded else int(self._use_cloud))
+        self.combo_ollama_mode.addItem("Google Cloud Translation", "google")
+        self.combo_ollama_mode.setCurrentIndex(3 if self._google else 2 if self._embedded else int(self._use_cloud))
         self.combo_ollama_mode.currentIndexChanged.connect(self._on_ollama_mode_changed)
         self.edit_ollama_url = QLineEdit(
             OLLAMA_CLOUD_URL if self._use_cloud else self.config.local_ollama_url
@@ -301,9 +306,45 @@ class MainWindow(QMainWindow):
         llm_form.addRow(self._tr("내장 모델"), self.embedded_model_controls)
         llm_form.addRow(self._tr("권장 사양"), self.lbl_hardware)
         llm_form.addRow(self._tr("모델 폴더"), self.embedded_folder_controls)
+        self.edit_google_key = QLineEdit()
+        self.edit_google_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.edit_google_key.setPlaceholderText(self._tr("Google API 키를 입력하세요."))
+        self.btn_delete_google_key = QPushButton(self._tr("저장된 키 삭제"))
+        self.btn_delete_google_key.clicked.connect(self._delete_google_key)
+        self.google_key_controls = QWidget()
+        google_key_layout = QHBoxLayout(self.google_key_controls)
+        google_key_layout.setContentsMargins(0, 0, 0, 0)
+        google_key_layout.addWidget(self.edit_google_key, 1)
+        google_key_layout.addWidget(self.btn_delete_google_key)
+        self.lbl_google_links = QLabel(
+            '<a href="https://console.cloud.google.com/apis/credentials" style="color:#79b8ff">'
+            + self._tr("Google API 키 발급")
+            + '</a> · <a href="https://docs.cloud.google.com/translate/docs/setup" style="color:#79b8ff">'
+            + self._tr("프로젝트 및 결제 설정 안내") + '</a>'
+        )
+        self.lbl_google_links.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_google_links.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse |
+                                                      Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.lbl_google_links.setOpenExternalLinks(True)
+        self.spin_google_limit = QSpinBox()
+        self.spin_google_limit.setRange(0, MAX_MONTHLY_CHARACTERS)
+        self.spin_google_limit.setValue(self.config.google_monthly_limit)
+        self.lbl_google_usage = QLabel()
+        self.lbl_google_usage.setWordWrap(True)
+        self.spin_google_limit.valueChanged.connect(self._refresh_google_usage)
+        self._google_usage_timer = QTimer(self)
+        self._google_usage_timer.setInterval(5000)
+        self._google_usage_timer.timeout.connect(self._refresh_google_usage)
+        self.lbl_google_note = QLabel(self._tr("OCR 텍스트만 Google로 전송합니다. 한도는 이 앱의 로컬 사용량에 적용됩니다."))
+        self.lbl_google_note.setWordWrap(True)
+        llm_form.addRow(self._tr("Google API 키"), self.google_key_controls)
+        llm_form.addRow("", self.lbl_google_links)
+        llm_form.addRow(self._tr("월간 전송 한도 (글자)"), self.spin_google_limit)
+        llm_form.addRow("", self.lbl_google_usage)
+        llm_form.addRow("", self.lbl_google_note)
         self.llm_form = llm_form
-        self._sync_translation_backend()
         llm_form.addRow("", self.lbl_ollama_status)
+        self._sync_translation_backend()
         llm_form.addRow(self._tr("인식 모드:"), self.combo_detection_mode)
         self.combo_ocr_compute = QComboBox()
         self.combo_ocr_compute.addItem(self._tr("자동 · GPU 우선"), "auto")
@@ -335,6 +376,16 @@ class MainWindow(QMainWindow):
         self.spin_diff.setValue(self.config.diff_threshold)
         self.spin_diff.setToolTip(self._tr("값을 높이면 작은 화면 변화에 덜 반응합니다. 감시를 다시 시작하면 적용됩니다."))
 
+        font_choice = QHBoxLayout()
+        self.lbl_overlay_font = QLabel()
+        self.btn_overlay_font = QPushButton(self._tr("글꼴 선택…"))
+        self.btn_reset_overlay_font = QPushButton(self._tr("자동으로 되돌리기"))
+        self.btn_overlay_font.clicked.connect(self._select_overlay_font)
+        self.btn_reset_overlay_font.clicked.connect(lambda: self._set_overlay_font(""))
+        font_choice.addWidget(self.lbl_overlay_font, 1)
+        font_choice.addWidget(self.btn_overlay_font)
+        font_choice.addWidget(self.btn_reset_overlay_font)
+        self._update_overlay_font_label()
         font_row = QHBoxLayout()
         self.spin_min_font = QSpinBox()
         self.spin_min_font.setRange(1, 120)
@@ -377,6 +428,7 @@ class MainWindow(QMainWindow):
         self.chk_fast_general_ocr.setChecked(self.config.fast_general_ocr)
         self.chk_fast_general_ocr.setToolTip(self._tr("일반 화면의 글자 감지 해상도를 낮춥니다. 작은 글자가 누락될 수 있습니다."))
         opt_form.addRow(self._tr("인식 속도"), self.chk_fast_general_ocr)
+        opt_form.addRow(self._tr("번역 글꼴"), font_choice)
         opt_form.addRow(self._tr("번역 글자 크기:"), self.chk_auto_font)
         opt_form.addRow(self._tr("수동 크기 범위 (px)"), font_row)
         opt_form.addRow(self.chk_show_overlay)
@@ -437,6 +489,37 @@ class MainWindow(QMainWindow):
         if self._tr("일본어") in source_lang:
             self.combo_detection_mode.setCurrentIndex(0)
         self._on_live_setting_changed()
+
+    def _update_overlay_font_label(self) -> None:
+        path = self.config.overlay_font_path
+        self.lbl_overlay_font.setText(Path(path).name if path else self._tr("자동 (번역 언어에 맞춤)"))
+        self.lbl_overlay_font.setToolTip(path)
+        self.btn_reset_overlay_font.setEnabled(bool(path))
+
+    def _select_overlay_font(self) -> None:
+        directory = Path(self.config.overlay_font_path).parent if self.config.overlay_font_path else (
+            Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        )
+        path, _ = QFileDialog.getOpenFileName(
+            self, self._tr("글꼴 선택…"), str(directory),
+            self._tr("글꼴 파일") + " (*.ttf *.otf *.ttc)",
+        )
+        if not path:
+            return
+        try:
+            ImageFont.truetype(path, 12)
+        except (OSError, ValueError):
+            QMessageBox.warning(self, self._tr("번역 글꼴"), self._tr("이 글꼴 파일을 열 수 없습니다."))
+            return
+        self._set_overlay_font(path)
+
+    def _set_overlay_font(self, path: str) -> None:
+        self.config.overlay_font_path = path
+        self._update_overlay_font_label()
+        if self._worker is not None and self._worker.isRunning():
+            self._on_live_setting_changed()
+        else:
+            self.config.save()
 
     def _on_min_font_changed(self, value: int) -> None:
         if value > self.spin_max_font.value():
@@ -511,14 +594,15 @@ class MainWindow(QMainWindow):
         return raw.split("  (", 1)[0].strip()
 
     def _on_ollama_mode_changed(self) -> None:
-        if not self._embedded:
+        if not self._embedded and not self._google:
             self._server_models[self._use_cloud] = self._selected_model_name()
             if not self._use_cloud:
                 self.config.local_ollama_url = self._ollama_url()
         selection = self.combo_ollama_mode.currentData()
         self._embedded = selection == "embedded"
+        self._google = selection == "google"
         self._use_cloud = selection is True
-        if not self._embedded:
+        if not self._embedded and not self._google:
             address = OLLAMA_CLOUD_URL if self._use_cloud else self.config.local_ollama_url
             self.edit_ollama_url.setReadOnly(self._use_cloud)
             self.edit_ollama_url.setText(address)
@@ -569,10 +653,19 @@ class MainWindow(QMainWindow):
 
     def _sync_translation_backend(self) -> None:
         for field in (self.edit_ollama_url, self.ollama_key_controls, self.ollama_model_controls):
-            self.llm_form.setRowVisible(field, not self._embedded)
+            self.llm_form.setRowVisible(field, not self._embedded and not self._google)
         for field in (self.embedded_model_controls, self.embedded_folder_controls,
                       self.combo_embedded_compute, self.lbl_hardware):
             self.llm_form.setRowVisible(field, self._embedded)
+        for field in (self.google_key_controls, self.lbl_google_links, self.spin_google_limit,
+                      self.lbl_google_usage, self.lbl_google_note):
+            self.llm_form.setRowVisible(field, self._google)
+        if self._google:
+            self.lbl_ollama_status.clear()
+            self._refresh_google_usage()
+            self._google_usage_timer.start()
+        else:
+            self._google_usage_timer.stop()
         if not self._embedded:
             return
         selected = self._selected_embedded_model()
@@ -694,6 +787,30 @@ class MainWindow(QMainWindow):
     def _show_ollama_error(self, message: str) -> None:
         self.lbl_ollama_status.setText(message)
         self.lbl_ollama_status.setStyleSheet("color: #f78166; font-size: 11px;")
+
+    def _refresh_google_usage(self) -> None:
+        try:
+            used, resets_at = monthly_usage()
+        except (OSError, sqlite3.Error, RuntimeError):
+            self.lbl_google_usage.setText(self._tr("월간 사용량을 읽을 수 없습니다."))
+            return
+        limit = self.spin_google_limit.value()
+        self.lbl_google_usage.setText(
+            self._tr("이번 달 전송 시도 {used:,} / {limit:,}자 · 남은 한도 {remaining:,}자").format(
+                used=used, limit=limit, remaining=max(0, limit - used),
+            )
+            + "\n"
+            + self._tr("다음 집계 시작 {date} (PC 시간)").format(date=resets_at.toString("yyyy-MM-dd HH:mm"))
+        )
+
+    def _delete_google_key(self) -> None:
+        try:
+            save_google_key("")
+        except WindowsCredentialError:
+            self._show_ollama_error(self._tr("Windows에 저장된 API 키를 삭제하지 못했습니다."))
+            return
+        self.edit_google_key.clear()
+        self.lbl_ollama_status.clear()
 
     def _delete_ollama_key(self) -> None:
         url = self._ollama_url()
@@ -822,12 +939,14 @@ class MainWindow(QMainWindow):
 
     def _collect_config(self) -> AppConfig:
         self.config.embedded_local = self._embedded
+        self.config.google_translation = self._google
+        self.config.google_monthly_limit = self.spin_google_limit.value()
         self.config.embedded_model = self._selected_embedded_model()
         self.config.embedded_compute = self.combo_embedded_compute.currentData()
         self.config.fast_text_overlay = self.chk_fast_text_overlay.isChecked()
         self.config.fast_general_ocr = self.chk_fast_general_ocr.isChecked()
         self.config.ocr_compute = self.combo_ocr_compute.currentData()
-        if not self._embedded:
+        if not self._embedded and not self._google:
             self.config.ollama_url = self._ollama_url()
             if not self._use_cloud:
                 self.config.local_ollama_url = self.config.ollama_url
@@ -848,7 +967,20 @@ class MainWindow(QMainWindow):
         return self.config
 
     def _start_monitoring(self) -> None:
-        if self._embedded:
+        if self._google:
+            try:
+                entered = self.edit_google_key.text().strip()
+                if entered:
+                    save_google_key(entered)
+                    self.edit_google_key.clear()
+                elif not load_google_key():
+                    self._show_ollama_error(self._tr("Google API 키를 입력하세요."))
+                    self.edit_google_key.setFocus()
+                    return
+            except WindowsCredentialError:
+                self._show_ollama_error(self._tr("Windows 자격 증명에 API 키를 저장하거나 읽지 못했습니다."))
+                return
+        elif self._embedded:
             if not (ENGINE_DIR / "llama-server.exe").is_file():
                 self._show_ollama_error(self._tr("내장 번역 엔진을 찾을 수 없습니다. 배포 ZIP 전체를 풀어 주세요."))
                 return
@@ -907,6 +1039,8 @@ class MainWindow(QMainWindow):
         self.chk_fast_text_overlay.setEnabled(False)
         self.chk_fast_general_ocr.setEnabled(False)
         self.combo_ocr_compute.setEnabled(False)
+        self.google_key_controls.setEnabled(False)
+        self.spin_google_limit.setEnabled(False)
         self.chk_watch_window.setEnabled(False)
         self.chk_watch_region.setEnabled(False)
         self.btn_start.setEnabled(False)
@@ -936,6 +1070,8 @@ class MainWindow(QMainWindow):
         self.chk_fast_text_overlay.setEnabled(True)
         self.chk_fast_general_ocr.setEnabled(True)
         self.combo_ocr_compute.setEnabled(True)
+        self.google_key_controls.setEnabled(True)
+        self.spin_google_limit.setEnabled(True)
         self.chk_watch_window.setEnabled(True)
         self.chk_watch_region.setEnabled(True)
         self.btn_start.setEnabled(True)
@@ -1003,6 +1139,7 @@ class MainWindow(QMainWindow):
             self.overlay.set_text(
                 rect, result.blocks, auto=self.config.auto_font_size,
                 minimum=self.config.min_font_size, maximum=self.config.max_font_size,
+                font_path=self.config.overlay_font_path,
             )
         elif result.patch is None:
             self.overlay.clear_patch()
@@ -1016,7 +1153,9 @@ class MainWindow(QMainWindow):
         display_ms = (time.perf_counter() - display_started) * 1000.0
         lines = []
         t = result.timings_ms
-        model = model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
+        model = "Google Cloud Translation" if self._google else (
+            model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
+        )
         if "detect_ocr" in t:
             device = "DirectML" if t.get("ocr_directml") else "CPU"
             ocr_timing = self._tr('감지·OCR ') + f"{t['detect_ocr']:.0f}" + 'ms (' + f'{device}' + ')'
