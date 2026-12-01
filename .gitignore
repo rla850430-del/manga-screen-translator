@@ -1,4 +1,5 @@
 config.json
+/machine-translation-model/
 /google-translation-usage.sqlite3*
 /models/
 /.venv/

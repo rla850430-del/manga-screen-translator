@@ -53,8 +53,12 @@ def model_available(selection: str = "qwen") -> bool:
 
 
 def download_model(selection: str, progress: Callable[[int], None], cancelled: Callable[[], bool]) -> None:
-    metadata = model_manifest()[selection]
-    target = model_path(selection)
+    download_verified_model_file(model_manifest()[selection], model_path(selection), progress, cancelled)
+
+
+def download_verified_model_file(
+    metadata: dict, target: Path, progress: Callable[[int], None], cancelled: Callable[[], bool],
+) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     received = 0

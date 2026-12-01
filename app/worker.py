@@ -30,10 +30,10 @@ class MonitorWorker(QThread):
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._wake = threading.Event()
-        self._paused = False
         self._force_refresh = config.show_overlay
         self._overlay_enabled = config.show_overlay
         self._frame_cancel = threading.Event()
+        self._overlay_reference: tuple[threading.Event, np.ndarray] | None = None
 
         self._mode: str = "region"  # "window" | "region"
         self._target_hwnd: int | None = None
@@ -66,28 +66,24 @@ class MonitorWorker(QThread):
     def _tr(self, text: str) -> str:
         return localize(self._ui_language, text)
 
-    def set_paused(self, paused: bool) -> None:
-        with self._lock:
-            if self._paused and not paused and self._overlay_enabled:
-                self._force_refresh = True
-            self._paused = paused
-            self._wake.set()
-        if self._overlay_enabled:
-            self.status_changed.emit(self._tr("일시정지됨") if paused else self._tr("감시 중..."))
-
     def set_overlay_enabled(self, enabled: bool) -> None:
         with self._lock:
             if enabled == self._overlay_enabled:
                 return
             self._overlay_enabled = enabled
             self._frame_cancel.set()
-            self._force_refresh = enabled and not self._paused
+            self._force_refresh = enabled
             self._wake.set()
 
     def request_refresh(self) -> None:
         with self._lock:
             self._force_refresh = self._overlay_enabled
             self._wake.set()
+
+    def set_overlay_reference(self, frame_event: threading.Event, frame: np.ndarray) -> None:
+        with self._lock:
+            if frame_event is self._frame_cancel and not frame_event.is_set():
+                self._overlay_reference = (frame_event, frame)
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -96,7 +92,7 @@ class MonitorWorker(QThread):
             self._wake.set()
         self._pipeline.close()
 
-    def _current_target(self) -> tuple[str, int | None, Rect | None, AppConfig, bool, bool]:
+    def _current_target(self) -> tuple[str, int | None, Rect | None, AppConfig, bool]:
         with self._lock:
             self._wake.clear()
             force = self._force_refresh
@@ -106,7 +102,6 @@ class MonitorWorker(QThread):
                 self._target_hwnd,
                 self._target_rect,
                 self._config,
-                self._paused,
                 force,
             )
 
@@ -129,13 +124,15 @@ class MonitorWorker(QThread):
         def invalidate() -> None:
             nonlocal reference_frame
             obsolete.set()
+            with self._lock:
+                self._overlay_reference = None
             if reference_frame is not None:
                 reference_frame = None
                 self.frame_invalidated.emit()
 
         try:
             while not self._stop_event.is_set():
-                mode, hwnd, static_rect, cfg, paused, force = self._current_target()
+                mode, hwnd, static_rect, cfg, force = self._current_target()
                 if self._stop_event.is_set():
                     break
                 if not self._overlay_enabled:
@@ -196,7 +193,7 @@ class MonitorWorker(QThread):
                     dirty = True
                     last_change_ts = time.monotonic()
 
-                if not self._overlay_enabled or (paused and not refresh and pending is None):
+                if not self._overlay_enabled:
                     self._wake.wait(0.2)
                     continue
 
@@ -218,11 +215,20 @@ class MonitorWorker(QThread):
                     self._wake.wait(0.05)
                     continue
 
+                changed = reference_frame is not None and compute_frame_diff(frame, reference_frame) >= cfg.diff_threshold
+                if changed and not hwnd:
+                    with self._lock:
+                        overlay_reference = self._overlay_reference
+                    if (overlay_reference is not None and overlay_reference[0] is obsolete
+                            and compute_frame_diff(frame, overlay_reference[1]) < cfg.diff_threshold):
+                        # Treat the matched composite as the original frame for change detection.
+                        frame = reference_frame
+                        changed = False
                 if compute_frame_diff(frame, last_seen_frame) >= cfg.diff_threshold:
                     dirty = True
                     last_change_ts = time.monotonic()
                 last_seen_frame = frame
-                if reference_frame is not None and compute_frame_diff(frame, reference_frame) >= cfg.diff_threshold:
+                if changed:
                     invalidate()
                     dirty = True
                     last_change_ts = time.monotonic()
@@ -249,7 +255,7 @@ class MonitorWorker(QThread):
                             self.status_changed.emit(self._tr("오류 발생 (감시 계속 중)"))
 
                 settle_at = last_change_ts + cfg.debounce_ms / 1000
-                if pending is None and (refresh or (not paused and dirty and time.monotonic() >= settle_at)):
+                if pending is None and (refresh or (dirty and time.monotonic() >= settle_at)):
                     if dirty and reference_frame is not None:
                         dirty = False
                     else:
@@ -270,7 +276,7 @@ class MonitorWorker(QThread):
                         pending.add_done_callback(lambda _: self._wake.set())
 
                 next_capture = captured_at + max(120, cfg.capture_interval_ms) / 1000
-                if dirty and pending is None and not paused:
+                if dirty and pending is None:
                     next_capture = min(next_capture, settle_at)
                 self._wake.wait(max(0, next_capture - time.monotonic()))
         except Exception as exc:

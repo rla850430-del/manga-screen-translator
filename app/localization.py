@@ -1,5 +1,17 @@
 """Interface strings for the supported display languages."""
 ENGLISH = {
+    "기계번역 모델 다운로드를 먼저 눌러 주세요.": "Download the machine translation model first.",
+    "번역 오버레이 표시 (끄면 번역 일시정지)": "Translation overlay (off pauses translation)",
+    "▶ 감시 시작 (F9)": "▶ Start monitoring (F9)",
+    "⏹ 감시 중지 (F9)": "⏹ Stop monitoring (F9)",
+    "F9(감시 시작/중지)": "F9 (Start/Stop monitoring)",
+    "감시 중지 중…": "Stopping monitoring…",
+    "로컬 테스트": "Local test",
+    "가로 배치": "Side-by-side layout",
+    "로컬 기계번역 (CPU)": "Local machine translation (CPU)",
+    "영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요.": "English, Japanese, Chinese ↔ Korean. Choose the source language explicitly.",
+    "한국어와 영어·일본어·중국어 간체 중 하나를 원본·번역 언어로 선택하세요.": "Choose Korean on one side and English, Japanese, or Simplified Chinese on the other.",
+    "기계번역 모델을 먼저 준비하세요. 사용 설명서를 참고하세요.": "Prepare the machine translation model first. See the user guide.",
     "복사할 번역 화면이 없습니다.": "There is no translated screen to copy.",
     "번역 화면을 클립보드에 복사했습니다.": "Copied the translated screen to the clipboard.",
     "Alt+Num/(번역 화면 복사)": "Alt+Num/ (copy translated screen)",
@@ -206,6 +218,18 @@ ENGLISH = {
 
 
 CHINESE = {
+    "기계번역 모델 다운로드를 먼저 눌러 주세요.": "请先下载机器翻译模型。",
+    "번역 오버레이 표시 (끄면 번역 일시정지)": "显示翻译叠加层（关闭时暂停翻译）",
+    "▶ 감시 시작 (F9)": "▶ 开始监视 (F9)",
+    "⏹ 감시 중지 (F9)": "⏹ 停止监视 (F9)",
+    "F9(감시 시작/중지)": "F9（开始或停止监视）",
+    "감시 중지 중…": "正在停止监视…",
+    "로컬 테스트": "本地测试",
+    "가로 배치": "左右布局",
+    "로컬 기계번역 (CPU)": "本地机器翻译（CPU）",
+    "영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요.": "英语、日语、中文 ↔ 韩语。请手动选择源语言。",
+    "한국어와 영어·일본어·중국어 간체 중 하나를 원본·번역 언어로 선택하세요.": "请在一侧选择韩语，在另一侧选择英语、日语或简体中文。",
+    "기계번역 모델을 먼저 준비하세요. 사용 설명서를 참고하세요.": "请先准备机器翻译模型。请参阅用户指南。",
     "복사할 번역 화면이 없습니다.": "没有可复制的翻译画面。",
     "번역 화면을 클립보드에 복사했습니다.": "已将翻译画面复制到剪贴板。",
     "Alt+Num/(번역 화면 복사)": "Alt+Num/（复制翻译画面）",

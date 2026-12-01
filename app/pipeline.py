@@ -12,6 +12,7 @@ import torch
 from app.config import AppConfig
 from app.embedded_engine import EmbeddedEngine
 from app.google_translation import GoogleTranslator
+from app.machine_translation import MachineTranslator
 from app.ollama_connection import load_google_key, load_ollama_key
 from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measure_source_layout
 from app.translator import GemmaTranslator
@@ -46,9 +47,11 @@ class TranslationPipeline:
         self.rapid_ocrs: dict[tuple[str, bool, bool, bool], RapidOCREngine] = {}
         self.inpainter: LamaInpainter | None = None
         self.embedded = None
-        if config.embedded_local and not config.google_translation:
+        if config.embedded_local and not (config.google_translation or config.machine_translation):
             self.embedded = EmbeddedEngine(config.embedded_model, config.embedded_compute)
-        if config.google_translation:
+        if config.machine_translation:
+            self.translator = MachineTranslator(config.source_language, config.target_language)
+        elif config.google_translation:
             self.translator = GoogleTranslator(load_google_key(), config.google_monthly_limit, config.target_language)
         else:
             self.translator = GemmaTranslator(
@@ -109,7 +112,7 @@ class TranslationPipeline:
         self.config = config
         self.translator.update_settings(
             ollama_url=config.ollama_url,
-            api_key="" if self.embedded or config.google_translation else load_ollama_key(config.ollama_url),
+            api_key="" if self.embedded or config.google_translation or config.machine_translation else load_ollama_key(config.ollama_url),
             model_name=config.model_name,
             source_language=config.source_language,
             target_language=config.target_language,

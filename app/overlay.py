@@ -62,8 +62,7 @@ class TranslationOverlayWindow(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._affinity_applied:
-            exclude_window_from_capture(int(self.winId()))
-            self._affinity_applied = True
+            self._affinity_applied = exclude_window_from_capture(int(self.winId()))
         self._apply_win32_click_through(self._click_through)
 
     def set_click_through(self, enabled: bool) -> None:
@@ -154,6 +153,14 @@ class TranslationOverlayWindow(QWidget):
             painter.end()
         return image
 
+    def translated_frame(self) -> np.ndarray | None:
+        image = self.translated_image()
+        if image is None:
+            return None
+        image = image.convertToFormat(QImage.Format.Format_BGR888)
+        rows = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(image.height(), image.bytesPerLine())
+        return rows[:, :image.width() * 3].reshape(image.height(), image.width(), 3).copy()
+
     def paintEvent(self, event) -> None:
         if self._pixmap is None and not self._text_blocks:
             return
@@ -185,6 +192,13 @@ class TranslationOverlayWindow(QWidget):
                 floor = 6 if auto else minimum
                 while size > floor and (box.width() // size) * (box.height() // size) < len(chars):
                     size -= 1
+                rows = max(1, box.height() // size)
+                columns = (len(chars) + rows - 1) // rows
+                if columns > 1:
+                    longer_rows = (len(chars) + columns - 2) // (columns - 1)
+                    compact_size = box.height() // longer_rows
+                    if max(floor, round(size * 0.85)) <= compact_size < size:
+                        size = compact_size
                 font.setPixelSize(size)
             else:
                 floor = 6 if auto else minimum

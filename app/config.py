@@ -148,6 +148,8 @@ DETECTION_MODES = [
 class AppConfig:
     ui_language: str = "ko"
     google_translation: bool = False
+    machine_translation: bool = False
+    horizontal_layout: bool = False
     google_monthly_limit: int = 500_000
     ollama_url: str = ""
     model_name: str = "huihui_ai/gemma-4-abliterated:e2b"

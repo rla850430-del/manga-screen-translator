@@ -218,13 +218,44 @@ def list_capturable_windows(exclude_pids: set[int] | None = None) -> list[Window
 
 
 class ScreenCapturer:
-    """Thread-local fast screen region capturer using mss."""
+    """Thread-local capturer for desktop regions and selected windows."""
 
     def __init__(self) -> None:
         self._sct: mss.mss | None = None
 
     def grab(self, rect: Rect) -> np.ndarray:
-        """Capture screen region as BGR uint8 numpy array."""
+        """Capture the desktop region without layered windows such as the overlay."""
+        screen_dc = win32gui.GetDC(0)
+        if not screen_dc:
+            raise RuntimeError("화면 영역을 캡처할 수 없습니다.")
+        memory_dc = None
+        bitmap = None
+        try:
+            source_dc = win32ui.CreateDCFromHandle(screen_dc)
+            memory_dc = source_dc.CreateCompatibleDC()
+            bitmap = win32ui.CreateBitmap()
+            bitmap.CreateCompatibleBitmap(source_dc, rect.width, rect.height)
+            memory_dc.SelectObject(bitmap)
+            memory_dc.BitBlt(
+                (0, 0), (rect.width, rect.height), source_dc, (rect.left, rect.top), win32con.SRCCOPY,
+            )
+            info = bitmap.GetInfo()
+            channels = info["bmBitsPixel"] // 8
+            if channels not in (3, 4):
+                raise RuntimeError("화면 영역의 캡처 색상 형식을 지원하지 않습니다.")
+            rows = np.frombuffer(bitmap.GetBitmapBits(True), dtype=np.uint8).reshape(
+                rect.height, info["bmWidthBytes"],
+            )
+            frame = rows[:, :rect.width * channels].reshape(rect.height, rect.width, channels)
+            return np.ascontiguousarray(frame[:, :, :3])
+        finally:
+            if memory_dc is not None:
+                memory_dc.DeleteDC()
+            if bitmap is not None and bitmap.GetHandle():
+                win32gui.DeleteObject(bitmap.GetHandle())
+            win32gui.ReleaseDC(0, screen_dc)
+
+    def _grab_desktop_with_layers(self, rect: Rect) -> np.ndarray:
         if self._sct is None:
             self._sct = mss.mss()
         monitor = {
@@ -241,7 +272,7 @@ class ScreenCapturer:
         # Desktop capture can read hardware-accelerated windows that render blank to PrintWindow.
         if _can_capture_visible_window(hwnd, rect):
             try:
-                frame = self.grab(rect)
+                frame = self._grab_desktop_with_layers(rect)
             except ScreenShotError:
                 pass
             else:

@@ -36,6 +36,7 @@ $argsForBuild = @(
     '--add-data', "$PSScriptRoot/embedded-model.json;.",
     '--collect-all', 'rapidocr',
     '--collect-binaries', 'onnxruntime',
+    '--collect-binaries', 'ctranslate2',
     '--collect-data', 'manga_ocr',
     '--collect-data', 'unidic_lite',
     '--recursive-copy-metadata', 'manga-ocr',

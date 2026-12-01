@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from textwrap import wrap
 
 import cv2
 import numpy as np
@@ -207,8 +206,10 @@ def _draw_vertical_text(
     stroke_color: tuple[int, int, int],
 ) -> None:
     x1, y1, x2, y2 = bounds
-    paragraphs = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
-    characters = set("".join(paragraphs)) - {" "}
+    glyphs = "".join(text.split())
+    if not glyphs:
+        return
+    characters = set(glyphs)
     best = None
     lo, hi = min_size, max_size
     while lo <= hi:
@@ -225,11 +226,7 @@ def _draw_vertical_text(
             hi = size - 1
             continue
 
-        columns = [
-            column
-            for line in paragraphs
-            for column in wrap(line, width=capacity, break_on_hyphens=False)
-        ]
+        columns = [glyphs[start:start + capacity] for start in range(0, len(glyphs), capacity)]
         width = glyph_w + (len(columns) - 1) * col_pitch
         height = glyph_h + (max(map(len, columns)) - 1) * row_pitch
         ink_size = max(glyph_w, glyph_h) - 2 * stroke
@@ -248,6 +245,16 @@ def _draw_vertical_text(
             )
         return
 
+    column_count = len(best[3])
+    if column_count > 1:
+        desired_rows = (len(glyphs) + column_count - 2) // (column_count - 1)
+        compact_size = min(best[0].size - 1, int((y2 - y1) / (desired_rows * 1.10)))
+        if compact_size >= max(min_size, round(best[0].size * 0.85)):
+            return _draw_vertical_text(
+                draw, text, font_path, bounds, center, compact_size, compact_size,
+                source_glyph_size, fg_color, stroke_color,
+            )
+
     font, stroke, boxes, columns, row_pitch, col_pitch, glyph_w, glyph_h, width, height = best
     cx, cy = center
     left = max(x1, min(round(cx - width / 2), x2 - width))
@@ -255,8 +262,6 @@ def _draw_vertical_text(
     for column, chars in enumerate(columns):
         col_x = left + column * col_pitch
         for row, char in enumerate(chars):
-            if char == " ":
-                continue
             bx1, by1, bx2, by2 = boxes[char]
             x = col_x + (glyph_w - (bx2 - bx1)) // 2 - bx1
             y = top + row * row_pitch + (glyph_h - (by2 - by1)) // 2 - by1

@@ -29,6 +29,12 @@ The built-in engine offers automatic GPU preference, Vulkan GPU, and CPU options
 - For **Ollama Cloud**, enter the API key from your account and use the connection and model check button. Provider charges and account limits may apply.
 - When you use an external Ollama server, the app sends recognized text to that server. Saved API keys go into Windows Credential Manager.
 
+### Use local machine translation on the CPU
+
+Select **Local machine translation (CPU)** and click **Download model** to install M2M100 (about 463 MB). Translation runs offline on the CPU after setup. The model is stored in `machine-translation-model` under the app settings folder.
+
+Select **Local machine translation (CPU)** and choose the source language explicitly. The engine supports English, Japanese, and Chinese to Korean and from Korean. Choose Simplified Chinese for Chinese output.
+
 ### Use Google Cloud Translation
 
 1. Follow [Google’s project and billing setup guide](https://docs.cloud.google.com/translate/docs/setup) to enable Cloud Translation. Create an API key on the [Google Cloud credentials page](https://console.cloud.google.com/apis/credentials). Both links are also in the app.
@@ -46,7 +52,7 @@ The default monthly limit is 500,000 characters. Set it to zero to block new req
 | Shortcut | Action |
 | --- | --- |
 | `F8` | Toggle the overlay and automatic translation |
-| `F9` | Pause or resume monitoring |
+| `F9` | Start or stop monitoring |
 | `F10` | Translate the current screen again |
 | `Alt + Numpad *` | Copy the latest translated text to the clipboard |
 | `Alt + Numpad /` | Copy the watched window or region with its translation overlay as an image |
@@ -57,7 +63,7 @@ Press `Ctrl+V` in an app that accepts the copied text or image.
 
 Use `Alt + Numpad +` while another app is in the foreground. If window monitoring is already running, it continues on the selected region. Canceling the drag keeps the previous monitoring target. Drag a new selection to replace an existing region directly.
 
-Turning off the overlay stops new captures, OCR, and translation requests. Turning it on resumes from the current screen. If you paused with F9, press F9 again to resume. If another app has reserved F8, the translator tries Ctrl+F8. If both shortcuts are unavailable globally, F8 works when the translator window has focus.
+Turning off the overlay stops new captures, OCR, and translation requests. Turning it on resumes from the current screen. Press F9 to start or stop monitoring. If another app has reserved F8, the translator tries Ctrl+F8. If both shortcuts are unavailable globally, F8 works when the translator window has focus.
 
 ## Adjust the overlay
 
