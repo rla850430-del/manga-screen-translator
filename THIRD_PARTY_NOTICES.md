@@ -14,3 +14,6 @@
 - [Gemma 4 E2B GGUF](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF) is downloaded on demand from its upstream model repository.
 
 - The CUDA build includes the official [PyTorch CUDA 12.8 runtime](https://pytorch.org/get-started/previous-versions/) and [ONNX Runtime DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html). Their notices are included in the `licenses` directory.
+
+- [M2M100 418M](https://huggingface.co/facebook/m2m100_418M) is the on-demand offline machine translation model; [CTranslate2](https://github.com/OpenNMT/CTranslate2) provides inference. See the upstream model card and engine license.
+- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) is the upstream PP-OCR model project; the application uses ONNX models through RapidOCR.

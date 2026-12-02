@@ -37,6 +37,21 @@ Building the EXE requires Python 3.12.1 or a newer 3.12 release. After running s
 
 The Windows package includes the standard OCR, detection, and restoration models plus the llama.cpp CPU and Vulkan engines. Settings are saved in local app data, and API keys are stored in Windows Credential Manager.
 
+## Open-source credits
+
+This independently developed screen monitor and translation overlay integrates the following open-source software and models. Thanks to their original authors and contributors.
+
+- [Hayai OCR v2.7 Supernova](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) / [ONNX export](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova-onnx) — Japanese comic OCR (CUDA and DirectML).
+- [Manga OCR](https://github.com/kha-white/manga-ocr) — legacy and fallback Japanese comic OCR.
+- [RapidOCR](https://github.com/RapidAI/RapidOCR) / [PaddleOCR (PP-OCRv6)](https://github.com/PaddlePaddle/PaddleOCR) — general-screen and multilingual OCR.
+- [comic-text-detector](https://github.com/dmMaze/comic-text-detector) — comic text region detection.
+- [LaMa](https://github.com/advimman/lama) — original text removal and background restoration.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) — built-in GGUF translation inference.
+- [M2M100](https://huggingface.co/facebook/m2m100_418M) / [CTranslate2](https://github.com/OpenNMT/CTranslate2) — offline machine translation model and inference engine.
+- [PySide6/Qt](https://www.qt.io/qt-for-python), [ONNX Runtime](https://github.com/microsoft/onnxruntime), [PyTorch](https://github.com/pytorch/pytorch) — desktop UI and model acceleration.
+
+See the [third-party notices](THIRD_PARTY_NOTICES.md) for detailed attribution and licenses.
+
 ## License
 
 GPL-3.0. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
