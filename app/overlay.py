@@ -184,7 +184,7 @@ class TranslationOverlayWindow(QWidget):
         font = QFont(self._custom_font) if self._custom_font is not None else painter.font()
         for block in self._text_blocks:
             text = block.translated_text.strip()
-            if not text:
+            if block.preserve_source or not text:
                 continue
             left, top, right, bottom = (round(value / self._dpr) for value in block.xyxy)
             box = QRect(left, top, max(1, right - left), max(1, bottom - top)).intersected(self.rect())

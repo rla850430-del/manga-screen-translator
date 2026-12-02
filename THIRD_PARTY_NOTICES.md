@@ -4,6 +4,8 @@
 - [LaMa](https://github.com/advimman/lama) and the [big-lama TorchScript checkpoint](https://huggingface.co/signature-ai/big-lama) are Apache-2.0.
 - The Windows build uses [PySide6/Qt](https://doc.qt.io/qt-6/licensing.html) under LGPL-3.0, with Qt libraries packaged as separate files.
 - [RapidOCR](https://github.com/RapidAI/RapidOCR) and [Manga OCR](https://github.com/kha-white/manga-ocr) recognize text locally. The latter may download its model from Hugging Face.
+- [Hayai OCR v2.7 Supernova](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova/tree/90fc61482c33858ee9ea227cd797f6fdff33345c) inference source is retained in `app/hayai_vendor` (Apache-2.0; license in `licenses/Hayai-OCR.txt`); data weights are downloaded on demand and hash-verified. The integration supplies the default [SigLIP2 NaFlex vision configuration](https://huggingface.co/google/siglip2-base-patch16-naflex) locally.
+- [PP-OCRv6 Medium](https://github.com/RapidAI/RapidOCR/blob/main/python/MODEL_LICENSES.md) ONNX weights (Apache-2.0) are downloaded on demand from the RapidOCR model registry and hash-verified.
 - Ollama runs separately. No Ollama server, translation LLM, API keys, or captured images are included.
 
 - The Windows release includes the [llama.cpp Windows CPU and Vulkan runtimes](https://github.com/ggml-org/llama.cpp/releases/tag/b12774), licensed under MIT. See `licenses/llama.cpp.txt` and the OpenMP license alongside the engine.

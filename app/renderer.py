@@ -64,6 +64,7 @@ class RenderedBlock:
     fg_rgb: tuple[int, int, int]
     bg_rgb: tuple[int, int, int]
     source_layout: SourceLayout | None = None
+    preserve_source: bool = False
 
 
 @dataclass(frozen=True)
@@ -344,7 +345,7 @@ def build_overlay_patch(
     Create a single RGBA overlay patch where ONLY erased text areas + rendered
     translated text are opaque, keeping non-text artwork 100% transparent.
     """
-    if not blocks:
+    if not blocks or all(blk.preserve_source for blk in blocks):
         return None
 
     h, w = inpainted_bgr.shape[:2]
@@ -357,8 +358,15 @@ def build_overlay_patch(
 
     # Also ensure the inner box where original text lived is cleanly covered with inpainted bg
     for blk in blocks:
+        if blk.preserve_source:
+            continue
         x1, y1, x2, y2 = blk.xyxy
         cv2.rectangle(alpha_mask, (max(0, x1), max(0, y1)), (min(w - 1, x2), min(h - 1, y2)), 255, -1)
+
+    for blk in blocks:
+        if blk.preserve_source:
+            x1, y1, x2, y2 = blk.xyxy
+            alpha_mask[max(0, y1):min(h, y2), max(0, x1):min(w, x2)] = 0
 
     # Feather edges gently for seamless blend with underlying live window
     dilated = cv2.dilate(alpha_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
@@ -370,7 +378,7 @@ def build_overlay_patch(
     draw = ImageDraw.Draw(pil_rgba)
 
     for blk in blocks:
-        if not blk.translated_text.strip():
+        if blk.preserve_source or not blk.translated_text.strip():
             continue
         x1, y1, x2, y2 = blk.xyxy
         source = blk.source_layout
@@ -447,4 +455,9 @@ def build_overlay_patch(
             cur_y += by2 - by1 + gap
 
     rgba_np = np.array(pil_rgba, dtype=np.uint8)
+    # Leave failed translations transparent, including when LaMa ran concurrently.
+    for blk in blocks:
+        if blk.preserve_source:
+            x1, y1, x2, y2 = blk.xyxy
+            rgba_np[max(0, y1):min(h, y2), max(0, x1):min(w, x2), 3] = 0
     return OverlayPatch(x=0, y=0, rgba=rgba_np)

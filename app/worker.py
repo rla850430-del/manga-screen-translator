@@ -40,7 +40,11 @@ class MonitorWorker(QThread):
         self._target_hwnd: int | None = None
         self._target_rect: Rect | None = None
 
-        self._pipeline = TranslationPipeline(self._config)
+        self._pipeline = TranslationPipeline(
+            self._config, ocr_progress=lambda percent: self.status_changed.emit(
+                self._tr("OCR 모델 다운로드 중 · {percent}%").format(percent=percent)
+            ),
+        )
 
     def configure_window(self, hwnd: int) -> None:
         with self._lock:

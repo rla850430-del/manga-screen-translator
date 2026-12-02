@@ -80,6 +80,34 @@ def main() -> int:
                 if not screen_ocr.general_gpu_active or not screen_blocks:
                     raise RuntimeError("DirectML screen OCR failed")
                 checks += ", DirectML comic and screen OCR"
+            if os.environ.get("MANGA_TRANSLATOR_TEST_NEW_OCR") == "1":
+                from app.ocr_upgrade import HayaiOCREngine, PreferredRapidOCR
+                from app.vision import DetectedBlock
+                from app.config import SOURCE_LANGUAGES
+                import torch
+
+                general = PreferredRapidOCR(SOURCE_LANGUAGES[2], False)
+                if not general._medium or not general.general_gpu_active:
+                    raise RuntimeError("New general GPU OCR unavailable")
+                _, recognized = general.detect_and_recognize_general(frame)
+                if not recognized or "SCREEN TEXT" not in recognized[0].text.upper():
+                    raise RuntimeError("New general OCR did not recognize test text")
+                checks += ", PP-OCRv6 Medium DirectML"
+                del general
+                if torch.cuda.is_available():
+                    from PIL import Image, ImageDraw, ImageFont
+                    pil = Image.new("RGB", (300, 70), "white")
+                    ImageDraw.Draw(pil).text((8, 10), "今日はいい天気ですね", font=ImageFont.truetype(
+                        "C:/Windows/Fonts/meiryo.ttc", 24), fill="black")
+                    japanese = cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
+                    block = DetectedBlock((0, 0, 300, 70), [], False, (0, 0, 0), (255, 255, 255))
+                    hayai = HayaiOCREngine()
+                    recognized = hayai.recognize_blocks(japanese, [block])
+                    if not hayai.using_hayai or not recognized or "今日はいい天気" not in recognized[0].text:
+                        raise RuntimeError("New Japanese OCR CUDA did not recognize test text")
+                    checks += ", Hayai CUDA"
+                    del hayai
+                    torch.cuda.empty_cache()
             if os.environ.get("MANGA_TRANSLATOR_TEST_CUDA_OCR") == "1":
                 cuda_ocr = MangaOCREngine(device="cuda")
                 if cuda_ocr.device != "cuda":

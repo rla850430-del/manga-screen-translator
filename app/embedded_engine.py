@@ -91,6 +91,25 @@ def download_verified_model_file(
         partial.unlink(missing_ok=True)
 
 
+def _attach_kill_on_close_job(process: subprocess.Popen):
+    """Bind the llama server lifetime to its owner, even on forced Windows exit."""
+    if os.name != "nt":
+        return None
+    import win32job
+
+    job = win32job.CreateJobObject(None, "")
+    try:
+        limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+        # Popen's original process handle has the permissions required for assignment.
+        win32job.AssignProcessToJobObject(job, int(process._handle))
+        return job
+    except BaseException:
+        job.Close()
+        raise
+
+
 class EmbeddedEngine:
     """Own one authenticated llama.cpp server on an ephemeral loopback port."""
 
@@ -99,27 +118,34 @@ class EmbeddedEngine:
         self._compute = compute
         self.active_backend = ""
         self._process: subprocess.Popen | None = None
+        self._process_job = None
         self._url = ""
         self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
         self._closed = threading.Event()
         self._key = secrets.token_hex(24)
         self._headers = {"Authorization": f"Bearer {self._key}"}
 
     def _start(self) -> None:
-        if self._process is not None and self._process.poll() is None:
-            return
-        gpu = hardware_profile(VULKAN_BINARY).gpu if self._compute != "cpu" else None
-        if self._compute == "gpu" and gpu is None:
-            raise RuntimeError("내장 엔진이 사용할 수 있는 전용 Vulkan GPU를 찾지 못했습니다.")
-        if not model_available(self._model_selection):
-            raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
-        try:
-            self._start_process(gpu)
-        except (OSError, RuntimeError):
-            if self._compute != "auto" or gpu is None or self._closed.is_set():
-                raise
+        # Do not allow concurrent warm-up and translation requests to spawn two servers.
+        with self._start_lock:
+            if self._closed.is_set():
+                raise RuntimeError("내장 번역 엔진이 중지되었습니다.")
+            if self._process is not None and self._process.poll() is None:
+                return
             self._stop_process()
-            self._start_process(None)
+            gpu = hardware_profile(VULKAN_BINARY).gpu if self._compute != "cpu" else None
+            if self._compute == "gpu" and gpu is None:
+                raise RuntimeError("내장 엔진이 사용할 수 있는 전용 Vulkan GPU를 찾지 못했습니다.")
+            if not model_available(self._model_selection):
+                raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
+            try:
+                self._start_process(gpu)
+            except (OSError, RuntimeError):
+                if self._compute != "auto" or gpu is None or self._closed.is_set():
+                    raise
+                self._stop_process()
+                self._start_process(None)
 
     def _start_process(self, gpu: GpuDevice | None) -> None:
         with self._lock:
@@ -148,6 +174,19 @@ class EmbeddedEngine:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             process = self._process
+            try:
+                self._process_job = _attach_kill_on_close_job(process)
+            except Exception:
+                # An untracked server must never survive its owner.
+                try:
+                    process.terminate()
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                finally:
+                    self._process = None
+                raise
         try:
             with httpx.Client(trust_env=False, verify=False, timeout=1) as client:
                 deadline = time.monotonic() + 75
@@ -189,10 +228,15 @@ class EmbeddedEngine:
     def _stop_process(self) -> None:
         with self._lock:
             process, self._process = self._process, None
-            if process is not None and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+            job, self._process_job = self._process_job, None
+            try:
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+            finally:
+                if job is not None:
+                    job.Close()

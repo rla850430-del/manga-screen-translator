@@ -484,11 +484,20 @@ def _group_rapidocr_lines(
 class RapidOCREngine:
     """Multilingual OCR & general text detector powered by RapidOCR (PP-OCRv5/v6 ONNX)."""
 
-    def __init__(self, source_language: str = "자동 (영·중·일·유럽어)", *, fast_detection: bool = False, comic_crops: bool = False) -> None:
+    def __init__(self, source_language: str = "자동 (영·중·일·유럽어)", *, fast_detection: bool = False,
+                 comic_crops: bool = False, medium_models: tuple[Path, Path] | None = None) -> None:
         from rapidocr import RapidOCR
 
         self.source_language = source_language
         params = _rapidocr_params_for_language(source_language)
+        if medium_models is not None:
+            from rapidocr import ModelType, OCRVersion
+            if params["Rec.ocr_version"] != OCRVersion.PPOCRV6:
+                raise ValueError("Medium OCR is not supported for this source language")
+            params.update({
+                "Det.model_type": ModelType.MEDIUM, "Rec.model_type": ModelType.MEDIUM,
+                "Det.model_path": str(medium_models[0]), "Rec.model_path": str(medium_models[1]),
+            })
         params["EngineConfig.onnxruntime.intra_op_num_threads"] = min(8, max(1, (os.cpu_count() or 2) // 2))
         self._comic_crops = comic_crops
         if comic_crops:

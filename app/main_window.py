@@ -456,11 +456,9 @@ class MainWindow(QMainWindow):
         self.btn_clear_region = QPushButton(self._tr("영역 해제"))
         self.btn_clear_region.setEnabled(False)
         self.btn_clear_region.clicked.connect(self._clear_region)
-        self.lbl_region = QLabel(self._tr("선택된 영역 없음"))
-        self.lbl_region.setWordWrap(True)
         reg_row.addWidget(self.btn_select_region)
         reg_row.addWidget(self.btn_clear_region)
-        reg_row.addWidget(self.lbl_region, 1)
+        reg_row.addStretch(1)
 
         target_layout.addWidget(self.chk_watch_window)
         target_layout.addLayout(win_row)
@@ -482,7 +480,7 @@ class MainWindow(QMainWindow):
         self.combo_ollama_mode.addItem("Ollama Cloud", True)
         self.combo_ollama_mode.addItem(self._tr("내장 로컬 엔진"), "embedded")
         self.combo_ollama_mode.addItem("Google Cloud Translation", "google")
-        self.combo_ollama_mode.addItem(self._tr("로컬 기계번역 (CPU)"), "machine")
+        self.combo_ollama_mode.addItem(self._tr("로컬 기계번역"), "machine")
         backend = "machine" if self._machine else "google" if self._google else "embedded" if self._embedded else self._use_cloud
         self.combo_ollama_mode.setCurrentIndex(self.combo_ollama_mode.findData(backend))
         self.combo_ollama_mode.currentIndexChanged.connect(self._on_ollama_mode_changed)
@@ -614,6 +612,12 @@ class MainWindow(QMainWindow):
         llm_form.addRow("", self.lbl_google_note)
         self.btn_download_machine_model = QPushButton(self._tr("모델 다운로드"))
         self.btn_download_machine_model.clicked.connect(self._toggle_model_download)
+        self.combo_machine_compute = QComboBox()
+        self.combo_machine_compute.addItem(self._tr("자동 (GPU 우선)"), "auto")
+        self.combo_machine_compute.addItem("GPU (CUDA)", "gpu")
+        self.combo_machine_compute.addItem("CPU", "cpu")
+        self.combo_machine_compute.setCurrentIndex(max(0, self.combo_machine_compute.findData(self.config.machine_compute)))
+        llm_form.addRow(self._tr("실행 장치"), self.combo_machine_compute)
         llm_form.addRow(MACHINE_MODEL_NAME, self.btn_download_machine_model)
         self.llm_form = llm_form
         llm_form.addRow("", self.lbl_ollama_status)
@@ -629,6 +633,11 @@ class MainWindow(QMainWindow):
         self.combo_ocr_compute.addItem(self._tr("자동 · GPU 우선"), "auto")
         self.combo_ocr_compute.addItem("CPU", "cpu")
         self.combo_ocr_compute.setCurrentIndex(max(0, self.combo_ocr_compute.findData(self.config.ocr_compute)))
+        self.combo_ocr_profile = QComboBox()
+        self.combo_ocr_profile.addItem(self._tr("신 버전 (권장)"), "new")
+        self.combo_ocr_profile.addItem(self._tr("구버전"), "legacy")
+        self.combo_ocr_profile.setCurrentIndex(max(0, self.combo_ocr_profile.findData(self.config.ocr_profile)))
+        llm_form.addRow(self._tr("OCR 방식"), self.combo_ocr_profile)
         llm_form.addRow(self._tr("OCR 실행 장치"), self.combo_ocr_compute)
         llm_form.addRow(self._tr("원본 언어:"), self.combo_source_lang)
         left_layout.addWidget(llm_group)
@@ -757,7 +766,7 @@ class MainWindow(QMainWindow):
         scroll_area.setWidgetResizable(True)
         scroll_area.setWidget(central)
         for combo in (self.combo_windows, self.combo_models, self.combo_embedded_model,
-                      self.combo_source_lang, self.combo_detection_mode):
+                      self.combo_source_lang, self.combo_detection_mode, self.combo_machine_compute, self.combo_ocr_profile):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(12)
         for control_type in (QComboBox, QAbstractSpinBox, QLineEdit):
@@ -972,6 +981,7 @@ class MainWindow(QMainWindow):
             self.lbl_ollama_status.setText(self._tr("영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요."))
             self.lbl_ollama_status.setStyleSheet("color: #9aa4b2; font-size: 11px;")
             self.btn_download_machine_model.setEnabled(not machine_model_ready())
+        self.llm_form.setRowVisible(self.combo_machine_compute, self._machine)
         self.llm_form.setRowVisible(self.btn_download_machine_model, self._machine)
         if not self._embedded:
             return
@@ -1041,6 +1051,7 @@ class MainWindow(QMainWindow):
         job.finished.connect(self._on_model_download_finished)
         self.combo_ollama_mode.setEnabled(False)
         self.combo_embedded_compute.setEnabled(False)
+        self.combo_machine_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
         self.btn_start.setEnabled(False)
@@ -1063,6 +1074,7 @@ class MainWindow(QMainWindow):
         self.btn_download_machine_model.setText(self._tr("모델 다운로드"))
         self.combo_ollama_mode.setEnabled(True)
         self.combo_embedded_compute.setEnabled(True)
+        self.combo_machine_compute.setEnabled(True)
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
         self.btn_start.setEnabled(True)
@@ -1231,7 +1243,6 @@ class MainWindow(QMainWindow):
             return
         self._selected_region = rect
         self.btn_clear_region.setEnabled(True)
-        self.lbl_region.setText(f"({rect.left}, {rect.top}) {rect.width}x{rect.height}")
         self.chk_watch_region.setChecked(True)
         if self._worker is not None and self._worker.isRunning():
             self._watched_hwnd = None
@@ -1247,7 +1258,6 @@ class MainWindow(QMainWindow):
             self._selector.deleteLater()
             self._selector = None
         self.btn_clear_region.setEnabled(False)
-        self.lbl_region.setText(self._tr("선택된 영역 없음"))
         self._sync_region_outline()
         if self._watched_hwnd is not None:
             return
@@ -1264,9 +1274,11 @@ class MainWindow(QMainWindow):
         self.config.google_monthly_limit = self.spin_google_limit.value()
         self.config.embedded_model = self._selected_embedded_model()
         self.config.embedded_compute = self.combo_embedded_compute.currentData()
+        self.config.machine_compute = self.combo_machine_compute.currentData()
         self.config.fast_text_overlay = self.chk_fast_text_overlay.isChecked()
         self.config.fast_general_ocr = self.chk_fast_general_ocr.isChecked()
         self.config.ocr_compute = self.combo_ocr_compute.currentData()
+        self.config.ocr_profile = self.combo_ocr_profile.currentData()
         if not (self._embedded or self._google or self._machine):
             self.config.ollama_url = self._ollama_url()
             if not self._use_cloud:
@@ -1364,6 +1376,7 @@ class MainWindow(QMainWindow):
         self.combo_ollama_mode.setEnabled(False)
         self.edit_ollama_url.setEnabled(False)
         self.combo_embedded_compute.setEnabled(False)
+        self.combo_machine_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
         self.btn_download_model.setEnabled(False)
@@ -1371,6 +1384,7 @@ class MainWindow(QMainWindow):
         self.chk_fast_text_overlay.setEnabled(False)
         self.chk_fast_general_ocr.setEnabled(False)
         self.combo_ocr_compute.setEnabled(False)
+        self.combo_ocr_profile.setEnabled(False)
         self.google_key_controls.setEnabled(False)
         self.spin_google_limit.setEnabled(False)
         self.chk_watch_window.setEnabled(False)
@@ -1405,6 +1419,7 @@ class MainWindow(QMainWindow):
         self.combo_ollama_mode.setEnabled(True)
         self.edit_ollama_url.setEnabled(True)
         self.combo_embedded_compute.setEnabled(True)
+        self.combo_machine_compute.setEnabled(True)
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
         if self._embedded or self._machine:
@@ -1412,6 +1427,7 @@ class MainWindow(QMainWindow):
         self.chk_fast_text_overlay.setEnabled(True)
         self.chk_fast_general_ocr.setEnabled(True)
         self.combo_ocr_compute.setEnabled(True)
+        self.combo_ocr_profile.setEnabled(True)
         self.google_key_controls.setEnabled(True)
         self.spin_google_limit.setEnabled(True)
         self.chk_watch_window.setEnabled(True)
@@ -1511,6 +1527,8 @@ class MainWindow(QMainWindow):
         model = MACHINE_MODEL_NAME if self._machine else "Google Cloud Translation" if self._google else (
             model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
         )
+        if self._machine and "machine_cuda" in t:
+            model += " · " + ("CUDA" if t["machine_cuda"] else "CPU")
         if "detect_ocr" in t:
             device = "DirectML" if t.get("ocr_directml") else "CPU"
             ocr_timing = self._tr('감지·OCR ') + f"{t['detect_ocr']:.0f}" + 'ms (' + f'{device}' + ')'
@@ -1518,7 +1536,8 @@ class MainWindow(QMainWindow):
             ocr_timing = self._tr('감지 ') + f"{t.get('detect', 0):.0f}" + 'ms | OCR ' + f"{t.get('ocr', 0):.0f}" + 'ms'
         if "ocr_manga_cuda" in t:
             device = "CUDA" if t["ocr_manga_cuda"] else "CPU"
-            ocr_timing += f" (Manga OCR · {device})"
+            engine_label = "Hayai OCR" if t.get("ocr_hayai") else "Manga OCR"
+            ocr_timing += f" ({engine_label} · {device})"
         if "ocr_gpu_blocks" in t:
             ocr_timing += (
                 ' (GPU ' + f"{t['ocr_gpu_blocks']:.0f}" + self._tr('개/') + f"{t['ocr_gpu']:.0f}" + 'ms, CPU ' + f"{t['ocr_cpu_blocks']:.0f}" + self._tr('개/') + f"{t['ocr_cpu']:.0f}" + 'ms)'

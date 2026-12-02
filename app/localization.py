@@ -1,5 +1,9 @@
 """Interface strings for the supported display languages."""
 ENGLISH = {
+    "OCR 방식": "OCR version",
+    "신 버전 (권장)": "New version (recommended)",
+    "구버전": "Legacy version",
+    "OCR 모델 다운로드 중 · {percent}%": "Downloading OCR model · {percent}%",
     "말풍선 영역 밖 글자 허용": "Allow text beyond bubble bounds",
     "번역문 복사": "Copy translation",
     "OCR 원문 복사": "Copy OCR source",
@@ -26,7 +30,7 @@ ENGLISH = {
     "감시 중지 중…": "Stopping monitoring…",
     "로컬 테스트": "Local test",
     "가로 배치": "Side-by-side layout",
-    "로컬 기계번역 (CPU)": "Local machine translation (CPU)",
+    "로컬 기계번역": "Local machine translation",
     "영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요.": "English, Japanese, Chinese ↔ Korean. Choose the source language explicitly.",
     "한국어와 영어·일본어·중국어 간체 중 하나를 원본·번역 언어로 선택하세요.": "Choose Korean on one side and English, Japanese, or Simplified Chinese on the other.",
     "기계번역 모델을 먼저 준비하세요. 사용 설명서를 참고하세요.": "Prepare the machine translation model first. See the user guide.",
@@ -72,7 +76,6 @@ ENGLISH = {
     "창 목록 새로고침": "Refresh windows",
     "영역 드래그 선택": "Select region",
     "영역 해제": "Clear region",
-    "선택된 영역 없음": "No region selected",
     "선택 영역 테두리 표시": "Show region border",
     "2. 번역 엔진": "2. Translation engine",
     "로컬 Ollama": "Local Ollama",
@@ -237,6 +240,10 @@ ENGLISH = {
 
 
 CHINESE = {
+    "OCR 방식": "OCR 版本",
+    "신 버전 (권장)": "新版本（推荐）",
+    "구버전": "旧版本",
+    "OCR 모델 다운로드 중 · {percent}%": "正在下载 OCR 模型 · {percent}%",
     "말풍선 영역 밖 글자 허용": "允许文字超出气泡范围",
     "번역문 복사": "复制译文",
     "OCR 원문 복사": "复制 OCR 原文",
@@ -263,7 +270,7 @@ CHINESE = {
     "감시 중지 중…": "正在停止监视…",
     "로컬 테스트": "本地测试",
     "가로 배치": "左右布局",
-    "로컬 기계번역 (CPU)": "本地机器翻译（CPU）",
+    "로컬 기계번역": "本地机器翻译",
     "영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요.": "英语、日语、中文 ↔ 韩语。请手动选择源语言。",
     "한국어와 영어·일본어·중국어 간체 중 하나를 원본·번역 언어로 선택하세요.": "请在一侧选择韩语，在另一侧选择英语、日语或简体中文。",
     "기계번역 모델을 먼저 준비하세요. 사용 설명서를 참고하세요.": "请先准备机器翻译模型。请参阅用户指南。",
@@ -309,7 +316,6 @@ CHINESE = {
     '창 목록 새로고침': '刷新窗口',
     '영역 드래그 선택': '选择区域',
     '영역 해제': '清除区域',
-    '선택된 영역 없음': '未选择区域',
     '선택 영역 테두리 표시': '显示区域边框',
     '2. 번역 엔진': '2. 翻译引擎',
     '로컬 Ollama': '本地 Ollama',

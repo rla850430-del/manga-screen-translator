@@ -31,9 +31,9 @@ The built-in engine offers automatic GPU preference, Vulkan GPU, and CPU options
 
 ### Use local machine translation on the CPU
 
-Select **Local machine translation (CPU)** and click **Download model** to install M2M100 (about 463 MB). Translation runs offline on the CPU after setup. The model is stored in `machine-translation-model` under the app settings folder.
+Select **Local machine translation** and click **Download model** to install M2M100 (about 463 MB). Translation runs offline after setup. Choose Auto (prefer GPU), GPU (CUDA), or CPU. CUDA acceleration uses the NVIDIA CUDA edition and a compatible GPU; if unavailable, translation falls back to CPU. The Standard edition and AMD GPUs use CPU translation. The model is stored in `machine-translation-model` under the app settings folder.
 
-Select **Local machine translation (CPU)** and choose the source language explicitly. The engine supports English, Japanese, and Chinese to Korean and from Korean. Choose Simplified Chinese for Chinese output.
+Select **Local machine translation** and choose the source language explicitly. The engine supports English, Japanese, and Chinese to Korean and from Korean. Choose Simplified Chinese for Chinese output.
 
 ### Use Google Cloud Translation
 
@@ -83,7 +83,7 @@ Use **Translation font** to choose a Windows font or a `.ttf`, `.otf`, or `.ttc`
 ## OCR and performance
 
 - Select the **OCR device** before starting. Automatic mode tries DirectML for RapidOCR on supported GPUs, including AMD, then falls back to the CPU. The **CPU** option puts text detection and OCR on the CPU. The translation model’s device is configured separately.
-- Japanese Manga OCR uses a compatible NVIDIA GPU in the CUDA edition. Look for **Manga OCR · CUDA** in the log. It runs on the CPU on AMD systems. The Japanese OCR model may download the first time you use it.
+- The default **OCR version → New version (recommended)** uses Hayai OCR for Japanese comics on a compatible NVIDIA GPU in the CUDA edition, and PP-OCRv6 Medium for supported general-screen GPU OCR. Required OCR models are downloaded on first use and verified. If unavailable, or when using a CPU, the original OCR is used. Select **Legacy version** to use the original MangaOCR and RapidOCR. The Japanese recognition log identifies the active Hayai OCR or Manga OCR engine.
 - Enable **Faster general OCR** for common screens. Turn it off if small text is missing or misread. Japanese manga recognition can group up to four bubble regions at a time.
 - Comic mode can overlap OCR and translation in groups of up to eight speech bubbles and display the translated page together. RapidOCR in comic mode can use DirectML for text-line recognition and retry low-confidence regions on the CPU. Identical text-region pixels can reuse an earlier OCR result.
 - A screen change clears the previous overlay. The app waits for the screen to settle before processing the next frame. If small changes clear the translation too often, increase the **Screen-change threshold** and restart monitoring. In background-restoration mode, translation and restoration can overlap, so total elapsed time may be shorter than the sum of the stage timings.

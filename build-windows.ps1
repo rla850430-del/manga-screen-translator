@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)]
     [string]$Python,
     [string]$Destination = "$PSScriptRoot\dist",
@@ -44,11 +44,14 @@ $argsForBuild = @(
     '--recursive-copy-metadata', 'manga-ocr',
     '--recursive-copy-metadata', 'rapidocr',
     '--collect-submodules', 'transformers.models.vit',
+    '--collect-submodules', 'transformers.models.siglip2',
+    '--hidden-import', 'transformers.tokenization_utils_tokenizers',
     '--collect-submodules', 'transformers.models.bert',
     '--collect-submodules', 'transformers.models.vision_encoder_decoder',
     '--hidden-import', 'transformers.models.bert_japanese.tokenization_bert_japanese',
     '--hidden-import', 'fugashi',
     '--hidden-import', 'win32timezone',
+    '--hidden-import', 'win32job',
     '--hidden-import', 'truststore',
     '--hidden-import', 'torchvision',
     '--hidden-import', 'shapely',
