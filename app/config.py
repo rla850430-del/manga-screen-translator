@@ -8,6 +8,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"
+APP_ICON = PROJECT_ROOT / "assets" / "app-icon.ico"
 THIRD_PARTY_DIR = PROJECT_ROOT / "third_party"
 config_dir = os.environ.get("MANGA_TRANSLATOR_CONFIG_DIR")
 if config_dir:
@@ -140,6 +141,7 @@ TARGET_LANGUAGES = [
 
 DETECTION_MODES = [
     "만화/웹툰 (말풍선·세로쓰기)",
+    "만화/웹툰 (말풍선·가로쓰기)",
     "일반 화면/게임/문서 (범용)",
 ]
 
@@ -150,12 +152,14 @@ class AppConfig:
     google_translation: bool = False
     machine_translation: bool = False
     horizontal_layout: bool = False
+    close_to_tray: bool = True
     google_monthly_limit: int = 500_000
     ollama_url: str = ""
     model_name: str = "huihui_ai/gemma-4-abliterated:e2b"
     source_language: str = "자동 (영·중·일·유럽어)"
     target_language: str = "한국어"
     detection_mode: str = "일반 화면/게임/문서 (범용)"
+    automatic_translation: bool = True
     capture_interval_ms: int = 400
     debounce_ms: int = 450
     diff_threshold: float = 2.2
@@ -172,6 +176,7 @@ class AppConfig:
     fast_text_overlay: bool = False
     fast_general_ocr: bool = False
     auto_font_size: bool = True
+    allow_font_overflow: bool = False
     embedded_local: bool = True
     embedded_model: str = ""
     embedded_compute: str = "auto"

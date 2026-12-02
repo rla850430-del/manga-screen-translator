@@ -338,6 +338,7 @@ def build_overlay_patch(
     target_language: str = "한국어",
     auto_font_size: bool = True,
     overlay_font_path: str = "",
+    allow_overflow: bool = False,
 ) -> OverlayPatch | None:
     """
     Create a single RGBA overlay patch where ONLY erased text areas + rendered
@@ -387,6 +388,20 @@ def build_overlay_patch(
         fg_color, stroke_color = _choose_text_colors(
             blk.fg_rgb, blk.bg_rgb, rgb, (x1, y1, x2, y2)
         )
+        if allow_overflow:
+            # Keep the preferred size and give the text room along its writing direction.
+            min_size = max_size = max(1, round(glyph_size)) if glyph_size is not None else max_font_size
+            glyph_size = None
+            if blk.vertical:
+                height = min(h, max(y2 - y1, max_size * 4))
+                y1 = max(0, min(round(cy - height / 2), h - height))
+                y2 = y1 + height
+                x1, x2 = 0, w
+            else:
+                width = min(w, max(x2 - x1, max_size * 4))
+                x1 = max(0, min(round(cx - width / 2), w - width))
+                x2 = x1 + width
+                y1, y2 = 0, h
         if blk.vertical:
             _draw_vertical_text(
                 draw, blk.translated_text, resolved_font, (x1, y1, x2, y2),

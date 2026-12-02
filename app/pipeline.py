@@ -66,6 +66,9 @@ class TranslationPipeline:
     def _is_comic_mode(self) -> bool:
         return "만화" in self.config.detection_mode
 
+    def _vertical_output(self, block: DetectedBlock) -> bool:
+        return block.vertical and self.config.detection_mode != "만화/웹툰 (말풍선·가로쓰기)"
+
     def _use_manga_ocr(self) -> bool:
         return "일본어" in self.config.source_language and self._is_comic_mode()
 
@@ -223,7 +226,7 @@ class TranslationPipeline:
             if cancelled():
                 return None
             text_blocks = [
-                RenderedBlock(blk.xyxy, blk.text, tr, blk.vertical, blk.fg_rgb, blk.bg_rgb)
+                RenderedBlock(blk.xyxy, blk.text, tr, self._vertical_output(blk), blk.fg_rgb, blk.bg_rgb)
                 for blk, tr in zip(blocks, translated_list)
             ]
             return PipelineResult(
@@ -262,7 +265,7 @@ class TranslationPipeline:
                 xyxy=blk.xyxy,
                 source_text=blk.text,
                 translated_text=tr,
-                vertical=blk.vertical,
+                vertical=self._vertical_output(blk),
                 fg_rgb=blk.fg_rgb,
                 bg_rgb=blk.bg_rgb,
                 source_layout=measure_source_layout(
@@ -282,6 +285,7 @@ class TranslationPipeline:
             max_font_size=self.config.max_font_size,
             target_language=self.config.target_language,
             auto_font_size=self.config.auto_font_size,
+            allow_overflow=self.config.allow_font_overflow,
             overlay_font_path=self.config.overlay_font_path,
         )
         timings["render"] = (time.perf_counter() - t4) * 1000.0

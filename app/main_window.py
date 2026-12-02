@@ -33,11 +33,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
     QStyle,
+    QSystemTrayIcon,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -77,7 +79,9 @@ HOTKEY_SELECT_REGION = 4
 HOTKEY_CLEAR_REGION = 5
 HOTKEY_COPY_TRANSLATION = 6
 HOTKEY_COPY_TRANSLATED_IMAGE = 7
-VK_MULTIPLY = 0x6A
+HOTKEY_COPY_SOURCE = 8
+HOTKEY_COPY_TRANSLATION_NUMPAD = 9
+HOTKEY_COPY_SOURCE_NUMPAD = 10
 VK_DIVIDE = 0x6F
 VK_ADD = 0x6B
 VK_SUBTRACT = 0x6D
@@ -137,14 +141,18 @@ class SettingsScrollArea(QScrollArea):
         content = self.widget()
         if content is None:
             return
-        self.setMinimumWidth(content.section_width(False) + gutter)
+        if not self.horizontal_layout:
+            self.setMinimumWidth(content.section_width(False) + gutter)
         self.set_layout_for_width(self.width())
 
     def set_layout_for_width(self, width: int) -> None:
         content = self.widget()
         direction = QBoxLayout.Direction.TopToBottom
-        if self.horizontal_layout and width >= self.horizontal_width():
+        if self.horizontal_layout:
             direction = QBoxLayout.Direction.LeftToRight
+        self.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded if self.horizontal_layout else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
         if content.sections.direction() != direction:
             content.sections.setDirection(direction)
             content.sections.setStretch(0, int(direction == QBoxLayout.Direction.LeftToRight))
@@ -183,6 +191,9 @@ class MainWindow(QMainWindow):
         self._watched_hwnd: int | None = None
         self._registered_hotkeys: set[int] = set()
         self._latest_translation = ""
+        self._latest_source = ""
+        self._exit_requested = False
+        self._tray: QSystemTrayIcon | None = None
         self._foreground_timer = QTimer(self)
         self._foreground_timer.setInterval(100)
         self._foreground_timer.timeout.connect(self._hide_inactive_overlay)
@@ -196,6 +207,7 @@ class MainWindow(QMainWindow):
         self._apply_dark_theme()
         self._refresh_windows()
         self._register_hotkeys()
+        self._setup_tray()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -203,10 +215,13 @@ class MainWindow(QMainWindow):
             return
         self._initial_size_pending = False
         area = self.centralWidget()
+        saved_horizontal = area.horizontal_layout
+        area.horizontal_layout = False
         area.update_minimum_width()
         self._vertical_window_size = self._fit_layout_size(max(560, area.minimumWidth()), minimum_height=720)
         self.resize(self._vertical_window_size)
-        if area.horizontal_layout:
+        area.horizontal_layout = saved_horizontal
+        if saved_horizontal:
             self._resize_for_horizontal_layout()
 
     def _available_client_size(self) -> QSize:
@@ -229,8 +244,7 @@ class MainWindow(QMainWindow):
 
     def _resize_for_horizontal_layout(self) -> None:
         preferred_width = self.centralWidget().horizontal_width()
-        if preferred_width <= self._available_client_size().width():
-            self.resize(self._fit_layout_size(max(self.width(), preferred_width)))
+        self.resize(self._fit_layout_size(max(self.width(), preferred_width)))
 
     def _on_horizontal_layout_changed(self, enabled: bool) -> None:
         self.config.horizontal_layout = enabled
@@ -243,6 +257,42 @@ class MainWindow(QMainWindow):
         else:
             self.resize(self._vertical_window_size.boundedTo(self._available_client_size()))
         scroll_area.update_minimum_width()
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self.chk_close_to_tray.setEnabled(False)
+            return
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        self._tray = QSystemTrayIcon(icon, self)
+        self._tray.setToolTip(self.windowTitle())
+        menu = QMenu(self)
+        menu.addAction(self._tr("열기"), self._restore_from_tray)
+        menu.addAction(self._tr("종료"), self._quit_from_tray)
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(self._on_tray_activated)
+        self._tray.show()
+
+    def _on_close_to_tray_changed(self, enabled: bool) -> None:
+        self.config.close_to_tray = enabled
+        self.config.save()
+
+    def _restore_from_tray(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self._restore_from_tray()
+
+    def _quit_from_tray(self) -> None:
+        self._exit_requested = True
+        self.close()
 
     def _tr(self, text: str) -> str:
         return localize(self._ui_language, text)
@@ -322,6 +372,10 @@ class MainWindow(QMainWindow):
         self.btn_horizontal_layout.setChecked(self.config.horizontal_layout)
         self.btn_horizontal_layout.toggled.connect(self._on_horizontal_layout_changed)
         update_row.addWidget(self.btn_horizontal_layout)
+        self.chk_close_to_tray = QCheckBox(self._tr("닫을 때 트레이로"))
+        self.chk_close_to_tray.setChecked(self.config.close_to_tray)
+        self.chk_close_to_tray.toggled.connect(self._on_close_to_tray_changed)
+        update_row.addWidget(self.chk_close_to_tray)
         self.btn_check_update = QPushButton(self._tr("업데이트 확인"))
         self.btn_check_update.clicked.connect(self._check_for_updates)
         update_row.addWidget(self.btn_check_update)
@@ -403,6 +457,7 @@ class MainWindow(QMainWindow):
         self.btn_clear_region.setEnabled(False)
         self.btn_clear_region.clicked.connect(self._clear_region)
         self.lbl_region = QLabel(self._tr("선택된 영역 없음"))
+        self.lbl_region.setWordWrap(True)
         reg_row.addWidget(self.btn_select_region)
         reg_row.addWidget(self.btn_clear_region)
         reg_row.addWidget(self.lbl_region, 1)
@@ -564,6 +619,12 @@ class MainWindow(QMainWindow):
         llm_form.addRow("", self.lbl_ollama_status)
         self._sync_translation_backend()
         llm_form.addRow(self._tr("인식 모드:"), self.combo_detection_mode)
+        self.combo_translation_mode = QComboBox()
+        self.combo_translation_mode.addItem(self._tr("자동 번역"), True)
+        self.combo_translation_mode.addItem(self._tr("수동 번역 (F10)"), False)
+        self.combo_translation_mode.setCurrentIndex(0 if self.config.automatic_translation else 1)
+        self.combo_translation_mode.currentIndexChanged.connect(self._on_live_setting_changed)
+        llm_form.addRow(self._tr("번역 모드"), self.combo_translation_mode)
         self.combo_ocr_compute = QComboBox()
         self.combo_ocr_compute.addItem(self._tr("자동 · GPU 우선"), "auto")
         self.combo_ocr_compute.addItem("CPU", "cpu")
@@ -629,6 +690,9 @@ class MainWindow(QMainWindow):
             spin.setDisabled(self.config.auto_font_size)
             self.chk_auto_font.toggled.connect(spin.setDisabled)
         self.chk_auto_font.toggled.connect(self._on_live_setting_changed)
+        self.chk_font_overflow = QCheckBox(self._tr("말풍선 영역 밖 글자 허용"))
+        self.chk_font_overflow.setChecked(self.config.allow_font_overflow)
+        self.chk_font_overflow.toggled.connect(self._on_live_setting_changed)
 
         self.chk_show_overlay = QCheckBox(self._tr("번역 오버레이 표시 (끄면 번역 일시정지)"))
         self.chk_show_overlay.setChecked(self.config.show_overlay)
@@ -651,6 +715,7 @@ class MainWindow(QMainWindow):
         opt_form.addRow(self._tr("번역 글꼴"), font_choice)
         opt_form.addRow(self._tr("번역 글자 크기:"), self.chk_auto_font)
         opt_form.addRow(self._tr("수동 크기 범위 (px)"), font_row)
+        opt_form.addRow(self.chk_font_overflow)
         opt_form.addRow(self.chk_show_overlay)
         opt_form.addRow(self.chk_click_through)
         right_layout.addWidget(opt_group)
@@ -675,6 +740,14 @@ class MainWindow(QMainWindow):
         self.txt_log = QTextEdit()
         self.txt_log.setReadOnly(True)
         self.txt_log.setPlaceholderText(self._tr("번역된 대사와 처리 시간이 여기에 표시됩니다..."))
+        copy_row = QHBoxLayout()
+        self.btn_copy_translation = QPushButton(self._tr("번역문 복사"))
+        self.btn_copy_translation.clicked.connect(self._copy_latest_translation)
+        self.btn_copy_source = QPushButton(self._tr("OCR 원문 복사"))
+        self.btn_copy_source.clicked.connect(self._copy_latest_source)
+        copy_row.addWidget(self.btn_copy_translation)
+        copy_row.addWidget(self.btn_copy_source)
+        right_layout.addLayout(copy_row)
         right_layout.addWidget(self.txt_log, 1)
 
         scroll_area = SettingsScrollArea()
@@ -774,7 +847,6 @@ class MainWindow(QMainWindow):
     def _on_live_setting_changed(self, *_args) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.update_config(self._collect_config())
-            self._worker.request_refresh()
 
     def _on_watch_mode_toggled(self, _button, checked: bool) -> None:
         if checked:
@@ -1201,12 +1273,14 @@ class MainWindow(QMainWindow):
                 self.config.local_ollama_url = self.config.ollama_url
             self.config.model_name = self._selected_model_name() or AppConfig().model_name
         self.config.detection_mode = self.combo_detection_mode.currentData()
+        self.config.automatic_translation = self.combo_translation_mode.currentData()
         self.config.source_language = self.combo_source_lang.currentData()
         self.config.target_language = self._selected_target_language()
         self.config.capture_interval_ms = self.spin_interval.value()
         self.config.debounce_ms = self.spin_debounce.value()
         self.config.diff_threshold = self.spin_diff.value()
         self.config.auto_font_size = self.chk_auto_font.isChecked()
+        self.config.allow_font_overflow = self.chk_font_overflow.isChecked()
         self.config.min_font_size = self.spin_min_font.value()
         self.config.max_font_size = max(self.spin_min_font.value(), self.spin_max_font.value())
         self.config.show_overlay = self.chk_show_overlay.isChecked()
@@ -1372,7 +1446,7 @@ class MainWindow(QMainWindow):
     def _hide_inactive_overlay(self) -> None:
         if not self._target_is_active() and self.overlay.isVisible():
             self.overlay.hide()
-            if self._worker is not None:
+            if self._worker is not None and self.config.automatic_translation:
                 self._worker.request_refresh()
 
     def _on_toggle_overlay(self, checked: bool) -> None:
@@ -1415,6 +1489,7 @@ class MainWindow(QMainWindow):
                 rect, result.blocks, auto=self.config.auto_font_size,
                 minimum=self.config.min_font_size, maximum=self.config.max_font_size,
                 font_path=self.config.overlay_font_path,
+                allow_overflow=self.config.allow_font_overflow,
                 source_frame=source_frame,
             )
         elif result.patch is None:
@@ -1461,6 +1536,9 @@ class MainWindow(QMainWindow):
         translated = "\n".join(block.translated_text.strip() for block in result.blocks if block.translated_text.strip())
         if translated:
             self._latest_translation = translated
+        original = "\n".join(block.source_text.strip() for block in result.blocks if block.source_text.strip())
+        if original:
+            self._latest_source = original
         if not result.blocks:
             lines.append(self._tr("감지된 텍스트가 없습니다."))
         self.txt_log.setPlainText("\n".join(lines))
@@ -1487,6 +1565,13 @@ class MainWindow(QMainWindow):
             return
         QGuiApplication.clipboard().setText(self._latest_translation)
         self.lbl_status.setText(self._tr("최근 번역문을 클립보드에 복사했습니다."))
+
+    def _copy_latest_source(self) -> None:
+        if not self._latest_source:
+            self.lbl_status.setText(self._tr("복사할 원문이 없습니다."))
+            return
+        QGuiApplication.clipboard().setText(self._latest_source)
+        self.lbl_status.setText(self._tr("최근 OCR 원문을 클립보드에 복사했습니다."))
 
     def _copy_translated_image(self) -> None:
         image = self.overlay.translated_image() if self.overlay.isVisible() and self._target_is_active() else None
@@ -1521,7 +1606,10 @@ class MainWindow(QMainWindow):
                 shortcuts.append(label)
         unavailable = []
         for hk, vk, shortcut, label in (
-            (HOTKEY_COPY_TRANSLATION, VK_MULTIPLY, "Alt+Num*", "Alt+Num*(번역문 복사)"),
+            (HOTKEY_COPY_TRANSLATION, 0x31, "Alt+1", "Alt+1(번역문 복사)"),
+            (HOTKEY_COPY_SOURCE, 0x32, "Alt+2", "Alt+2(OCR 원문 복사)"),
+            (HOTKEY_COPY_TRANSLATION_NUMPAD, 0x61, "Alt+Num1", "Alt+Num1(번역문 복사)"),
+            (HOTKEY_COPY_SOURCE_NUMPAD, 0x62, "Alt+Num2", "Alt+Num2(OCR 원문 복사)"),
             (HOTKEY_COPY_TRANSLATED_IMAGE, VK_DIVIDE, "Alt+Num/", "Alt+Num/(번역 화면 복사)"),
         ):
             if user32.RegisterHotKey(hwnd, hk, MOD_ALT | MOD_NOREPEAT, vk):
@@ -1529,6 +1617,13 @@ class MainWindow(QMainWindow):
                 shortcuts.append(self._tr(label))
             else:
                 unavailable.append(self._tr("단축키 {shortcut}을 등록할 수 없습니다.").format(shortcut=shortcut))
+        for button, label, keys in (
+            (self.btn_copy_translation, "번역문 복사", ((HOTKEY_COPY_TRANSLATION, "Alt+1"), (HOTKEY_COPY_TRANSLATION_NUMPAD, "Alt+Num1"))),
+            (self.btn_copy_source, "OCR 원문 복사", ((HOTKEY_COPY_SOURCE, "Alt+2"), (HOTKEY_COPY_SOURCE_NUMPAD, "Alt+Num2"))),
+        ):
+            registered = [key for identifier, key in keys if identifier in self._registered_hotkeys]
+            button.setText(self._tr(label) + (f" ({registered[0]})" if registered else ""))
+            button.setToolTip(" / ".join(registered) if registered else self._tr("단축키를 등록할 수 없어 버튼으로 복사하세요."))
         self.lbl_status.setToolTip("\n".join(unavailable))
         self.lbl_status.setText(self._tr("대기 중 · 단축키 ") + " / ".join(shortcuts))
 
@@ -1575,9 +1670,12 @@ class MainWindow(QMainWindow):
                 elif msg.wParam == HOTKEY_CLEAR_REGION:
                     if self.chk_watch_region.isChecked() and HOTKEY_CLEAR_REGION in self._registered_hotkeys:
                         self._clear_region()
-                elif msg.wParam == HOTKEY_COPY_TRANSLATION:
-                    if HOTKEY_COPY_TRANSLATION in self._registered_hotkeys:
+                elif msg.wParam in (HOTKEY_COPY_TRANSLATION, HOTKEY_COPY_TRANSLATION_NUMPAD):
+                    if msg.wParam in self._registered_hotkeys:
                         self._copy_latest_translation()
+                elif msg.wParam in (HOTKEY_COPY_SOURCE, HOTKEY_COPY_SOURCE_NUMPAD):
+                    if msg.wParam in self._registered_hotkeys:
+                        self._copy_latest_source()
                 elif msg.wParam == HOTKEY_COPY_TRANSLATED_IMAGE:
                     if HOTKEY_COPY_TRANSLATED_IMAGE in self._registered_hotkeys:
                         self._copy_translated_image()
@@ -1587,6 +1685,12 @@ class MainWindow(QMainWindow):
         return super().nativeEvent(eventType, message)
 
     def closeEvent(self, event) -> None:
+        if not self._exit_requested and self.config.close_to_tray and self._tray is not None:
+            self._collect_config()
+            self.hide()
+            event.ignore()
+            return
+        self._exit_requested = True
         if self._model_download is not None:
             self._close_after_download = True
             self._model_download.requestInterruption()
@@ -1603,4 +1707,7 @@ class MainWindow(QMainWindow):
         self._collect_config()
         self.overlay.close()
         self.region_outline.close()
+        if self._tray is not None:
+            self._tray.hide()
         super().closeEvent(event)
+        QCoreApplication.quit()

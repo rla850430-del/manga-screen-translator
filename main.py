@@ -6,8 +6,10 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QIcon
 
 from app.capture import enable_dpi_awareness
+from app.config import APP_ICON
 from app.main_window import MainWindow
 
 
@@ -18,6 +20,7 @@ def main() -> int:
     enable_dpi_awareness()
     app = QApplication(sys.argv)
     app.setApplicationName("MangaScreenTranslator")
+    app.setWindowIcon(QIcon(str(APP_ICON)))
     win = MainWindow()
     if smoke_output is not None:
         try:

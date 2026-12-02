@@ -30,6 +30,8 @@ $argsForBuild = @(
     '--noconfirm', '--windowed', '--onedir', '--noupx',
     '--name', 'MangaScreenTranslator', '--distpath', $Destination,
     '--workpath', $BuildDirectory, '--specpath', $BuildDirectory,
+    '--icon', "$PSScriptRoot/assets/app-icon.ico",
+    '--add-data', "$PSScriptRoot/assets/app-icon.ico;assets",
     '--add-data', "$PSScriptRoot/third_party;third_party",
     '--add-data', "$PSScriptRoot/llama-engine;llama-engine",
     '--add-data', "$PSScriptRoot/llama-engine-vulkan;llama-engine-vulkan",

@@ -54,10 +54,15 @@ The default monthly limit is 500,000 characters. Set it to zero to block new req
 | `F8` | Toggle the overlay and automatic translation |
 | `F9` | Start or stop monitoring |
 | `F10` | Translate the current screen again |
-| `Alt + Numpad *` | Copy the latest translated text to the clipboard |
+
+In **Manual translation (F10)** mode, monitoring continues and translation starts only when F10 is pressed. Screen changes clear the previous translation and return to waiting. In **Manga / Webtoon (bubbles and horizontal text)** mode, speech-bubble detection and source OCR are retained while translations are displayed horizontally.
+| `Alt + 1` | Copy the latest translated text to the clipboard |
+| `Alt + 2` | Copy the latest OCR source text to the clipboard |
 | `Alt + Numpad /` | Copy the watched window or region with its translation overlay as an image |
 
 Press `Ctrl+V` in an app that accepts the copied text or image.
+
+Choose **Side-by-side layout** to display settings in two columns. The layout and window size remain unchanged when changing the monitoring target or engine. Enable **Close to tray** to keep monitoring after closing the window. Double-click the tray icon to reopen it, or choose **Exit** from the tray context menu to quit.
 | `Alt + Numpad +` | Open the region selector. Confirming the selection switches to screen-region monitoring |
 | `Alt + Numpad −` | Clear the selection in screen-region mode |
 
@@ -66,6 +71,8 @@ Use `Alt + Numpad +` while another app is in the foreground. If window monitorin
 Turning off the overlay stops new captures, OCR, and translation requests. Turning it on resumes from the current screen. Press F9 to start or stop monitoring. If another app has reserved F8, the translator tries Ctrl+F8. If both shortcuts are unavailable globally, F8 works when the translator window has focus.
 
 ## Adjust the overlay
+
+Enable **Allow text beyond bubble bounds** to prioritize the preferred font size when translated text needs more space than the original bubble.
 
 Use **Translation font** to choose a Windows font or a `.ttf`, `.otf`, or `.ttc` file that supports your target language. The font applies to both background restoration and fast text. **Reset to automatic** restores language-based font selection.
 

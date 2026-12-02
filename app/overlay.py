@@ -4,11 +4,13 @@ import ctypes
 from ctypes import wintypes
 
 import numpy as np
+import win32api
+import win32con
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRawFont
 from PySide6.QtWidgets import QWidget
 
-from app.capture import Rect, exclude_window_from_capture
+from app.capture import Rect, exclude_window_from_capture, physical_cursor_position
 from app.renderer import OverlayPatch, RenderedBlock
 
 GWL_EXSTYLE = -20
@@ -16,18 +18,25 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 
 
-def _screen_dpr_for_physical_point(px: int, py: int) -> float:
+def _screen_for_physical_point(px: int, py: int):
+    monitor = win32api.MonitorFromPoint((px, py), win32con.MONITOR_DEFAULTTONEAREST)
+    info = win32api.GetMonitorInfo(monitor)
     for screen in QGuiApplication.screens():
-        dpr = screen.devicePixelRatio()
-        geo = screen.geometry()
-        phys_left = int(geo.x() * dpr)
-        phys_top = int(geo.y() * dpr)
-        phys_right = phys_left + int(geo.width() * dpr)
-        phys_bottom = phys_top + int(geo.height() * dpr)
-        if phys_left <= px < phys_right and phys_top <= py < phys_bottom:
-            return dpr
-    primary = QGuiApplication.primaryScreen()
-    return primary.devicePixelRatio() if primary else 1.0
+        if screen.name().casefold() == info["Device"].casefold():
+            return screen, info["Monitor"][:2]
+    screen = QGuiApplication.primaryScreen()
+    return screen, (screen.geometry().x(), screen.geometry().y()) if screen else (0, 0)
+
+
+def _logical_rect_for_physical(rect: Rect, screen, origin: tuple[int, int]) -> tuple[QRect, float]:
+    dpr = screen.devicePixelRatio() if screen is not None else 1.0
+    logical_origin = screen.geometry().topLeft() if screen is not None else QPoint()
+    return QRect(
+        logical_origin.x() + round((rect.left - origin[0]) / dpr),
+        logical_origin.y() + round((rect.top - origin[1]) / dpr),
+        max(1, round(rect.width / dpr)),
+        max(1, round(rect.height / dpr)),
+    ), dpr
 
 
 class TranslationOverlayWindow(QWidget):
@@ -42,6 +51,7 @@ class TranslationOverlayWindow(QWidget):
         self._source_frame: np.ndarray | None = None
         self._text_blocks: list[RenderedBlock] = []
         self._text_font: tuple[bool, int, int] = (True, 11, 28)
+        self._allow_font_overflow = False
         self._font_path = ""
         self._font_id = -1
         self._custom_font: QFont | None = None
@@ -85,14 +95,10 @@ class TranslationOverlayWindow(QWidget):
             pass
 
     def update_geometry_physical(self, rect: Rect) -> None:
-        dpr = _screen_dpr_for_physical_point(rect.left + rect.width // 2, rect.top + rect.height // 2)
-        self._dpr = dpr
-        lx = round(rect.left / dpr)
-        ly = round(rect.top / dpr)
-        lw = max(1, round(rect.width / dpr))
-        lh = max(1, round(rect.height / dpr))
-        if self.geometry() != QRect(lx, ly, lw, lh):
-            self.setGeometry(lx, ly, lw, lh)
+        screen, origin = _screen_for_physical_point(rect.left + rect.width // 2, rect.top + rect.height // 2)
+        geometry, self._dpr = _logical_rect_for_physical(rect, screen, origin)
+        if self.geometry() != geometry:
+            self.setGeometry(geometry)
 
     def set_patch(self, rect: Rect, patch: OverlayPatch | None, *, source_frame: np.ndarray | None = None) -> None:
         self.update_geometry_physical(rect)
@@ -114,12 +120,14 @@ class TranslationOverlayWindow(QWidget):
     def set_text(
         self, rect: Rect, blocks: list[RenderedBlock], *, auto: bool,
         minimum: int, maximum: int, font_path: str = "", source_frame: np.ndarray | None = None,
+        allow_overflow: bool = False,
     ) -> None:
         self.update_geometry_physical(rect)
         self._pixmap = None
         self._text_blocks = blocks
         self._source_frame = source_frame if blocks else None
         self._text_font = (auto, minimum, max(minimum, maximum))
+        self._allow_font_overflow = allow_overflow
         if font_path != self._font_path:
             if self._font_id >= 0:
                 QFontDatabase.removeApplicationFont(self._font_id)
@@ -187,9 +195,28 @@ class TranslationOverlayWindow(QWidget):
             font.setPixelSize(size)
             align = Qt.AlignmentFlag.AlignCenter
             flags = int(align) | int(Qt.TextFlag.TextWrapAnywhere)
+            background_box = box
+            if self._allow_font_overflow:
+                painter.setFont(font)
+                canvas = self.rect()
+                if block.vertical:
+                    chars = [char for char in text if not char.isspace()]
+                    max_columns = max(1, canvas.width() // size)
+                    required_rows = (len(chars) + max_columns - 1) // max_columns
+                    height = min(canvas.height(), max(box.height(), size * max(4, required_rows)))
+                    rows = max(1, height // size)
+                    width = min(canvas.width(), max(box.width(), ((len(chars) + rows - 1) // rows) * size))
+                else:
+                    width = min(canvas.width(), max(box.width(), size * 4))
+                    height = min(canvas.height(), max(box.height(), painter.boundingRect(
+                        QRect(0, 0, width, canvas.height()), flags, text,
+                    ).height()))
+                x = max(canvas.left(), min(box.center().x() - width // 2, canvas.right() - width + 1))
+                y = max(canvas.top(), min(box.center().y() - height // 2, canvas.bottom() - height + 1))
+                box = QRect(x, y, width, height)
             if block.vertical:
                 chars = [char for char in text if not char.isspace()]
-                floor = 6 if auto else minimum
+                floor = size if self._allow_font_overflow else 6 if auto else minimum
                 while size > floor and (box.width() // size) * (box.height() // size) < len(chars):
                     size -= 1
                 rows = max(1, box.height() // size)
@@ -201,7 +228,7 @@ class TranslationOverlayWindow(QWidget):
                         size = compact_size
                 font.setPixelSize(size)
             else:
-                floor = 6 if auto else minimum
+                floor = size if self._allow_font_overflow else 6 if auto else minimum
                 while size > floor:
                     painter.setFont(font)
                     if painter.boundingRect(box, flags, text).height() <= box.height():
@@ -212,7 +239,7 @@ class TranslationOverlayWindow(QWidget):
             painter.save()
             painter.setClipRect(box)
             red, green, blue = block.bg_rgb
-            painter.fillRect(box, QColor(red, green, blue))
+            painter.fillRect(background_box, QColor(red, green, blue))
             luminance = 0.299 * red + 0.587 * green + 0.114 * blue
             painter.setPen(QColor(20, 20, 20) if luminance >= 140 else QColor(250, 250, 250))
             if block.vertical:
@@ -245,6 +272,7 @@ class RegionSelectorOverlay(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._origin: QPoint | None = None
+        self._physical_origin: tuple[int, int] | None = None
         self._current: QPoint | None = None
         self._virtual_rect = QRect()
 
@@ -267,6 +295,12 @@ class RegionSelectorOverlay(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            try:
+                self._physical_origin = physical_cursor_position()
+            except OSError:
+                self.region_selected.emit(None)
+                self.close()
+                return
             self._origin = event.position().toPoint()
             self._current = self._origin
             self.update()
@@ -288,19 +322,16 @@ class RegionSelectorOverlay(QWidget):
                 self.region_selected.emit(None)
                 return
 
-            global_tl = self.mapToGlobal(sel.topLeft())
-            dpr = _screen_dpr_for_physical_point(global_tl.x(), global_tl.y())
-            # mapToGlobal returns logical coordinates; scale by dpr for physical capture pixels
-            # On multi-DPI monitors, screen local offset scaling is more accurate:
-            screen = QGuiApplication.screenAt(global_tl) or QGuiApplication.primaryScreen()
-            if screen is not None:
-                dpr = screen.devicePixelRatio()
-            rect = Rect(
-                left=round(global_tl.x() * dpr),
-                top=round(global_tl.y() * dpr),
-                width=round(sel.width() * dpr),
-                height=round(sel.height() * dpr),
-            )
+            if self._physical_origin is None:
+                self.region_selected.emit(None)
+                return
+            x1, y1 = self._physical_origin
+            try:
+                x2, y2 = physical_cursor_position()
+            except OSError:
+                self.region_selected.emit(None)
+                return
+            rect = Rect(min(x1, x2), min(y1, y2), abs(x2 - x1) + 1, abs(y2 - y1) + 1)
             self.region_selected.emit(rect)
 
     def paintEvent(self, event) -> None:

@@ -48,12 +48,26 @@ class WindowInfo:
 def enable_dpi_awareness() -> None:
     """Ensure coordinates match physical screen pixels across DPI-scaled monitors."""
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
+        setter = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        setter.argtypes = [ctypes.c_void_p]
+        setter.restype = wintypes.BOOL
+        if setter(ctypes.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+            return
+    except (AttributeError, OSError):
+        pass
+    ctypes.windll.user32.SetProcessDPIAware()
+
+
+def physical_cursor_position() -> tuple[int, int]:
+    point = wintypes.POINT()
+    if not ctypes.windll.user32.GetPhysicalCursorPos(ctypes.byref(point)):
+        raise OSError("Unable to read the physical cursor position.")
+    return point.x, point.y
 
 
 def exclude_window_from_capture(hwnd: int) -> bool:

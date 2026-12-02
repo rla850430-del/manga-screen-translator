@@ -30,7 +30,8 @@ class MonitorWorker(QThread):
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._wake = threading.Event()
-        self._force_refresh = config.show_overlay
+        self._force_refresh = config.show_overlay and config.automatic_translation
+        self._invalidate_requested = False
         self._overlay_enabled = config.show_overlay
         self._frame_cancel = threading.Event()
         self._overlay_reference: tuple[threading.Event, np.ndarray] | None = None
@@ -46,7 +47,9 @@ class MonitorWorker(QThread):
             self._mode = "window"
             self._target_hwnd = hwnd
             self._target_rect = None
-            self._force_refresh = self._overlay_enabled
+            self._invalidate_requested = True
+            self._frame_cancel.set()
+            self._force_refresh = self._overlay_enabled and self._config.automatic_translation
             self._wake.set()
 
     def configure_region(self, rect: Rect | None) -> None:
@@ -54,13 +57,17 @@ class MonitorWorker(QThread):
             self._mode = "region"
             self._target_hwnd = None
             self._target_rect = rect
-            self._force_refresh = self._overlay_enabled
+            self._invalidate_requested = True
+            self._frame_cancel.set()
+            self._force_refresh = self._overlay_enabled and self._config.automatic_translation
             self._wake.set()
 
     def update_config(self, config: AppConfig) -> None:
         with self._lock:
             self._config = replace(config)
-            self._force_refresh = self._overlay_enabled
+            self._invalidate_requested = True
+            self._frame_cancel.set()
+            self._force_refresh = self._overlay_enabled and config.automatic_translation
             self._wake.set()
 
     def _tr(self, text: str) -> str:
@@ -72,7 +79,8 @@ class MonitorWorker(QThread):
                 return
             self._overlay_enabled = enabled
             self._frame_cancel.set()
-            self._force_refresh = enabled
+            self._invalidate_requested = True
+            self._force_refresh = enabled and self._config.automatic_translation
             self._wake.set()
 
     def request_refresh(self) -> None:
@@ -92,17 +100,20 @@ class MonitorWorker(QThread):
             self._wake.set()
         self._pipeline.close()
 
-    def _current_target(self) -> tuple[str, int | None, Rect | None, AppConfig, bool]:
+    def _current_target(self) -> tuple[str, int | None, Rect | None, AppConfig, bool, bool]:
         with self._lock:
             self._wake.clear()
             force = self._force_refresh
             self._force_refresh = False
+            invalidate = self._invalidate_requested
+            self._invalidate_requested = False
             return (
                 self._mode,
                 self._target_hwnd,
                 self._target_rect,
                 self._config,
                 force,
+                invalidate,
             )
 
     def run(self) -> None:
@@ -132,7 +143,7 @@ class MonitorWorker(QThread):
 
         try:
             while not self._stop_event.is_set():
-                mode, hwnd, static_rect, cfg, force = self._current_target()
+                mode, hwnd, static_rect, cfg, force, reset = self._current_target()
                 if self._stop_event.is_set():
                     break
                 if not self._overlay_enabled:
@@ -144,8 +155,14 @@ class MonitorWorker(QThread):
                     dirty = True
                     self._wake.wait(0.2)
                     continue
+                if reset:
+                    invalidate()
+                    refresh = False
+                    dirty = True
+                    if not cfg.automatic_translation and not force:
+                        self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
                 refresh |= force
-                if not prepared:
+                if not prepared and (cfg.automatic_translation or refresh):
                     self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
                     engine = self._pipeline.embedded
                     preparation = pool.submit(engine.prepare) if engine is not None else None
@@ -192,6 +209,8 @@ class MonitorWorker(QThread):
                     last_seen_frame = None
                     dirty = True
                     last_change_ts = time.monotonic()
+                    if not cfg.automatic_translation and not refresh:
+                        self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
 
                 if not self._overlay_enabled:
                     self._wake.wait(0.2)
@@ -232,12 +251,14 @@ class MonitorWorker(QThread):
                     invalidate()
                     dirty = True
                     last_change_ts = time.monotonic()
+                    if not cfg.automatic_translation and not refresh:
+                        self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
 
                 if pending is not None and pending.done():
                     finished, pending = pending, None
                     with self._lock:
                         current_target = (self._mode, self._target_hwnd, self._target_rect)
-                        superseded = not self._overlay_enabled or self._force_refresh or current_target != target
+                        superseded = not self._overlay_enabled or self._force_refresh or self._invalidate_requested or current_target != target
                     if self._stop_event.is_set():
                         break
                     if not obsolete.is_set() and not superseded:
@@ -255,7 +276,7 @@ class MonitorWorker(QThread):
                             self.status_changed.emit(self._tr("오류 발생 (감시 계속 중)"))
 
                 settle_at = last_change_ts + cfg.debounce_ms / 1000
-                if pending is None and (refresh or (dirty and time.monotonic() >= settle_at)):
+                if pending is None and (refresh or (cfg.automatic_translation and dirty and time.monotonic() >= settle_at)):
                     if dirty and reference_frame is not None:
                         dirty = False
                     else:
@@ -265,7 +286,7 @@ class MonitorWorker(QThread):
                         refresh = dirty = False
                         reference_frame = frame
                         with self._lock:
-                            if not self._overlay_enabled or self._force_refresh:
+                            if not self._overlay_enabled or self._force_refresh or self._invalidate_requested:
                                 continue
                             obsolete = self._frame_cancel = threading.Event()
                         status = self._tr("텍스트 감지 · OCR · 번역")
@@ -276,7 +297,7 @@ class MonitorWorker(QThread):
                         pending.add_done_callback(lambda _: self._wake.set())
 
                 next_capture = captured_at + max(120, cfg.capture_interval_ms) / 1000
-                if dirty and pending is None:
+                if cfg.automatic_translation and dirty and pending is None:
                     next_capture = min(next_capture, settle_at)
                 self._wake.wait(max(0, next_capture - time.monotonic()))
         except Exception as exc:
