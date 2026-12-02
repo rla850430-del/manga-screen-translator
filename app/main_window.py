@@ -703,7 +703,7 @@ class MainWindow(QMainWindow):
         self.chk_font_overflow.setChecked(self.config.allow_font_overflow)
         self.chk_font_overflow.toggled.connect(self._on_live_setting_changed)
 
-        self.chk_show_overlay = QCheckBox(self._tr("번역 오버레이 표시 (끄면 번역 일시정지)"))
+        self.chk_show_overlay = QCheckBox(self._tr("번역 오버레이 표시 (끄면 기본적으로 일시정지)"))
         self.chk_show_overlay.setChecked(self.config.show_overlay)
         self.chk_show_overlay.toggled.connect(self._on_toggle_overlay)
 
@@ -734,6 +734,10 @@ class MainWindow(QMainWindow):
         self.chk_preserve_color.toggled.connect(self._on_live_setting_changed)
         opt_form.addRow(self.chk_preserve_color)
         opt_form.addRow(self.chk_show_overlay)
+        self.chk_background_translation = QCheckBox(self._tr("오버레이 숨김 상태에서도 번역 계속"))
+        self.chk_background_translation.setChecked(self.config.background_translation)
+        self.chk_background_translation.toggled.connect(self._on_background_translation_changed)
+        opt_form.addRow(self.chk_background_translation)
         opt_form.addRow(self.chk_click_through)
         right_layout.addWidget(opt_group)
 
@@ -1232,7 +1236,7 @@ class MainWindow(QMainWindow):
         self.combo_models.blockSignals(was_blocked)
 
     def _open_region_selector(self) -> None:
-        if self._selector is not None:
+        if not self.chk_watch_region.isChecked() or self._selector is not None:
             return
         self._selector = RegionSelectorOverlay()
         self._selector.region_selected.connect(self._on_region_selected)
@@ -1306,6 +1310,7 @@ class MainWindow(QMainWindow):
         self.config.min_font_size = self.spin_min_font.value()
         self.config.max_font_size = max(self.spin_min_font.value(), self.spin_max_font.value())
         self.config.show_overlay = self.chk_show_overlay.isChecked()
+        self.config.background_translation = self.chk_background_translation.isChecked()
         self.config.show_region_outline = self.chk_region_outline.isChecked()
         self.config.click_through = self.chk_click_through.isChecked()
         self.config.save()
@@ -1400,7 +1405,7 @@ class MainWindow(QMainWindow):
         self.chk_watch_window.setEnabled(False)
         self.chk_watch_region.setEnabled(False)
         self.btn_start.setText(self._tr("⏹ 감시 중지 (F9)"))
-        self.btn_refresh_now.setEnabled(cfg.show_overlay)
+        self.btn_refresh_now.setEnabled(cfg.show_overlay or cfg.background_translation)
         if not cfg.show_overlay:
             self.lbl_status.setText(self._tr("오버레이 꺼짐 · 번역 대기 중"))
         if cfg.show_overlay and self._target_is_active():
@@ -1458,7 +1463,7 @@ class MainWindow(QMainWindow):
             self._stop_monitoring()
 
     def _force_refresh(self) -> None:
-        if self._worker is not None and not self._worker_stopping and self.chk_show_overlay.isChecked():
+        if self._worker is not None and not self._worker_stopping and (self.chk_show_overlay.isChecked() or self.chk_background_translation.isChecked()):
             self._worker.update_config(self._collect_config())
             self._worker.request_refresh()
 
@@ -1475,14 +1480,23 @@ class MainWindow(QMainWindow):
             if self._worker is not None and self.config.automatic_translation:
                 self._worker.request_refresh()
 
+    def _on_background_translation_changed(self, checked: bool) -> None:
+        self.config.background_translation = checked
+        self._on_toggle_overlay(self.chk_show_overlay.isChecked())
+
     def _on_toggle_overlay(self, checked: bool) -> None:
         self.config.show_overlay = checked
         self._sync_region_outline()
-        self.overlay.clear_patch()
-        self.overlay.hide()
-        self.btn_refresh_now.setEnabled(checked and self._worker is not None and not self._worker_stopping)
+        background = self.config.background_translation
+        if not background:
+            self.overlay.clear_patch()
+        if checked and self._target_is_active():
+            self.overlay.show()
+        else:
+            self.overlay.hide()
+        self.btn_refresh_now.setEnabled((checked or background) and self._worker is not None and not self._worker_stopping)
         if self._worker is not None and not self._worker_stopping:
-            self._worker.set_overlay_enabled(checked)
+            self._worker.set_overlay_enabled(checked or background)
             self._on_status_changed(self._tr("감시 중..."))
 
     def _on_toggle_click_through(self, checked: bool) -> None:
@@ -1507,7 +1521,7 @@ class MainWindow(QMainWindow):
         sender = self.sender()
         if (sender is not None and sender is not self._worker) or not self._target_is_active(rect):
             return
-        if not self.chk_show_overlay.isChecked() or (cancelled is not None and cancelled.is_set()):
+        if (not self.chk_show_overlay.isChecked() and not self.config.background_translation) or (cancelled is not None and cancelled.is_set()):
             return
         display_started = time.perf_counter()
         if result.text_overlay:
@@ -1522,7 +1536,7 @@ class MainWindow(QMainWindow):
             self.overlay.clear_patch()
         else:
             self.overlay.set_patch(rect, result.patch, source_frame=source_frame)
-        if self._worker is not None and self._watched_hwnd is None and cancelled is not None:
+        if self.chk_show_overlay.isChecked() and self._worker is not None and self._watched_hwnd is None and cancelled is not None:
             translated_frame = self.overlay.translated_frame()
             if translated_frame is not None:
                 self._worker.set_overlay_reference(cancelled, translated_frame)
@@ -1576,7 +1590,7 @@ class MainWindow(QMainWindow):
         if self._worker_stopping:
             return
         if self._worker is not None:
-            if not self.chk_show_overlay.isChecked():
+            if not self.chk_show_overlay.isChecked() and not self.config.background_translation:
                 text = self._tr("오버레이 꺼짐 · 번역 대기 중")
             elif self._watched_hwnd is None and self._selected_region is None:
                 text = self._tr("새 감시 영역을 선택하세요.")
@@ -1624,7 +1638,7 @@ class MainWindow(QMainWindow):
             self._overlay_shortcut.setAutoRepeat(False)
             self._overlay_shortcut.activated.connect(self._toggle_overlay_hotkey)
             overlay_key = self._tr("F8 (앱 창 활성화 시)")
-        self.chk_show_overlay.setText(self._tr("번역 오버레이 표시 (끄면 번역 일시정지)") + " · " + overlay_key)
+        self.chk_show_overlay.setText(self._tr("번역 오버레이 표시 (끄면 기본적으로 일시정지)") + " · " + overlay_key)
         shortcuts = [overlay_key + self._tr("(오버레이 토글)")]
         for hk, vk, label in (
             (HOTKEY_TOGGLE_MONITORING, 0x78, self._tr("F9(감시 시작/중지)")),
@@ -1664,7 +1678,7 @@ class MainWindow(QMainWindow):
             (HOTKEY_SELECT_REGION, VK_ADD, self.btn_select_region, "영역 드래그 선택", "Alt+Num+"),
             (HOTKEY_CLEAR_REGION, VK_SUBTRACT, self.btn_clear_region, "영역 해제", "Alt+Num−"),
         ):
-            enabled = hotkey == HOTKEY_SELECT_REGION or self.chk_watch_region.isChecked()
+            enabled = self.chk_watch_region.isChecked()
             if enabled and hotkey not in self._registered_hotkeys:
                 if user32.RegisterHotKey(hwnd, hotkey, MOD_ALT | MOD_NOREPEAT, vk):
                     self._registered_hotkeys.add(hotkey)
@@ -1695,7 +1709,7 @@ class MainWindow(QMainWindow):
                 elif msg.wParam == HOTKEY_FORCE_REFRESH:
                     self._force_refresh()
                 elif msg.wParam == HOTKEY_SELECT_REGION:
-                    if HOTKEY_SELECT_REGION in self._registered_hotkeys:
+                    if self.chk_watch_region.isChecked() and HOTKEY_SELECT_REGION in self._registered_hotkeys:
                         self._open_region_selector()
                 elif msg.wParam == HOTKEY_CLEAR_REGION:
                     if self.chk_watch_region.isChecked() and HOTKEY_CLEAR_REGION in self._registered_hotkeys:

@@ -1,5 +1,7 @@
 """Interface strings for the supported display languages."""
 ENGLISH = {
+    "오버레이 숨김 상태에서도 번역 계속": "Continue translating with overlay hidden",
+    "번역 오버레이 표시 (끄면 기본적으로 일시정지)": "Show overlay (off pauses by default)",
     "OCR 방식": "OCR version",
     "신 버전 (권장)": "New version (recommended)",
     "구버전": "Legacy version",
@@ -242,6 +244,8 @@ ENGLISH = {
 
 
 CHINESE = {
+    "오버레이 숨김 상태에서도 번역 계속": "隐藏叠加层时继续翻译",
+    "번역 오버레이 표시 (끄면 기본적으로 일시정지)": "显示翻译叠加层（默认关闭时暂停）",
     "OCR 방식": "OCR 版本",
     "신 버전 (권장)": "新版本（推荐）",
     "구버전": "旧版本",

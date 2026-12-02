@@ -172,6 +172,7 @@ class AppConfig:
     max_font_size: int = 40
     click_through: bool = True
     show_overlay: bool = True
+    background_translation: bool = False
     use_gpu: bool = True
     ocr_compute: str = "auto"
     ocr_profile: str = "new"

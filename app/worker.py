@@ -30,9 +30,9 @@ class MonitorWorker(QThread):
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._wake = threading.Event()
-        self._force_refresh = config.show_overlay and config.automatic_translation
+        self._force_refresh = (config.show_overlay or config.background_translation) and config.automatic_translation
         self._invalidate_requested = False
-        self._overlay_enabled = config.show_overlay
+        self._overlay_enabled = config.show_overlay or config.background_translation
         self._frame_cancel = threading.Event()
         self._overlay_reference: tuple[threading.Event, np.ndarray] | None = None
 
@@ -69,6 +69,7 @@ class MonitorWorker(QThread):
     def update_config(self, config: AppConfig) -> None:
         with self._lock:
             self._config = replace(config)
+            self._overlay_enabled = config.show_overlay or config.background_translation
             self._invalidate_requested = True
             self._frame_cancel.set()
             self._force_refresh = self._overlay_enabled and config.automatic_translation
