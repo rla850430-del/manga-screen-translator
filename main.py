@@ -81,7 +81,7 @@ def main() -> int:
                     raise RuntimeError("DirectML screen OCR failed")
                 checks += ", DirectML comic and screen OCR"
             if os.environ.get("MANGA_TRANSLATOR_TEST_NEW_OCR") == "1":
-                from app.ocr_upgrade import HayaiOCREngine, PreferredRapidOCR
+                from app.ocr_upgrade import HayaiOCREngine, PreferredRapidOCR, directml_device_id
                 from app.vision import DetectedBlock
                 from app.config import SOURCE_LANGUAGES
                 import torch
@@ -94,20 +94,22 @@ def main() -> int:
                     raise RuntimeError("New general OCR did not recognize test text")
                 checks += ", PP-OCRv6 Medium DirectML"
                 del general
-                if torch.cuda.is_available():
+                hayai_backend = "cuda" if torch.cuda.is_available() else "directml" if directml_device_id() is not None else None
+                if hayai_backend:
                     from PIL import Image, ImageDraw, ImageFont
                     pil = Image.new("RGB", (300, 70), "white")
                     ImageDraw.Draw(pil).text((8, 10), "今日はいい天気ですね", font=ImageFont.truetype(
                         "C:/Windows/Fonts/meiryo.ttc", 24), fill="black")
                     japanese = cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
                     block = DetectedBlock((0, 0, 300, 70), [], False, (0, 0, 0), (255, 255, 255))
-                    hayai = HayaiOCREngine()
+                    hayai = HayaiOCREngine(backend=hayai_backend)
                     recognized = hayai.recognize_blocks(japanese, [block])
-                    if not hayai.using_hayai or not recognized or "今日はいい天気" not in recognized[0].text:
-                        raise RuntimeError("New Japanese OCR CUDA did not recognize test text")
-                    checks += ", Hayai CUDA"
+                    if not hayai.using_hayai or hayai.device != hayai_backend or not recognized or "今日はいい天気" not in recognized[0].text:
+                        raise RuntimeError(f"New Japanese OCR {hayai_backend} did not recognize test text")
+                    checks += ", Hayai " + ("CUDA" if hayai_backend == "cuda" else "DirectML")
                     del hayai
-                    torch.cuda.empty_cache()
+                    if hayai_backend == "cuda":
+                        torch.cuda.empty_cache()
             if os.environ.get("MANGA_TRANSLATOR_TEST_CUDA_OCR") == "1":
                 cuda_ocr = MangaOCREngine(device="cuda")
                 if cuda_ocr.device != "cuda":

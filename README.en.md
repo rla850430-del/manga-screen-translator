@@ -4,14 +4,14 @@
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.7.6 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.6)
+- [Download v0.7.7 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.7)
 - [English user guide](docs/USER_GUIDE.en.md)
 
 ## Choose a Windows edition
 
 | Edition | Hardware | OCR acceleration |
 | --- | --- | --- |
-| **Standard** | Recommended for AMD. Also works on NVIDIA and Intel PCs. | RapidOCR can use DirectML on supported GPUs. Japanese comic OCR runs on the CPU. |
+| **Standard** | Recommended for AMD. Also works on NVIDIA and Intel PCs. | DirectML can accelerate Japanese comic and general-screen OCR on supported GPUs. CPU uses the legacy OCR path. |
 | **NVIDIA CUDA** | For NVIDIA users who want GPU acceleration for Japanese comic OCR. | Requires a compatible NVIDIA driver. The package includes the CUDA runtime. |
 
 Extract the Standard ZIP to a folder. For the NVIDIA CUDA edition, extract both ZIPs into the same location. Run `MangaScreenTranslator.exe` from the extracted folder.

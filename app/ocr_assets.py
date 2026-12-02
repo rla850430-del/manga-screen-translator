@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable
@@ -13,6 +14,20 @@ OCR_MODEL_DIR = CONFIG_PATH.parent / "ocr-models"
 HAYAI_REVISION = "90fc61482c33858ee9ea227cd797f6fdff33345c"
 HAYAI_BASE_URL = f"https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova/resolve/{HAYAI_REVISION}"
 PPOCR_BASE_URL = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6"
+HAYAI_ONNX_REVISION = "22f62c732573c18a5d8cc4c19fd6caab8e93178b"
+HAYAI_ONNX_BASE_URL = f"https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova-onnx/resolve/{HAYAI_ONNX_REVISION}"
+# Original ONNX files are verified before patching; derived graphs are also verified.
+HAYAI_ONNX_FILES = {
+    "hayai_prefill_fp16.onnx": (303632441, "ae5336c2a02d4d3642ae5627c8baa887eeb6df90d41d0001e7cc85bbf574ca54"),
+    "hayai_decode_fp16.onnx": (124728101, "3db27feda91ff581682e7ee2b8244c1d810c818c6d8f8f142e7ac7b519919662"),
+    "hayai_onnx_config.json": (193, "f864080a1a5e77fc904165ec8891b13200007c0b674b6d97e2c3937c3400d600"),
+    "pos_embedding.npy": (786560, "1f17badc2e3b79ce56ba095ea1b9b3cd1ed4edbeaffd03f9c230a5b4d803394f"),
+    "tokenizer.json": (1247253, "f8a0a909c628a684fe463094614e236a8b1d3609e7770f77e7beafaf1056bf13"),
+}
+HAYAI_DML_PATCHES = {
+    "hayai_prefill_fp16.onnx": (134, "f9b32992d69c90da15adf71c5320fef71cb685cc4b6e99370f5543fcd6cf6d8a"),
+    "hayai_decode_fp16.onnx": (108, "804889d1a76b55a9ed26f14a5ca4115358988fff1c12cfe616227d7c10a85c38"),
+}
 HAYAI_FILES = {
     "config.json": (540, "e5cf0e59b888ef29155edb40b28f42184b1e22523fca3b38ba62261e743cb91b"),
     "model.safetensors": (633564960, "3d8c1971cfb7d2e6d8070041389673ceefed5dc597c9cefbc13be54f837f53cf"),
@@ -84,4 +99,86 @@ def ensure_ocr_assets(
         if not _ready(folder / name, metadata):
             raise RuntimeError(f"OCR asset integrity check failed: {name}")
         completed += size
+    return folder
+
+
+def _patch_hayai_directml(source: Path, target: Path, expected_changes: int) -> None:
+    """Work around DirectML Reshape(allowzero=1, shape contains -1).
+
+    A shape containing -1 may not contain a literal zero according to ONNX,
+    so changing allowzero to 0 preserves the valid inference semantics.
+    Only shapes with an explicit -1 initializer are touched.
+    """
+    import onnx
+    from onnx import numpy_helper
+
+    model = onnx.load(str(source), load_external_data=False)
+    initializers = {
+        value.name: numpy_helper.to_array(value)
+        for value in model.graph.initializer
+        if value.data_type in (onnx.TensorProto.INT64, onnx.TensorProto.INT32)
+    }
+    producers = {output: node for node in model.graph.node for output in node.output}
+
+    @lru_cache(maxsize=None)
+    def contains_minus_one(name: str) -> bool:
+        if name in initializers:
+            return bool((initializers[name] == -1).any())
+        node = producers.get(name)
+        return bool(node and node.op_type in ("Concat", "Unsqueeze", "Squeeze", "Cast", "Identity")
+                    and any(contains_minus_one(value) for value in node.input))
+
+    changed = 0
+    for node in model.graph.node:
+        if node.op_type == "Reshape" and contains_minus_one(node.input[1]):
+            for attribute in node.attribute:
+                if attribute.name == "allowzero" and attribute.i == 1:
+                    attribute.i = 0
+                    changed += 1
+    if changed != expected_changes:
+        raise RuntimeError(f"Unexpected Hayai ONNX graph: {changed} reshape changes")
+    onnx.save(model, str(target))
+
+
+def ensure_hayai_directml_assets(progress=lambda percent: None, cancelled=lambda: False) -> Path:
+    """Download pinned upstream ONNX data and cache only the compatible derived graphs."""
+    folder = OCR_MODEL_DIR / "hayai-directml-fp16"
+    folder.mkdir(parents=True, exist_ok=True)
+    pending = []
+    for name, (size, digest) in HAYAI_ONNX_FILES.items():
+        patched = HAYAI_DML_PATCHES.get(name)
+        final = {"bytes": size, "sha256": patched[1] if patched else digest}
+        if not _ready(folder / name, final):
+            original = {"url": f"{HAYAI_ONNX_BASE_URL}/{name}", "bytes": size, "sha256": digest}
+            pending.append((name, original, final, patched))
+    total = sum(original["bytes"] for _, original, _, _ in pending)
+    completed = 0
+    for name, original, final, patched in pending:
+        if cancelled():
+            raise OCRPreparationCancelled()
+        size = original["bytes"]
+        report = lambda value: progress((completed * 100 + size * value) // max(1, total))
+        if patched:
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                temp = Path(temp)
+                downloaded = temp / "upstream.onnx"
+                result = temp / "compatible.onnx"
+                download_verified_model_file(original, downloaded, report, cancelled)
+                if cancelled():
+                    raise OCRPreparationCancelled()
+                _patch_hayai_directml(downloaded, result, patched[0])
+                if cancelled():
+                    raise OCRPreparationCancelled()
+                if not _ready(result, final):
+                    raise RuntimeError(f"Hayai DirectML model integrity check failed: {name}")
+                result.replace(folder / name)
+        else:
+            download_verified_model_file(original, folder / name, report, cancelled)
+        if cancelled():
+            raise OCRPreparationCancelled()
+        if not _ready(folder / name, final):
+            raise RuntimeError(f"Hayai DirectML asset integrity check failed: {name}")
+        completed += size
+    if cancelled():
+        raise OCRPreparationCancelled()
     return folder

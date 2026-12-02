@@ -4,14 +4,14 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.7.6 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.6)
+- [Windows x64 v0.7.7 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.7)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
 
 ## Windows 배포판 선택
 
 | 배포판 | 권장 환경 | OCR 실행 방식 |
 | --- | --- | --- |
-| **기본판** | AMD 사용자 권장. NVIDIA·Intel PC에서도 사용 가능 | 일본어 만화 OCR은 CPU로 실행합니다. 일반 화면과 만화에서 RapidOCR은 지원 GPU의 DirectML을 사용할 수 있습니다. |
+| **기본판** | AMD 사용자 권장. NVIDIA·Intel PC에서도 사용 가능 | 지원 GPU에서 일본어 만화와 일반 화면의 OCR은 DirectML로 가속할 수 있습니다. CPU는 기존 OCR 경로를 사용합니다. |
 | **NVIDIA CUDA판** | 일본어 만화 OCR을 NVIDIA GPU로 가속하려는 사용자 | 호환 NVIDIA 드라이버가 필요합니다. 배포판에 CUDA 런타임이 포함됩니다. |
 
 기본판은 ZIP 하나를 풉니다. NVIDIA CUDA판은 `part1`과 `part2` ZIP을 모두 받아 같은 위치에 풀고, 합쳐진 폴더에서 실행합니다.
@@ -45,14 +45,14 @@ Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulk
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.7.6 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.6)
+- [Download v0.7.7 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.7.7)
 - [English user guide](docs/USER_GUIDE.en.md)
 
 ## Choose a Windows edition
 
 | Edition | Hardware | OCR acceleration |
 | --- | --- | --- |
-| **Standard** | Recommended for AMD. Also works on NVIDIA and Intel PCs. | RapidOCR can use DirectML on supported GPUs. Japanese comic OCR runs on the CPU. |
+| **Standard** | Recommended for AMD. Also works on NVIDIA and Intel PCs. | DirectML can accelerate Japanese comic and general-screen OCR on supported GPUs. CPU uses the legacy OCR path. |
 | **NVIDIA CUDA** | For NVIDIA users who want GPU acceleration for Japanese comic OCR. | Requires a compatible NVIDIA driver. The package includes the CUDA runtime. |
 
 Extract the Standard ZIP to a folder. For the NVIDIA CUDA edition, extract both ZIPs into the same location. Run `MangaScreenTranslator.exe` from the extracted folder.

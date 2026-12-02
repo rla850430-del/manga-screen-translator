@@ -11,32 +11,55 @@ import torch
 from PIL import Image
 
 from app import vision
-from app.ocr_assets import OCRPreparationCancelled, ensure_ocr_assets
+from app.ocr_assets import OCRPreparationCancelled, ensure_ocr_assets, ensure_hayai_directml_assets
 
 LOG = logging.getLogger(__name__)
+
+
+def directml_device_id() -> int | None:
+    from onnxruntime import get_available_providers
+    from app.local_hardware import _dedicated_memory
+    if "DmlExecutionProvider" not in get_available_providers():
+        return None
+    try:
+        adapters = [(index, memory) for index, (name, memory) in enumerate(_dedicated_memory())
+                    if "basic render" not in name.lower()]
+        return max(adapters, key=lambda adapter: adapter[1])[0] if adapters else None
+    except Exception:
+        return None
 
 
 def supports_advanced_rapid(source_language: str) -> bool:
     if any(lang in source_language for lang in ("한국어", "러시아어", "태국어", "아랍어")):
         return False
-    from onnxruntime import get_available_providers
-    from app.local_hardware import _dedicated_memory
-    if "DmlExecutionProvider" not in get_available_providers():
-        return False
-    try:
-        return any("basic render" not in name.lower() for name, _ in _dedicated_memory())
-    except Exception:
-        return False
+    return directml_device_id() is not None
 
 
 class HayaiOCREngine:
-    """Japanese manga whole-block recognition on CUDA, with the original recognizer as fallback."""
+    """Japanese manga whole-block recognition on CUDA or DirectML, with legacy fallback."""
 
-    def __init__(self, *, progress=lambda percent: None, cancelled=lambda: False):
+    def __init__(self, *, backend="cuda", progress=lambda percent: None, cancelled=lambda: False):
         self._model = self._processor = self._fallback = None
         self._cache = OrderedDict()
         self._cancelled = cancelled
+        self._backend = backend
         try:
+            if backend == "directml":
+                from app.hayai_vendor.inference_onnx import HayaiONNXPipeline
+                device_id = directml_device_id()
+                if device_id is None:
+                    raise RuntimeError("DirectML GPU unavailable")
+                folder = ensure_hayai_directml_assets(progress, cancelled)
+                self._model = HayaiONNXPipeline(
+                    folder, precision="fp16",
+                    providers=[("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"],
+                    num_threads=4,
+                )
+                if not all(session.get_providers()[0] == "DmlExecutionProvider"
+                           for session in (self._model.prefill_sess, self._model.decode_sess)):
+                    raise RuntimeError("Hayai DirectML provider failed to load")
+                LOG.info("Hayai DirectML comic OCR enabled")
+                return
             folder = ensure_ocr_assets("hayai-supernova", progress, cancelled)
             os.environ.setdefault("HAYAI_DISABLE_COMPILE", "1")
             from app.hayai_vendor.configuration_hayai import HayaiConfig
@@ -67,9 +90,12 @@ class HayaiOCREngine:
         if self._cancelled():
             raise OCRPreparationCancelled()
         if self._fallback is None:
-            try:
-                self._fallback = vision.MangaOCREngine("cuda")
-            except RuntimeError:
+            if self._backend == "cuda":
+                try:
+                    self._fallback = vision.MangaOCREngine("cuda")
+                except RuntimeError:
+                    self._fallback = vision.MangaOCREngine("cpu")
+            else:
                 self._fallback = vision.MangaOCREngine("cpu")
         return self._fallback
 
@@ -79,7 +105,7 @@ class HayaiOCREngine:
 
     @property
     def device(self):
-        return "cuda" if self.using_hayai else self._activate_fallback().device
+        return self._backend if self.using_hayai else self._activate_fallback().device
 
     def recognize_blocks(self, bgr_img, blocks):
         if self._model is None:
@@ -104,10 +130,14 @@ class HayaiOCREngine:
             with torch.inference_mode():
                 for start in range(0, len(items), 8):
                     batch = items[start:start + 8]
-                    outputs = self._model.ocr(
-                        [image for _, image in batch], self._processor, max_patches=256,
-                        batch_size=8, max_new_tokens=128, escalate=False, use_cuda_graph=False,
-                    )
+                    images = [image for _, image in batch]
+                    if self._backend == "directml":
+                        outputs = self._model.ocr(images, max_patches=256, batch_size=8, max_new_tokens=128)
+                    else:
+                        outputs = self._model.ocr(
+                            images, self._processor, max_patches=256,
+                            batch_size=8, max_new_tokens=128, escalate=False, use_cuda_graph=False,
+                        )
                     if len(outputs) != len(batch):
                         raise RuntimeError("Incorrect OCR output count")
                     for (key, _), output in zip(batch, outputs):
@@ -132,7 +162,8 @@ class HayaiOCREngine:
             self._model = self._processor = None
             self._cache.clear()
         # Leave the exception scope before creating another GPU model.
-        torch.cuda.empty_cache()
+        if self._backend == "cuda":
+            torch.cuda.empty_cache()
         return self._activate_fallback().recognize_blocks(bgr_img, blocks)
 
 

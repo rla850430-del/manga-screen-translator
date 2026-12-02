@@ -196,6 +196,11 @@ class TranslationOverlayWindow(QWidget):
             align = Qt.AlignmentFlag.AlignCenter
             flags = int(align) | int(Qt.TextFlag.TextWrapAnywhere)
             background_box = box
+            if block.widen_horizontal:
+                canvas = self.rect()
+                width = min(canvas.width(), round(box.width() * 2.5))
+                x = max(canvas.left(), min(box.center().x() - width // 2, canvas.right() - width + 1))
+                box = QRect(x, box.top(), width, box.height())
             if self._allow_font_overflow:
                 painter.setFont(font)
                 canvas = self.rect()
@@ -241,7 +246,7 @@ class TranslationOverlayWindow(QWidget):
             red, green, blue = block.bg_rgb
             painter.fillRect(background_box, QColor(red, green, blue))
             luminance = 0.299 * red + 0.587 * green + 0.114 * blue
-            painter.setPen(QColor(20, 20, 20) if luminance >= 140 else QColor(250, 250, 250))
+            painter.setPen(QColor(*block.fg_rgb) if block.preserve_color else (QColor(20, 20, 20) if luminance >= 140 else QColor(250, 250, 250)))
             if block.vertical:
                 rows = max(1, box.height() // size)
                 for index, char in enumerate(chars):

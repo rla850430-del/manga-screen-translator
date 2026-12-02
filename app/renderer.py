@@ -65,6 +65,8 @@ class RenderedBlock:
     bg_rgb: tuple[int, int, int]
     source_layout: SourceLayout | None = None
     preserve_source: bool = False
+    widen_horizontal: bool = False
+    preserve_color: bool = False
 
 
 @dataclass(frozen=True)
@@ -396,6 +398,13 @@ def build_overlay_patch(
         fg_color, stroke_color = _choose_text_colors(
             blk.fg_rgb, blk.bg_rgb, rgb, (x1, y1, x2, y2)
         )
+        if blk.preserve_color:
+            fg_color = blk.fg_rgb
+            stroke_color = (15, 15, 20) if sum(c * k for c, k in zip(fg_color, (0.299, 0.587, 0.114))) >= 128 else (255, 255, 255)
+        if blk.widen_horizontal:
+            width = min(w, round((x2 - x1) * 2.5))
+            x1 = max(0, min(round((x1 + x2 - width) / 2), w - width))
+            x2 = x1 + width
         if allow_overflow:
             # Keep the preferred size and give the text room along its writing direction.
             min_size = max_size = max(1, round(glyph_size)) if glyph_size is not None else max_font_size
@@ -434,7 +443,7 @@ def build_overlay_patch(
         stroke = min(3, font.size // 9)
         total_h = sum(bb[3] - bb[1] for bb in boxes) + gap * (len(lines) - 1)
         cur_y = max(y1, min(round(cy - total_h / 2), y2 - total_h))
-        left_aligned = source is not None and source.left_aligned
+        left_aligned = not blk.widen_horizontal and source is not None and source.left_aligned
         text_width = max(bb[2] - bb[0] for bb in boxes)
         left_anchor = max(x1, min(left - stroke, x2 - text_width))
 

@@ -725,6 +725,14 @@ class MainWindow(QMainWindow):
         opt_form.addRow(self._tr("번역 글자 크기:"), self.chk_auto_font)
         opt_form.addRow(self._tr("수동 크기 범위 (px)"), font_row)
         opt_form.addRow(self.chk_font_overflow)
+        self.chk_force_horizontal = QCheckBox(self._tr("번역문 가로쓰기 강제"))
+        self.chk_force_horizontal.setChecked(self.config.force_horizontal_translation)
+        self.chk_force_horizontal.toggled.connect(self._on_live_setting_changed)
+        opt_form.addRow(self.chk_force_horizontal)
+        self.chk_preserve_color = QCheckBox(self._tr("원본 글자 색상 유지"))
+        self.chk_preserve_color.setChecked(self.config.preserve_source_color)
+        self.chk_preserve_color.toggled.connect(self._on_live_setting_changed)
+        opt_form.addRow(self.chk_preserve_color)
         opt_form.addRow(self.chk_show_overlay)
         opt_form.addRow(self.chk_click_through)
         right_layout.addWidget(opt_group)
@@ -1293,6 +1301,8 @@ class MainWindow(QMainWindow):
         self.config.diff_threshold = self.spin_diff.value()
         self.config.auto_font_size = self.chk_auto_font.isChecked()
         self.config.allow_font_overflow = self.chk_font_overflow.isChecked()
+        self.config.force_horizontal_translation = self.chk_force_horizontal.isChecked()
+        self.config.preserve_source_color = self.chk_preserve_color.isChecked()
         self.config.min_font_size = self.spin_min_font.value()
         self.config.max_font_size = max(self.spin_min_font.value(), self.spin_max_font.value())
         self.config.show_overlay = self.chk_show_overlay.isChecked()
@@ -1535,7 +1545,7 @@ class MainWindow(QMainWindow):
         else:
             ocr_timing = self._tr('감지 ') + f"{t.get('detect', 0):.0f}" + 'ms | OCR ' + f"{t.get('ocr', 0):.0f}" + 'ms'
         if "ocr_manga_cuda" in t:
-            device = "CUDA" if t["ocr_manga_cuda"] else "CPU"
+            device = "CUDA" if t["ocr_manga_cuda"] else "DirectML" if t.get("ocr_hayai_directml") else "CPU"
             engine_label = "Hayai OCR" if t.get("ocr_hayai") else "Manga OCR"
             ocr_timing += f" ({engine_label} · {device})"
         if "ocr_gpu_blocks" in t:

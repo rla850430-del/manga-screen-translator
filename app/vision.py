@@ -80,6 +80,29 @@ def _sort_reading_order(
     )
 
 
+def _sample_ink_color(crop: np.ndarray, mask: np.ndarray, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Sample solid ink from actual text pixels, preferring colored fill over neutral outlines."""
+    if crop.size == 0 or mask.shape != crop.shape[:2]:
+        return fallback
+    pixels = crop[mask > 0]
+    if len(pixels) < 8:
+        return fallback
+    hsv = cv2.cvtColor(pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    colored = (hsv[:, 1] >= 65) & (hsv[:, 2] >= 45)
+    if np.count_nonzero(colored) >= max(8, len(pixels) * 0.12):
+        candidates = pixels[colored]
+        hue_bins = hsv[colored, 0].astype(np.int32) // 15
+        best = int(np.bincount(hue_bins, minlength=12).argmax())
+        candidates = candidates[hue_bins == best]
+    else:
+        candidates = pixels
+    # Quantized mode avoids averaging white borders with dark or colored ink.
+    bins = candidates.astype(np.int32) // 24
+    codes = bins[:, 0] * 121 + bins[:, 1] * 11 + bins[:, 2]
+    selected = candidates[codes == np.bincount(codes).argmax()]
+    return tuple(int(value) for value in np.median(selected, axis=0)[::-1])
+
+
 class ComicTextDetectorEngine:
     """Wrapper around dmMaze/comic-text-detector."""
 
@@ -152,6 +175,15 @@ class ComicTextDetectorEngine:
                 int(np.clip(getattr(blk, "bg_b", 255), 0, 255)),
             )
             lines = [np.asarray(line, dtype=np.int32) for line in getattr(blk, "lines", [])]
+            # Detector color attributes are often unset. Read the original screenshot
+            # using its text segmentation mask instead.
+            x1, y1, x2, y2 = xyxy
+            ink_mask = mask_refined if mask_refined is not None else _mask
+            if ink_mask is not None and ink_mask.shape[:2] == (h, w):
+                local_mask = ink_mask[y1:y2, x1:x2]
+                if local_mask.ndim == 2:
+                    fg = _sample_ink_color(bgr_img[y1:y2, x1:x2], local_mask, fg)
+
             blocks.append(
                 DetectedBlock(
                     xyxy=xyxy,
@@ -340,7 +372,7 @@ def _extract_stroke_mask_and_colors(
     bg_pixels = crop[(poly_mask > 0) & (stroke_mask == 0)]
     if fg_pixels.size:
         fg_bgr = np.median(fg_pixels, axis=0)
-        fg_rgb = (int(fg_bgr[2]), int(fg_bgr[1]), int(fg_bgr[0]))
+        fg_rgb = _sample_ink_color(crop, stroke_mask, (int(fg_bgr[2]), int(fg_bgr[1]), int(fg_bgr[0])))
     else:
         fg_rgb = (245, 245, 245) if bg_lum < 127.0 else (15, 15, 15)
 

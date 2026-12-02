@@ -52,6 +52,8 @@ $argsForBuild = @(
     '--hidden-import', 'fugashi',
     '--hidden-import', 'win32timezone',
     '--hidden-import', 'win32job',
+    '--hidden-import', 'onnx.onnx_cpp2py_export',
+    '--hidden-import', 'ml_dtypes',
     '--hidden-import', 'truststore',
     '--hidden-import', 'torchvision',
     '--hidden-import', 'shapely',

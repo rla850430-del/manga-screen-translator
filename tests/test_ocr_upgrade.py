@@ -48,6 +48,27 @@ class OCRUpgradeTests(unittest.TestCase):
             self.assertEqual(legacy.call_count, 2)
             p.close()
 
+    def test_standard_gpu_japanese_comics_choose_directml_hayai(self):
+        configuration = AppConfig(
+            embedded_local=False, machine_translation=True, source_language=SOURCE_LANGUAGES[1],
+            detection_mode=DETECTION_MODES[0], ocr_profile="new", ocr_compute="auto", fast_text_overlay=True,
+        )
+        with patch("app.pipeline.torch.cuda.is_available", return_value=False), \
+                patch("app.pipeline.directml_device_id", return_value=0), \
+                patch("app.pipeline.ComicTextDetectorEngine"), \
+                patch("app.pipeline.HayaiOCREngine") as hayai, \
+                patch("app.pipeline.MangaOCREngine") as manga:
+            p = TranslationPipeline(configuration)
+            p.ensure_loaded()
+            self.assertEqual(hayai.call_args.kwargs["backend"], "directml")
+            manga.assert_not_called()
+            # A user selecting legacy always gets MangaOCR.
+            p.config.ocr_profile = "legacy"
+            p.manga_ocr = None
+            p.ensure_loaded()
+            manga.assert_called_with(device="cpu")
+            p.close()
+
     def test_verified_assets_and_cancel(self):
         data = b"known OCR data"
         info = dict(url="https://example.invalid/model.bin", bytes=len(data),

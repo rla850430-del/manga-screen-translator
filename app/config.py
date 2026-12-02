@@ -179,6 +179,8 @@ class AppConfig:
     fast_general_ocr: bool = False
     auto_font_size: bool = True
     allow_font_overflow: bool = False
+    force_horizontal_translation: bool = False
+    preserve_source_color: bool = False
     embedded_local: bool = True
     embedded_model: str = ""
     embedded_compute: str = "auto"

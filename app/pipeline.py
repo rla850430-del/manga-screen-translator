@@ -15,7 +15,7 @@ from app.embedded_engine import EmbeddedEngine
 from app.google_translation import GoogleTranslator
 from app.machine_translation import MachineTranslator
 from app.ollama_connection import load_google_key, load_ollama_key
-from app.ocr_upgrade import HayaiOCREngine, PreferredRapidOCR, supports_advanced_rapid
+from app.ocr_upgrade import HayaiOCREngine, PreferredRapidOCR, directml_device_id, supports_advanced_rapid
 from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measure_source_layout
 from app.translator import GemmaTranslator
 from app.vision import (
@@ -71,7 +71,7 @@ class TranslationPipeline:
         return "만화" in self.config.detection_mode
 
     def _vertical_output(self, block: DetectedBlock) -> bool:
-        return block.vertical and self.config.detection_mode != "만화/웹툰 (말풍선·가로쓰기)"
+        return not self.config.force_horizontal_translation and block.vertical and self.config.detection_mode != "만화/웹툰 (말풍선·가로쓰기)"
 
     def _use_manga_ocr(self) -> bool:
         return "일본어" in self.config.source_language and self._is_comic_mode()
@@ -105,9 +105,15 @@ class TranslationPipeline:
                 self.detector = ComicTextDetectorEngine(device="cpu")
         if self._use_manga_ocr():
             if self.manga_ocr is None:
-                if self.config.ocr_profile == "new" and self.ocr_device == "cuda":
+                hayai_backend = None
+                if self.config.ocr_profile == "new" and self.config.ocr_compute != "cpu":
+                    if self.ocr_device == "cuda":
+                        hayai_backend = "cuda"
+                    elif directml_device_id() is not None:
+                        hayai_backend = "directml"
+                if hayai_backend:
                     self.manga_ocr = HayaiOCREngine(
-                        progress=self._ocr_progress, cancelled=self._closed.is_set,
+                        backend=hayai_backend, progress=self._ocr_progress, cancelled=self._closed.is_set,
                     )
                 else:
                     try:
@@ -219,6 +225,7 @@ class TranslationPipeline:
             timings["ocr"] = (time.perf_counter() - t1) * 1000.0
             if isinstance(ocr, (MangaOCREngine, HayaiOCREngine)):
                 timings["ocr_manga_cuda"] = int(ocr.device == "cuda")
+                timings["ocr_hayai_directml"] = int(ocr.device == "directml")
                 timings["ocr_hayai"] = int(isinstance(ocr, HayaiOCREngine) and ocr.using_hayai)
             elif isinstance(ocr, RapidOCREngine):
                 timings.update(ocr.comic_timings)
@@ -247,7 +254,9 @@ class TranslationPipeline:
                 timings["machine_cuda"] = int(self.translator.active_device == "CUDA")
             text_blocks = [
                 RenderedBlock(blk.xyxy, blk.text, tr, self._vertical_output(blk), blk.fg_rgb, blk.bg_rgb,
-                              preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text)
+                              preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
+                              widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
+                              preserve_color=self.config.preserve_source_color)
                 for blk, tr in zip(blocks, translated_list)
             ]
             return PipelineResult(
@@ -290,6 +299,8 @@ class TranslationPipeline:
                 fg_rgb=blk.fg_rgb,
                 bg_rgb=blk.bg_rgb,
                 preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
+                widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
+                preserve_color=self.config.preserve_source_color,
                 source_layout=measure_source_layout(
                     filtered_mask, blk.xyxy, blk.lines, blk.vertical,
                     prefer_left=not self._is_comic_mode(),
