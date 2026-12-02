@@ -58,7 +58,7 @@ The default monthly limit is 500,000 characters. Set it to zero to block new req
 In **Manual translation (F10)** mode, monitoring continues and translation starts only when F10 is pressed. Screen changes clear the previous translation and return to waiting. In **Manga / Webtoon (bubbles and horizontal text)** mode, speech-bubble detection and source OCR are retained while translations are displayed horizontally.
 | `Alt + 1` | Copy the latest translated text to the clipboard |
 | `Alt + 2` | Copy the latest OCR source text to the clipboard |
-| `Alt + Numpad /` | Copy the watched window or region with its translation overlay as an image |
+| `Alt + 3` | Copy the watched window or region with its translation overlay as an image |
 
 Press `Ctrl+V` in an app that accepts the copied text or image.
 

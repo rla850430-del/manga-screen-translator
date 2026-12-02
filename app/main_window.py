@@ -82,7 +82,7 @@ HOTKEY_COPY_TRANSLATED_IMAGE = 7
 HOTKEY_COPY_SOURCE = 8
 HOTKEY_COPY_TRANSLATION_NUMPAD = 9
 HOTKEY_COPY_SOURCE_NUMPAD = 10
-VK_DIVIDE = 0x6F
+HOTKEY_COPY_TRANSLATED_IMAGE_NUMPAD = 11
 VK_ADD = 0x6B
 VK_SUBTRACT = 0x6D
 OLLAMA_CLOUD_URL = "https://ollama.com"
@@ -1610,7 +1610,8 @@ class MainWindow(QMainWindow):
             (HOTKEY_COPY_SOURCE, 0x32, "Alt+2", "Alt+2(OCR 원문 복사)"),
             (HOTKEY_COPY_TRANSLATION_NUMPAD, 0x61, "Alt+Num1", "Alt+Num1(번역문 복사)"),
             (HOTKEY_COPY_SOURCE_NUMPAD, 0x62, "Alt+Num2", "Alt+Num2(OCR 원문 복사)"),
-            (HOTKEY_COPY_TRANSLATED_IMAGE, VK_DIVIDE, "Alt+Num/", "Alt+Num/(번역 화면 복사)"),
+            (HOTKEY_COPY_TRANSLATED_IMAGE, 0x33, "Alt+3", "Alt+3(번역 화면 복사)"),
+            (HOTKEY_COPY_TRANSLATED_IMAGE_NUMPAD, 0x63, "Alt+Num3", "Alt+Num3(번역 화면 복사)"),
         ):
             if user32.RegisterHotKey(hwnd, hk, MOD_ALT | MOD_NOREPEAT, vk):
                 self._registered_hotkeys.add(hk)
@@ -1676,8 +1677,8 @@ class MainWindow(QMainWindow):
                 elif msg.wParam in (HOTKEY_COPY_SOURCE, HOTKEY_COPY_SOURCE_NUMPAD):
                     if msg.wParam in self._registered_hotkeys:
                         self._copy_latest_source()
-                elif msg.wParam == HOTKEY_COPY_TRANSLATED_IMAGE:
-                    if HOTKEY_COPY_TRANSLATED_IMAGE in self._registered_hotkeys:
+                elif msg.wParam in (HOTKEY_COPY_TRANSLATED_IMAGE, HOTKEY_COPY_TRANSLATED_IMAGE_NUMPAD):
+                    if msg.wParam in self._registered_hotkeys:
                         self._copy_translated_image()
                 else:
                     return super().nativeEvent(eventType, message)
