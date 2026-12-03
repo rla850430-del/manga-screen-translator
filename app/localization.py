@@ -502,6 +502,12 @@ CHINESE["Ollama Cloud는 지원하지 않습니다. 로컬 서버 주소를 입�
 ENGLISH.update({"색상 선택…": "Choose color…", "번역 글자 색상": "Translation text color"})
 CHINESE.update({"색상 선택…": "选择颜色…", "번역 글자 색상": "翻译文字颜色"})
 
+ENGLISH.update({'자동 (VRAM 6GB 이하 절약)': 'Auto (save VRAM at 6 GB or below)', '기본': 'Normal', 'VRAM 절약': 'VRAM saver', 'GPU 메모리 모드': 'GPU memory mode', '절약 모드는 내장 GPU 번역에 메모리를 집중하고 OCR·배경 복원을 CPU로 처리합니다.': 'Saver prioritizes GPU memory for local translation and runs OCR and restoration on the CPU.', 'VRAM 절약 적용 · OCR/배경 복원 CPU · 짧은 번역 문맥': 'VRAM saver active · CPU OCR/restoration · compact translation context'})
+CHINESE.update({'자동 (VRAM 6GB 이하 절약)': '自动（6GB及以下节省显存）', '기본': '普通', 'VRAM 절약': '节省显存', 'GPU 메모리 모드': 'GPU 显存模式', '절약 모드는 내장 GPU 번역에 메모리를 집중하고 OCR·배경 복원을 CPU로 처리합니다.': '节省显存模式优先使用GPU翻译，OCR及背景修复使用CPU。', 'VRAM 절약 적용 · OCR/배경 복원 CPU · 짧은 번역 문맥': '节省显存已启用 · CPU OCR/修复 · 短翻译上下文'})
+
+ENGLISH.update({'업데이트 있음: {version}': 'Update available: {version}', '변경 파일만 업데이트': 'Update changed files only', 'Windows 기본판 설치 파일': 'Standard installer', 'NVIDIA CUDA 설치 파일': 'NVIDIA CUDA installer', 'Windows 기본판 포터블 ZIP': 'Standard portable ZIP', 'CUDA 설치 데이터': 'CUDA installer data', 'CUDA 설치 파일과 모든 데이터 파일을 같은 폴더에 받은 후 EXE를 실행하세요.': 'Place the CUDA installer and every data file in one folder, then run the EXE.', '업데이트 다운로드 후 프로그램을 종료하고 새 버전으로 다시 실행할까요?': 'Download the update, close the app, and restart with the new version?'})
+CHINESE.update({'업데이트 있음: {version}': '有可用更新：{version}', '변경 파일만 업데이트': '仅更新变更文件', 'Windows 기본판 설치 파일': '标准版安装程序', 'NVIDIA CUDA 설치 파일': 'NVIDIA CUDA 安装程序', 'Windows 기본판 포터블 ZIP': '标准版便携 ZIP', 'CUDA 설치 데이터': 'CUDA 安装数据', 'CUDA 설치 파일과 모든 데이터 파일을 같은 폴더에 받은 후 EXE를 실행하세요.': '将 CUDA 安装程序和所有数据文件放在同一文件夹后运行 EXE。', '업데이트 다운로드 후 프로그램을 종료하고 새 버전으로 다시 실행할까요?': '下载更新，退出程序并重新启动新版本？'})
+
 def localize(language: str, text: str) -> str:
     messages = {"en": ENGLISH, "zh": CHINESE}.get(language)
     return messages.get(text, text) if messages is not None else text

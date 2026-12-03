@@ -4,12 +4,16 @@
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.1 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.1)
+- [Download v0.8.2 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.2)
 - [English user guide](docs/USER_GUIDE.en.md)
 
 ## Basic and advanced modes
 
 Choose a preset, target, translation engine and model in Basic mode. Advanced mode exposes detailed settings and custom presets. The low-spec preset selects CPU and offline machine translation.
+
+## Installer and portable packages
+
+Use the single Standard setup EXE, or download the CUDA setup EXE and all matching setup-N.bin data files into one folder. Portable ZIPs remain available. On launch, the app quietly checks for a newer release; compatible incremental updates can be applied on request.
 
 ## Choose a Windows edition
 

@@ -11,7 +11,8 @@ import numpy as np
 import torch
 
 from app.config import AppConfig
-from app.embedded_engine import EmbeddedEngine
+from app.embedded_engine import EmbeddedEngine, VULKAN_BINARY, use_vram_saver
+from app.local_hardware import hardware_profile
 from app.google_translation import GoogleTranslator
 from app.machine_translation import MachineTranslator
 from app.ollama_connection import load_google_key, load_ollama_key
@@ -25,6 +26,20 @@ from app.vision import (
     MangaOCREngine,
     RapidOCREngine,
 )
+
+
+def compact_translation_batches(texts: list[str], max_chars: int = 400, max_blocks: int = 4):
+    """Keep page batches small enough for the compact context, preserving order."""
+    batch = []
+    count = 0
+    for text in texts:
+        if batch and (len(batch) >= max_blocks or count + len(text) > max_chars):
+            yield batch
+            batch, count = [], 0
+        batch.append(text)
+        count += len(text)
+    if batch:
+        yield batch
 
 
 @dataclass
@@ -44,15 +59,19 @@ class TranslationPipeline:
         self._closed = threading.Event()
         self._ocr_progress = ocr_progress
         cuda_available = torch.cuda.is_available()
-        self.device = "cuda" if config.use_gpu and cuda_available else "cpu"
-        self.ocr_device = "cuda" if config.ocr_compute != "cpu" and cuda_available else "cpu"
+        local_gpu = (hardware_profile(VULKAN_BINARY).gpu
+                     if config.embedded_local and not (config.google_translation or config.machine_translation)
+                     and config.embedded_compute != "cpu" else None)
+        self.low_vram = use_vram_saver(config.embedded_memory_mode, local_gpu)
+        self.device = "cuda" if config.use_gpu and cuda_available and not self.low_vram else "cpu"
+        self.ocr_device = "cuda" if config.ocr_compute != "cpu" and cuda_available and not self.low_vram else "cpu"
         self.detector: ComicTextDetectorEngine | None = None
         self.manga_ocr: MangaOCREngine | HayaiOCREngine | None = None
         self.rapid_ocrs: dict[tuple[str, bool, bool, bool, str], RapidOCREngine | PreferredRapidOCR] = {}
         self.inpainter: LamaInpainter | None = None
         self.embedded = None
         if config.embedded_local and not (config.google_translation or config.machine_translation):
-            self.embedded = EmbeddedEngine(config.embedded_model, config.embedded_compute)
+            self.embedded = EmbeddedEngine(config.embedded_model, config.embedded_compute, config.embedded_memory_mode)
         if config.machine_translation:
             self.translator = MachineTranslator(config.source_language, config.target_language, config.machine_compute)
         elif config.google_translation:
@@ -79,7 +98,7 @@ class TranslationPipeline:
     def _get_rapid_ocr(self, source_language: str) -> RapidOCREngine | PreferredRapidOCR:
         comic = self._is_comic_mode()
         fast = self.config.fast_general_ocr and not comic
-        gpu = self.config.ocr_compute != "cpu"
+        gpu = self.config.ocr_compute != "cpu" and not self.low_vram
         profile = self.config.ocr_profile
         key = (source_language, fast, comic, gpu, profile)
         if key not in self.rapid_ocrs:
@@ -106,7 +125,7 @@ class TranslationPipeline:
         if self._use_manga_ocr():
             if self.manga_ocr is None:
                 hayai_backend = None
-                if self.config.ocr_profile == "new" and self.config.ocr_compute != "cpu":
+                if self.config.ocr_profile == "new" and self.config.ocr_compute != "cpu" and not self.low_vram:
                     if self.ocr_device == "cuda":
                         hayai_backend = "cuda"
                     elif directml_device_id() is not None:
@@ -130,7 +149,7 @@ class TranslationPipeline:
     def update_config(self, config: AppConfig) -> None:
         if (config.ocr_compute != self.config.ocr_compute
                 or config.ocr_profile != self.config.ocr_profile):
-            self.ocr_device = "cuda" if config.ocr_compute != "cpu" and torch.cuda.is_available() else "cpu"
+            self.ocr_device = "cuda" if config.ocr_compute != "cpu" and torch.cuda.is_available() and not self.low_vram else "cpu"
             self.detector = None
             self.manga_ocr = None
             self.rapid_ocrs.clear()
@@ -170,7 +189,14 @@ class TranslationPipeline:
             if cancelled():
                 return [], 0.0
             start = time.perf_counter()
-            texts = self.translator.translate_batch([block.text for block in blocks])
+            if self.low_vram:
+                texts = []
+                for batch in compact_translation_batches([block.text for block in blocks]):
+                    if cancelled():
+                        return [], 0.0
+                    texts.extend(self.translator.translate_batch(batch))
+            else:
+                texts = self.translator.translate_batch([block.text for block in blocks])
             return texts, (time.perf_counter() - start) * 1000
 
         def collect_translations() -> tuple[list[str], float]:

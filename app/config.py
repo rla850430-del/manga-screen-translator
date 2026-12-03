@@ -193,6 +193,7 @@ class AppConfig:
     embedded_local: bool = True
     embedded_model: str = ""
     embedded_compute: str = "auto"
+    embedded_memory_mode: str = "auto"
     show_region_outline: bool = True
     local_ollama_url: str = "http://localhost:11434"
 

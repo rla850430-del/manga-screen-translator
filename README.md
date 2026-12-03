@@ -4,12 +4,18 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.8.1 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.1)
+- [Windows x64 v0.8.2 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.2)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
 
 ## v0.8 기본 및 고급 모드
 
 기본 모드에서는 프리셋, 대상, 번역 엔진과 모델을 선택합니다. 고급 모드에서 세부 옵션을 조정하고 사용자 프리셋을 저장합니다. 저사양 프리셋은 CPU와 로컬 기계번역을 선택합니다.
+
+## 설치형 및 포터블
+
+- **설치형 (권장)**: Standard는 setup.exe 하나, CUDA는 setup.exe와 모든 setup-N.bin 파일을 같은 폴더에 내려받아 EXE를 실행하세요.
+- **포터블**: 기존 ZIP 방식도 제공됩니다. CUDA ZIP은 두 파일을 같은 위치에 풉니다.
+- 앱 실행 시 새 버전을 확인해 버전 옆에 알림을 표시합니다. 호환되는 증분 업데이트가 출시되면 변경 파일만 적용할 수 있고, 없으면 전체 설치판 또는 ZIP을 안내합니다.
 
 ## Windows 배포판 선택
 
@@ -64,12 +70,16 @@ Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulk
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.1 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.1)
+- [Download v0.8.2 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.2)
 - [English user guide](docs/USER_GUIDE.en.md)
 
 ## Basic and advanced modes
 
 Choose a preset, target, translation engine and model in Basic mode. Advanced mode exposes detailed settings and custom presets. The low-spec preset selects CPU and offline machine translation.
+
+## Installer and portable packages
+
+Use the single Standard setup EXE, or download the CUDA setup EXE and all matching setup-N.bin data files into one folder. Portable ZIPs remain available. On launch, the app quietly checks for a newer release; compatible incremental updates can be applied on request.
 
 ## Choose a Windows edition
 

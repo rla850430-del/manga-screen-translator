@@ -110,12 +110,30 @@ def _attach_kill_on_close_job(process: subprocess.Popen):
         raise
 
 
+
+def use_vram_saver(mode: str, gpu: GpuDevice | None) -> bool:
+    return gpu is not None and (mode == "saver" or (mode == "auto" and gpu.dedicated_gib <= 6.25))
+
+
+def memory_runtime_args(saver: bool, gpu: GpuDevice | None) -> list[str]:
+    args = ["--ctx-size", "2048" if saver else "4096"]
+    if gpu is not None:
+        # Auto fitting can keep some model layers in system RAM.
+        args += ["--device", gpu.id, "--n-gpu-layers", "auto", "--fit", "on",
+                 "--fit-target", "1024" if saver else "1536"]
+    else:
+        args += ["--n-gpu-layers", "0"]
+    return args
+
+
 class EmbeddedEngine:
     """Own one authenticated llama.cpp server on an ephemeral loopback port."""
 
-    def __init__(self, model_selection: str = "qwen", compute: str = "auto") -> None:
+    def __init__(self, model_selection: str = "qwen", compute: str = "auto", memory_mode: str = "auto") -> None:
         self._model_selection = model_selection
         self._compute = compute
+        self._memory_mode = memory_mode
+        self.vram_saver = False
         self.active_backend = ""
         self._process: subprocess.Popen | None = None
         self._process_job = None
@@ -158,14 +176,12 @@ class EmbeddedEngine:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
             self._url = f"http://127.0.0.1:{port}"
-            device_args = (
-                ["--device", gpu.id, "--n-gpu-layers", "auto", "--fit", "on", "--fit-target", "1536"]
-                if gpu else ["--n-gpu-layers", "0"]
-            )
+            self.vram_saver = use_vram_saver(self._memory_mode, gpu)
+            device_args = memory_runtime_args(self.vram_saver, gpu)
             self._process = subprocess.Popen(
                 [
                     str(binary), "--model", str(model_path(self._model_selection)), "--host", "127.0.0.1",
-                    "--port", str(port), "--api-key", self._key, "--ctx-size", "4096",
+                    "--port", str(port), "--api-key", self._key,
                     "--parallel", "1", "--threads", str(min(6, os.cpu_count() or 1)),
                     "--reasoning", "off", "--no-webui", *device_args,
                 ],

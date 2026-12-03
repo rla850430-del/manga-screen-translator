@@ -17,3 +17,5 @@
 
 - [M2M100 418M](https://huggingface.co/facebook/m2m100_418M) is the on-demand offline machine translation model; [CTranslate2](https://github.com/OpenNMT/CTranslate2) provides inference. See the upstream model card and engine license.
 - [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) is the upstream PP-OCR model project; the application uses ONNX models through RapidOCR.
+
+- The optional Windows installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) by Jordan Russell and Martijn Laan. The installed application retains its own license and third-party notices.

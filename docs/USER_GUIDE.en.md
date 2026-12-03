@@ -1,12 +1,14 @@
-# Live Screen Translator user guide (v0.8.1)
+# Live Screen Translator user guide (v0.8.2)
 
 [한국어 사용 설명서](USER_GUIDE.md) · [Latest Windows download](https://github.com/rla850430-del/manga-screen-translator/releases/latest) · [English README](../README.en.md)
 
 Live Screen Translator recognizes visible text using OCR (optical character recognition), translates it, and overlays the translation near its original position. It is intended for stable screen content such as manga, webtoons, PDFs, images and web documents. It does not modify the source file. Because recognition waits for the screen to settle, fast-changing video subtitles, continuously moving games and live chat are not ideal targets.
 
-This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.1 interface and features.
+This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.2 interface and features.
 
 ## 1. Installation and first launch
+
+**Installer (recommended):** Run the single Standard setup EXE; for CUDA, download the setup EXE and every matching setup-N.bin data file to the same folder, then run the EXE. Choose an installation path and optional desktop shortcut. Use Start menu to launch or Windows Settings to uninstall. Portable ZIPs remain available. Neither method deletes the existing settings and downloaded models.
 
 | Edition | Recommended hardware | Installation |
 | --- | --- | --- |
@@ -154,6 +156,10 @@ Automatic source language uses multilingual OCR; it does not dynamically switch 
 - Start with **New version (recommended)** and **Auto / GPU preferred**. Compare legacy or CPU if accuracy or performance is unsatisfactory.
 - Zoom in on small text using the original viewer, and capture only the relevant region.
 
+### VRAM saver for low-memory GPUs
+
+In Advanced mode, the built-in engine's **GPU memory mode** provides Auto (save VRAM at 6 GB or below), Normal, and VRAM saver. Saver runs OCR and restoration on CPU, reduces translation context to 2048 tokens and splits translation into smaller groups; automatic GPU fitting can offload some layers to system RAM. CPU processing speeds vary. Fast text can skip restoration. Compatibility with specific 3, 4 or 6 GB GPUs depends on hardware and drivers and is not guaranteed.
+
 ## 7. Overlay appearance
 
 ### Background restoration vs fast text
@@ -169,7 +175,7 @@ The default restores the original text area using LaMa and composites translated
 - **Preserve original text color**: use the sampled source color.
 - **Translation text color**: choose a custom color which overrides source-color preservation. A contrasting outline helps readability. Reset to automatic to restore the previous color mode.
 
-### Horizontal output from vertical manga (v0.8.1)
+### Horizontal output from vertical manga (v0.8.2)
 
 Select the horizontal manga preset or enable forced horizontal translation. OCR retains the Japanese reading direction while the output becomes horizontal.
 
@@ -220,7 +226,9 @@ The Basic interface also has clipboard buttons. Paste into a compatible app with
 - **Close to tray** keeps the app running after clicking X. Double-click the tray icon to reopen it or choose Exit from its context menu. Launching a second instance restores the existing window.
 - In Advanced mode select **Interface language** (Korean, English or Simplified Chinese) and restart the app. Target languages can be searched by their native names or English names.
 - The Windows packaged application keeps settings and downloaded models under `%LOCALAPPDATA%\MangaScreenTranslator` by default. API keys are kept in Windows Credential Manager.
-- Click **Check for updates** to find new versions and download the matching ZIP(s). Exit the running app completely before launching the new extracted EXE. Existing downloaded models can be reused.
+- On launch the app quietly displays an update notice beside its version when a newer stable release is available. It does not install updates automatically.
+- Click **Check for updates**. If the release contains a compatible incremental ZIP for the installed edition and version (v0.8.2 onward), choose **Update changed files only** and confirm. The app verifies the download, exits, applies the patch, and restarts. If no patch exists or the base installation was changed, use the full installer or portable ZIP.
+- To install a full update, completely exit the existing app and run the matching installer using the same install directory. Existing settings and models remain intact.
 
 ## 11. Troubleshooting
 

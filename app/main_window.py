@@ -2,6 +2,12 @@ from __future__ import annotations
 
 import time
 import sys
+import hashlib
+import shutil
+import subprocess
+import tempfile
+import ssl
+import truststore
 
 import os
 import sqlite3
@@ -62,14 +68,14 @@ from app.local_hardware import hardware_profile
 from app.google_translation import MAX_MONTHLY_CHARACTERS, monthly_usage
 from app.machine_translation import MODEL_NAME as MACHINE_MODEL_NAME, download_machine_model, language_pair
 from app.machine_translation import model_ready as machine_model_ready
-from app.embedded_engine import ENGINE_DIR, MODEL_DIR, VULKAN_BINARY, download_model, model_available, model_manifest, model_path
+from app.embedded_engine import ENGINE_DIR, MODEL_DIR, VULKAN_BINARY, download_model, model_available, model_manifest, model_path, use_vram_saver
 from app.overlay import RegionOutlineWindow, RegionSelectorOverlay, TranslationOverlayWindow
 from app.pipeline import PipelineResult
 from pywintypes import error as WindowsCredentialError
 
 from app.ollama_connection import load_google_key, load_ollama_key, ollama_base_url, save_google_key, save_ollama_key
 from app.translator import OllamaModelInfo, list_ollama_model_infos, verify_ollama_cloud_chat
-from app.updates import APP_VERSION, LATEST_RELEASE_API, REPOSITORY, available_update
+from app.updates import APP_VERSION, LATEST_RELEASE_API, REPOSITORY, available_update, installed_release, incremental_asset
 from app.worker import MonitorWorker
 
 WM_HOTKEY = 0x0312
@@ -110,6 +116,46 @@ class ModelDownloadThread(QThread):
         except Exception as exc:
             if not self.isInterruptionRequested():
                 self.failed.emit(f"모델 다운로드 실패: {exc}")
+
+
+class UpdateDownloadThread(QThread):
+    progress = Signal(int)
+    failed = Signal(str)
+
+    def __init__(self, asset, parent=None):
+        super().__init__(parent)
+        self.asset = asset
+        self.archive = None
+
+    def run(self):
+        url, expected_hash, expected_size = self.asset
+        path = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="mst-update-", suffix=".zip", delete=False) as f:
+                path = Path(f.name)
+                digest = hashlib.sha256()
+                received = 0
+                with httpx.stream("GET", url, follow_redirects=True, timeout=30,
+                                  verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)) as response:
+                    response.raise_for_status()
+                    for chunk in response.iter_bytes(1024 * 1024):
+                        if self.isInterruptionRequested():
+                            return
+                        received += len(chunk)
+                        if received > expected_size:
+                            raise ValueError("Unexpected update size")
+                        digest.update(chunk)
+                        f.write(chunk)
+                        self.progress.emit(received * 100 // expected_size)
+            if received != expected_size or digest.hexdigest() != expected_hash:
+                raise ValueError("Update checksum mismatch")
+            self.archive = path
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            if path is not None and self.archive is None:
+                path.unlink(missing_ok=True)
+
 
 
 class SettingsContent(QWidget):
@@ -201,6 +247,10 @@ class MainWindow(QMainWindow):
         self._foreground_timer.setInterval(100)
         self._foreground_timer.timeout.connect(self._hide_inactive_overlay)
         self._update_network = QNetworkAccessManager(self)
+        self._update_reply = None
+        self._update_job = None
+        self._pending_update = None
+        self._update_error = ""
 
         self.setWindowTitle(self._tr("실시간 다국어 화면 번역기"))
         self._initial_size_pending = True
@@ -214,6 +264,8 @@ class MainWindow(QMainWindow):
         self._refresh_windows()
         self._register_hotkeys()
         self._setup_tray()
+        if getattr(sys, "frozen", False) and "--smoke-test" not in sys.argv:
+            QTimer.singleShot(1500, lambda: self._check_for_updates(manual=False))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -323,7 +375,9 @@ class MainWindow(QMainWindow):
     def _tr(self, text: str) -> str:
         return localize(self._ui_language, text)
 
-    def _check_for_updates(self) -> None:
+    def _check_for_updates(self, checked=False, *, manual=True) -> None:
+        if self._update_reply is not None or self._update_job is not None:
+            return
         request = QNetworkRequest(QUrl(LATEST_RELEASE_API))
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
         request.setRawHeader(b"User-Agent", b"MangaScreenTranslator")
@@ -331,38 +385,63 @@ class MainWindow(QMainWindow):
         self.btn_check_update.setEnabled(False)
         self.btn_check_update.setText(self._tr("업데이트 확인 중…"))
         reply = self._update_network.get(request)
-        reply.finished.connect(lambda: self._show_update_result(reply))
+        self._update_reply = reply
+        reply.finished.connect(lambda: self._show_update_result(reply, manual))
 
-    def _show_update_result(self, reply: QNetworkReply) -> None:
+    def _show_update_result(self, reply: QNetworkReply, manual: bool=True) -> None:
+        self._update_reply = None
         self.btn_check_update.setEnabled(True)
         self.btn_check_update.setText(self._tr("업데이트 확인"))
         try:
             if reply.error() != QNetworkReply.NetworkError.NoError:
                 raise ValueError("Release request failed.")
-            update = available_update(json.loads(bytes(reply.readAll())))
+            release = json.loads(bytes(reply.readAll()))
+            update = available_update(release)
         except (ValueError, AttributeError, KeyError, TypeError):
-            QMessageBox.warning(self, self._tr("업데이트 확인"), self._tr("업데이트 정보를 가져오지 못했습니다."))
+            if manual:
+                QMessageBox.warning(self, self._tr("업데이트 확인"), self._tr("업데이트 정보를 가져오지 못했습니다."))
             return
         finally:
             reply.deleteLater()
         if update is None:
-            QMessageBox.information(self, self._tr("업데이트 확인"), self._tr("최신 버전을 사용 중입니다."))
+            self.lbl_update_available.hide()
+            if manual:
+                QMessageBox.information(self, self._tr("업데이트 확인"), self._tr("최신 버전을 사용 중입니다."))
             return
         tag, downloads = update
+        self.lbl_update_available.setText(self._tr("업데이트 있음: {version}").format(version=tag))
+        self.lbl_update_available.show()
+        if not manual:
+            return
         dialog = QDialog(self)
         dialog.setWindowTitle(self._tr("업데이트 확인"))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(self._tr("새 버전 {version}을 다운로드할 수 있습니다.").format(version=tag)))
-        buttons = (
-            ("standard", self._tr("Windows 기본판 다운로드")),
+        installed = installed_release()
+        incremental = incremental_asset(release, tag, installed[1]) if installed else None
+        if incremental:
+            button = QPushButton(self._tr("변경 파일만 업데이트") + f" ({incremental[2] / 1e6:.1f} MB)")
+            button.clicked.connect(dialog.accept)
+            layout.addWidget(button)
+        buttons = [
+            ("standard_setup", self._tr("Windows 기본판 설치 파일")),
+            ("cuda_setup", self._tr("NVIDIA CUDA 설치 파일")),
+            ("standard", self._tr("Windows 기본판 포터블 ZIP")),
             ("cuda1", self._tr("NVIDIA CUDA판 Part 1 다운로드")),
             ("cuda2", self._tr("NVIDIA CUDA판 Part 2 다운로드")),
-        )
+        ]
+        for key in sorted(downloads):
+            if key.startswith("cuda_data_"):
+                buttons.insert(2, (key, self._tr("CUDA 설치 데이터") + " " + key.rsplit("_",1)[1]))
         for key, title in buttons:
             if key in downloads:
                 button = QPushButton(title)
                 button.clicked.connect(lambda _checked=False, url=downloads[key]: QDesktopServices.openUrl(QUrl(url)))
                 layout.addWidget(button)
+        if "cuda_setup" in downloads:
+            note = QLabel(self._tr("CUDA 설치 파일과 모든 데이터 파일을 같은 폴더에 받은 후 EXE를 실행하세요."))
+            note.setWordWrap(True)
+            layout.addWidget(note)
         if "cuda1" in downloads and "cuda2" in downloads:
             layout.addWidget(QLabel(self._tr("CUDA판은 두 파일을 받아 같은 폴더에 압축을 푸세요.")))
         release_page = QPushButton(self._tr("릴리스 페이지 열기"))
@@ -370,8 +449,44 @@ class MainWindow(QMainWindow):
             lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{REPOSITORY}/releases/tag/{tag}"))
         )
         layout.addWidget(release_page)
-        dialog.exec()
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
         dialog.deleteLater()
+        if accepted and incremental and installed:
+            if QMessageBox.question(self, self._tr("업데이트 확인"),
+                    self._tr("업데이트 다운로드 후 프로그램을 종료하고 새 버전으로 다시 실행할까요?")) == QMessageBox.StandardButton.Yes:
+                self._download_incremental(installed[0], tag, incremental)
+
+    def _download_incremental(self, root, tag, asset) -> None:
+        self._update_error = ""
+        job = UpdateDownloadThread(asset, self)
+        self._update_job = job
+        self.btn_check_update.setEnabled(False)
+        job.progress.connect(lambda percent: self.btn_check_update.setText(f"{percent}%"))
+        job.failed.connect(lambda message: setattr(self, "_update_error", message))
+        job.finished.connect(lambda: self._incremental_finished(root, tag, asset, job))
+        job.start()
+
+    def _incremental_finished(self, root, tag, asset, job) -> None:
+        self._update_job = None
+        self.btn_check_update.setEnabled(True)
+        self.btn_check_update.setText(self._tr("업데이트 확인"))
+        archive = job.archive
+        job.deleteLater()
+        if archive is None:
+            if self._update_error:
+                QMessageBox.warning(self, self._tr("업데이트 확인"), self._update_error)
+            return
+        try:
+            temporary = Path(tempfile.mkdtemp(prefix="mst-updater-"))
+            helper = temporary / "MangaScreenTranslatorUpdater.exe"
+            shutil.copy2(root / helper.name, helper)
+            self._pending_update = (helper, root, archive, asset[1], tag)
+        except OSError as exc:
+            archive.unlink(missing_ok=True)
+            QMessageBox.warning(self, self._tr("업데이트 확인"), str(exc))
+            return
+        self._exit_requested = True
+        self.close()
 
     def _on_ui_language_changed(self) -> None:
         self.config.ui_language = self.combo_ui_language.currentData()
@@ -392,6 +507,10 @@ class MainWindow(QMainWindow):
         if not getattr(sys, "frozen", False):
             version += " · " + self._tr("로컬 테스트")
         update_row.addWidget(QLabel(version))
+        self.lbl_update_available = QLabel()
+        self.lbl_update_available.setStyleSheet("color: #7ee787; font-weight: bold;")
+        self.lbl_update_available.hide()
+        update_row.addWidget(self.lbl_update_available)
         self.chk_close_to_tray = QCheckBox(self._tr("닫을 때 트레이로"))
         self.chk_close_to_tray.setChecked(self.config.close_to_tray)
         self.chk_close_to_tray.toggled.connect(self._on_close_to_tray_changed)
@@ -627,6 +746,13 @@ class MainWindow(QMainWindow):
         self.lbl_hardware = QLabel()
         self.lbl_hardware.setWordWrap(True)
         llm_form.addRow(self._tr("실행 장치"), self.combo_embedded_compute)
+        self.combo_memory_mode = QComboBox()
+        for label, value in (("자동 (VRAM 6GB 이하 절약)", "auto"), ("기본", "normal"), ("VRAM 절약", "saver")):
+            self.combo_memory_mode.addItem(self._tr(label), value)
+        self.combo_memory_mode.setCurrentIndex(max(0, self.combo_memory_mode.findData(self.config.embedded_memory_mode)))
+        self.combo_memory_mode.setToolTip(self._tr("절약 모드는 내장 GPU 번역에 메모리를 집중하고 OCR·배경 복원을 CPU로 처리합니다."))
+        self.combo_memory_mode.currentIndexChanged.connect(self._sync_translation_backend)
+        llm_form.addRow(self._tr("GPU 메모리 모드"), self.combo_memory_mode)
         llm_form.addRow(self._tr("내장 모델"), self.embedded_model_controls)
         llm_form.addRow(self._tr("권장 사양"), self.lbl_hardware)
         llm_form.addRow(self._tr("모델 폴더"), self.embedded_folder_controls)
@@ -884,7 +1010,7 @@ class MainWindow(QMainWindow):
         self.combo_preset.activated.connect(self._apply_preset)
 
     def _builtin_presets(self):
-        base = dict(ocr_compute="auto", ocr_profile="new", embedded_compute="auto",
+        base = dict(ocr_compute="auto", ocr_profile="new", embedded_compute="auto", embedded_memory_mode="auto",
                     machine_compute="auto", fast_text_overlay=False, fast_general_ocr=False,
                     auto_font_size=True, allow_font_overflow=False, preserve_source_color=True,
                     capture_interval_ms=150, debounce_ms=100, diff_threshold=2.2,
@@ -903,7 +1029,7 @@ class MainWindow(QMainWindow):
         return {
             "source_language": self.combo_source_lang, "detection_mode": self.combo_detection_mode,
             "ocr_compute": self.combo_ocr_compute, "ocr_profile": self.combo_ocr_profile,
-            "embedded_compute": self.combo_embedded_compute, "machine_compute": self.combo_machine_compute,
+            "embedded_compute": self.combo_embedded_compute, "embedded_memory_mode": self.combo_memory_mode, "machine_compute": self.combo_machine_compute,
             "fast_text_overlay": self.chk_fast_text_overlay, "fast_general_ocr": self.chk_fast_general_ocr,
             "auto_font_size": self.chk_auto_font, "allow_font_overflow": self.chk_font_overflow,
             "preserve_source_color": self.chk_preserve_color, "force_horizontal_translation": self.chk_force_horizontal,
@@ -1284,7 +1410,7 @@ class MainWindow(QMainWindow):
         for field in (self.edit_ollama_url, self.ollama_key_controls, self.ollama_model_controls):
             self.llm_form.setRowVisible(field, not (self._embedded or self._google or self._machine))
         for field in (self.embedded_model_controls, self.embedded_folder_controls,
-                      self.combo_embedded_compute, self.lbl_hardware):
+                      self.combo_embedded_compute, self.combo_memory_mode, self.lbl_hardware):
             self.llm_form.setRowVisible(field, self._embedded and (field is self.embedded_model_controls or self.config.advanced_mode))
         for field in (self.google_key_controls, self.lbl_google_links, self.spin_google_limit,
                       self.lbl_google_usage, self.lbl_google_note):
@@ -1348,6 +1474,8 @@ class MainWindow(QMainWindow):
                 lines.append(device + self._tr(" 실행 기준 권장 메모리 충족"))
         elif selected:
             lines.append(self._tr("직접 선택한 모델의 권장 사양은 모델 배포 페이지를 확인하세요."))
+        if compute != "cpu" and use_vram_saver(self.combo_memory_mode.currentData(), gpu):
+            lines.append(self._tr("VRAM 절약 적용 · OCR/배경 복원 CPU · 짧은 번역 문맥"))
         self.lbl_hardware.setText("\n".join(lines))
 
     def _toggle_model_download(self) -> None:
@@ -1373,6 +1501,7 @@ class MainWindow(QMainWindow):
         self.btn_delete_preset.setEnabled(False)
         self.combo_ollama_mode.setEnabled(False)
         self.combo_embedded_compute.setEnabled(False)
+        self.combo_memory_mode.setEnabled(False)
         self.combo_machine_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
@@ -1399,6 +1528,7 @@ class MainWindow(QMainWindow):
         self.btn_delete_preset.setEnabled(True)
         self.combo_ollama_mode.setEnabled(True)
         self.combo_embedded_compute.setEnabled(True)
+        self.combo_memory_mode.setEnabled(True)
         self.combo_machine_compute.setEnabled(True)
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
@@ -1615,6 +1745,7 @@ class MainWindow(QMainWindow):
         self.config.google_monthly_limit = self.spin_google_limit.value()
         self.config.embedded_model = self._selected_embedded_model()
         self.config.embedded_compute = self.combo_embedded_compute.currentData()
+        self.config.embedded_memory_mode = self.combo_memory_mode.currentData()
         self.config.machine_compute = self.combo_machine_compute.currentData()
         self.config.fast_text_overlay = self.chk_fast_text_overlay.isChecked()
         self.config.fast_general_ocr = self.chk_fast_general_ocr.isChecked()
@@ -1729,6 +1860,7 @@ class MainWindow(QMainWindow):
         self.combo_ollama_mode.setEnabled(False)
         self.edit_ollama_url.setEnabled(False)
         self.combo_embedded_compute.setEnabled(False)
+        self.combo_memory_mode.setEnabled(False)
         self.combo_machine_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
@@ -1775,6 +1907,7 @@ class MainWindow(QMainWindow):
         self.combo_ollama_mode.setEnabled(True)
         self.edit_ollama_url.setEnabled(True)
         self.combo_embedded_compute.setEnabled(True)
+        self.combo_memory_mode.setEnabled(True)
         self.combo_machine_compute.setEnabled(True)
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
@@ -2075,6 +2208,10 @@ class MainWindow(QMainWindow):
             self.hide()
             event.ignore()
             return
+        if self._update_job is not None and self._update_job.isRunning():
+            self._update_job.requestInterruption()
+            event.ignore()
+            return
         self._exit_requested = True
         if self._model_download is not None:
             self._close_after_download = True
@@ -2086,6 +2223,22 @@ class MainWindow(QMainWindow):
             self._stop_monitoring()
             event.ignore()
             return
+        if self._pending_update is not None:
+            helper, root, archive, digest, tag = self._pending_update
+            try:
+                env = os.environ.copy()
+                env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+                subprocess.Popen([str(helper), "--root", str(root), "--archive", str(archive),
+                                  "--sha256", digest, "--target", tag, "--pid", str(os.getpid())],
+                                 cwd=helper.parent, env=env,
+                                 creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+            except OSError as exc:
+                self._pending_update = None
+                self._exit_requested = False
+                QMessageBox.warning(self, self._tr("업데이트 확인"), str(exc))
+                event.ignore()
+                return
+            self._pending_update = None
         self._unregister_hotkeys()
         if self._selector is not None:
             self._on_region_selected(None)
