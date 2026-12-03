@@ -75,6 +75,10 @@ class MonitorWorker(QThread):
             self._force_refresh = self._overlay_enabled and config.automatic_translation
             self._wake.set()
 
+    def set_ui_language(self, language: str) -> None:
+        with self._lock:
+            self._ui_language = language
+
     def _tr(self, text: str) -> str:
         return localize(self._ui_language, text)
 

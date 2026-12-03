@@ -1,10 +1,10 @@
-# Live Screen Translator user guide (v0.8.2)
+# Live Screen Translator user guide (v0.8.3)
 
 [한국어 사용 설명서](USER_GUIDE.md) · [Latest Windows download](https://github.com/rla850430-del/manga-screen-translator/releases/latest) · [English README](../README.en.md)
 
 Live Screen Translator recognizes visible text using OCR (optical character recognition), translates it, and overlays the translation near its original position. It is intended for stable screen content such as manga, webtoons, PDFs, images and web documents. It does not modify the source file. Because recognition waits for the screen to settle, fast-changing video subtitles, continuously moving games and live chat are not ideal targets.
 
-This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.2 interface and features.
+This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.3 interface and features.
 
 ## 1. Installation and first launch
 
@@ -175,7 +175,7 @@ The default restores the original text area using LaMa and composites translated
 - **Preserve original text color**: use the sampled source color.
 - **Translation text color**: choose a custom color which overrides source-color preservation. A contrasting outline helps readability. Reset to automatic to restore the previous color mode.
 
-### Horizontal output from vertical manga (v0.8.2)
+### Horizontal output from vertical manga (v0.8.3)
 
 Select the horizontal manga preset or enable forced horizontal translation. OCR retains the Japanese reading direction while the output becomes horizontal.
 
@@ -224,7 +224,7 @@ The Basic interface also has clipboard buttons. Paste into a compatible app with
 ## 10. Tray, interface language and updating
 
 - **Close to tray** keeps the app running after clicking X. Double-click the tray icon to reopen it or choose Exit from its context menu. Launching a second instance restores the existing window.
-- In Advanced mode select **Interface language** (Korean, English or Simplified Chinese) and restart the app. Target languages can be searched by their native names or English names.
+- In Advanced mode select **Interface language** (Korean, English or Simplified Chinese) to change menus immediately. New installations default to Korean. Target languages can be searched by their native names or English names.
 - The Windows packaged application keeps settings and downloaded models under `%LOCALAPPDATA%\MangaScreenTranslator` by default. API keys are kept in Windows Credential Manager.
 - On launch the app quietly displays an update notice beside its version when a newer stable release is available. It does not install updates automatically.
 - Click **Check for updates**. If the release contains a compatible incremental ZIP for the installed edition and version (v0.8.2 onward), choose **Update changed files only** and confirm. The app verifies the download, exits, applies the patch, and restarts. If no patch exists or the base installation was changed, use the full installer or portable ZIP.

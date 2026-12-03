@@ -25,6 +25,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QKeySequenc
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QAbstractButton,
     QBoxLayout,
     QButtonGroup,
     QCheckBox,
@@ -57,7 +58,7 @@ from PySide6.QtWidgets import (
 
 from app.capture import Rect, WindowInfo, is_foreground_window, list_capturable_windows
 from app.language_names import target_language_names
-from app.localization import localize
+from app.localization import localize, retranslate_ui_text
 from app.config import (
     DETECTION_MODES,
     SOURCE_LANGUAGES,
@@ -217,6 +218,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config = AppConfig.load()
         self._ui_language = self.config.ui_language
+        self._language_refresh_pending = False
         self._use_cloud = urlsplit(self.config.ollama_url).hostname == "ollama.com"
         if self.config.ollama_url and not self._use_cloud:
             self.config.local_ollama_url = self.config.ollama_url
@@ -491,7 +493,94 @@ class MainWindow(QMainWindow):
     def _on_ui_language_changed(self) -> None:
         self.config.ui_language = self.combo_ui_language.currentData()
         self.config.save()
-        self.lbl_ui_language_note.setVisible(self.config.ui_language != self._ui_language)
+        if not self._language_refresh_pending:
+            self._language_refresh_pending = True
+            # Let the combo popup close before changing its surrounding layout.
+            QTimer.singleShot(0, self._apply_language_change)
+
+    def _apply_language_change(self) -> None:
+        self._language_refresh_pending = False
+        old, new = self._ui_language, self.config.ui_language
+        if new == old or new not in ("ko", "en", "zh"):
+            return
+        self._ui_language = new
+        area = self.centralWidget()
+        central = area.widget()
+        def tr(text, fragments=False):
+            return retranslate_ui_text(text, old, new, fragments=fragments)
+        self.setUpdatesEnabled(False)
+        try:
+            self.setWindowTitle(self._tr("실시간 다국어 화면 번역기"))
+            for widget in central.findChildren(QLabel):
+                # Dynamic UI components are translated explicitly; never rewrite logs or user data.
+                if widget is self.lbl_google_links:
+                    widget.setText(tr(widget.text(), True))
+                elif widget in (self.lbl_ollama_status, self.lbl_status):
+                    widget.setText(tr(widget.text(), True))
+                elif widget is not self.lbl_hardware:
+                    widget.setText(tr(widget.text()))
+            for button in central.findChildren(QAbstractButton):
+                dynamic = button in (self.chk_show_overlay, self.btn_select_region, self.btn_clear_region,
+                                     self.btn_copy_translation, self.btn_copy_source)
+                button.setText(tr(button.text(), dynamic))
+            for group in central.findChildren(QGroupBox):
+                group.setTitle(tr(group.title()))
+            skip = (self.combo_windows, self.combo_models, self.combo_target_lang, self.combo_ui_language)
+            for combo in central.findChildren(QComboBox):
+                if combo in skip:
+                    continue
+                blocker = QSignalBlocker(combo)
+                for index in range(combo.count()):
+                    data = combo.itemData(index)
+                    if combo is self.combo_preset and isinstance(data, str) and data.startswith("user:"):
+                        continue
+                    if combo is self.combo_embedded_model and data:
+                        continue
+                    if combo in (self.combo_source_lang, self.combo_detection_mode):
+                        combo.setItemText(index, self._tr(data))
+                    elif combo is self.combo_ocr_compute and data == "auto":
+                        combo.setItemText(index, self._tr("자동 · GPU 우선"))
+                    elif combo in (self.combo_embedded_compute, self.combo_machine_compute) and data == "auto":
+                        combo.setItemText(index, self._tr("자동 (GPU 우선)"))
+                    else:
+                        combo.setItemText(index, tr(combo.itemText(index)))
+                del blocker
+            for field in central.findChildren(QLineEdit):
+                field.setPlaceholderText(tr(field.placeholderText()))
+            self.txt_log.setPlaceholderText(tr(self.txt_log.placeholderText()))
+            for widget in central.findChildren(QWidget):
+                if widget.toolTip():
+                    widget.setToolTip(tr(widget.toolTip(), widget is self.lbl_status))
+            self.lbl_version.setText(self._version_text())
+            self.lbl_update_available.setText(tr(self.lbl_update_available.text()))
+            self.btn_advanced.setText(self._tr("기본 모드") if self.config.advanced_mode else self._tr("고급 모드"))
+            self._update_overlay_font_label()
+            self._update_text_color()
+            if self._embedded:
+                self._show_hardware_recommendation(model_manifest().get(self._selected_embedded_model()), self._selected_embedded_model())
+            if self._google:
+                self._refresh_google_usage()
+            if self._tray is not None:
+                self._tray.setToolTip(self.windowTitle())
+                for action in self._tray.contextMenu().actions():
+                    action.setText(tr(action.text()))
+            if self._worker is not None:
+                self._worker.set_ui_language(new)
+            self.language_form.setRowVisible(self.lbl_ui_language_note, False)
+            central.layout().invalidate()
+            central.layout().activate()
+            area.update_minimum_width()
+        finally:
+            self.setUpdatesEnabled(True)
+            central.updateGeometry()
+            central.update()
+            self.update()
+
+    def _version_text(self) -> str:
+        version = self._tr("현재 버전 {version}").format(version=f"v{APP_VERSION}")
+        if not getattr(sys, "frozen", False):
+            version += " · " + self._tr("로컬 테스트")
+        return version
 
     def _build_ui(self) -> None:
         central = SettingsContent()
@@ -503,10 +592,8 @@ class MainWindow(QMainWindow):
         header_layout.setContentsMargins(0, 0, 0, 0)
         root.addWidget(central.header)
         update_row = QHBoxLayout()
-        version = self._tr("현재 버전 {version}").format(version=f"v{APP_VERSION}")
-        if not getattr(sys, "frozen", False):
-            version += " · " + self._tr("로컬 테스트")
-        update_row.addWidget(QLabel(version))
+        self.lbl_version = QLabel(self._version_text())
+        update_row.addWidget(self.lbl_version)
         self.lbl_update_available = QLabel()
         self.lbl_update_available.setStyleSheet("color: #7ee787; font-weight: bold;")
         self.lbl_update_available.hide()
@@ -1154,7 +1241,7 @@ class MainWindow(QMainWindow):
                        self.btn_pick_model, self.btn_save_preset, self.btn_delete_preset):
             widget.setVisible(advanced)
         self.language_form.setRowVisible(self.combo_ui_language, advanced)
-        self.language_form.setRowVisible(self.lbl_ui_language_note, advanced and self.config.ui_language != self._ui_language)
+        self.language_form.setRowVisible(self.lbl_ui_language_note, False)
         for field in (self.combo_detection_mode, self.combo_ocr_compute, self.combo_ocr_profile):
             self.llm_form.setRowVisible(field, advanced)
         for row in range(self.opt_form.rowCount()):

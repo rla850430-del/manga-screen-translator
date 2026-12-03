@@ -2,7 +2,7 @@
   #define Edition "standard"
 #endif
 #ifndef Version
-  #define Version "0.8.2"
+  #define Version "0.8.3"
 #endif
 #if Edition == "cuda"
   #define EditionName "NVIDIA CUDA"
@@ -34,6 +34,7 @@ UninstallDisplayIcon={app}\MangaScreenTranslator.exe
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
+LanguageDetectionMethod=none
 CloseApplications=yes
 RestartApplications=no
 CloseApplicationsFilter=*.exe,*.dll,*.pyd

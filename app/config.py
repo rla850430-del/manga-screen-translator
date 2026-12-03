@@ -204,6 +204,8 @@ class AppConfig:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
                 filtered = {k: v for k, v in data.items() if k in valid_keys}
+                if filtered.get("ui_language") not in ("ko", "en", "zh"):
+                    filtered["ui_language"] = "ko"
                 address = str(filtered.get("ollama_url") or "")
                 hostname = urlsplit(address).hostname or ""
                 local_selected = (bool(address) and hostname != "ollama.com" and not hostname.endswith(".ollama.com")

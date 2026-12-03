@@ -22,8 +22,8 @@ class UpdateTests(unittest.TestCase):
         (root/"MangaScreenTranslator.exe").write_bytes(b"executable")
 
     def test_matching_asset_and_notice(self):
-        tag="v0.8.3"
-        p=f"MangaScreenTranslator-{tag}-from-v0.8.2-windows-x64-standard-update.zip"
+        tag="v0.8.4"
+        p=f"MangaScreenTranslator-{tag}-from-v0.8.3-windows-x64-standard-update.zip"
         release={"tag_name":tag,"assets":[{"name":p,"state":"uploaded","digest":"sha256:"+"a"*64,"size":100},
                 {"name":f"MangaScreenTranslator-{tag}-windows-x64-nvidia-cuda-setup-1.bin","state":"uploaded"}]}
         self.assertIn("cuda_data_1", available_update(release)[1])
