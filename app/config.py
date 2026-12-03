@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -149,6 +149,9 @@ DETECTION_MODES = [
 @dataclass
 class AppConfig:
     ui_language: str = "ko"
+    advanced_mode: bool = False
+    selected_preset: str = ""
+    user_presets: dict = field(default_factory=dict)
     google_translation: bool = False
     machine_translation: bool = False
     machine_compute: str = "auto"
@@ -195,8 +198,11 @@ class AppConfig:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
                 filtered = {k: v for k, v in data.items() if k in valid_keys}
-                if filtered.get("ollama_url"):
-                    filtered.setdefault("embedded_local", False)
+                filtered["ollama_url"] = ""
+                filtered["embedded_local"] = not (filtered.get("google_translation") or filtered.get("machine_translation"))
+                filtered["click_through"] = True
+                if filtered.get("embedded_model") == "deepseek":
+                    filtered["embedded_model"] = ""
                 return cls(**filtered)
             except Exception:
                 pass

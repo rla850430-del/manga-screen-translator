@@ -19,16 +19,6 @@
     "ram_gib": 8,
     "vram_gib": 4
   },
-  "deepseek": {
-    "revision": "361004151d4f4f6b446dc5e6d46fbf4422a80d5f",
-    "url": "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/361004151d4f4f6b446dc5e6d46fbf4422a80d5f/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
-    "ram_gib": 16,
-    "sha256": "731ece8d06dc7eda6f6572997feb9ee1258db0784827e642909d9b565641937b",
-    "label": "DeepSeek R1 Distill Qwen 7B · 실험용",
-    "name": "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
-    "bytes": 4683073504,
-    "vram_gib": 8
-  },
   "gemma12": {
     "revision": "501d13dba70e3c02b1b12c78fd9e6b08ad413960",
     "url": "https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/501d13dba70e3c02b1b12c78fd9e6b08ad413960/gemma-4-12B-it-Q4_0.gguf",

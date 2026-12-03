@@ -8,32 +8,27 @@
 2. Extract the entire package and run `MangaScreenTranslator.exe`. Extract the two CUDA parts into the same location. Keep the `_internal` folder beside the EXE.
 3. Select **English** under **Interface language** and restart the app if you want the menus in English. Choose **Built-in local engine** as your translation backend to translate locally without Python, Ollama, a cloud account, or an API key.
 
+Choose a preset and translation backend in Basic mode. The low-spec preset selects M2M100 CPU translation. Advanced mode provides detailed controls and custom presets. Region watch is the default; launching a second instance restores the existing window.
+
 ## Choose a translation model
 
 | Model | Download size | Recommended RAM | Recommended dedicated VRAM for GPU use |
 | --- | ---: | ---: | ---: |
 | Qwen3 1.7B Q4_K_M | 1.28 GB | 8 GB | 4 GB |
 | Gemma 4 E2B Q4_0 | 2.84 GB | 12 GB | 8 GB |
-| DeepSeek R1 Distill Qwen 7B Q4_K_M | 4.68 GB | 16 GB | 8 GB |
 | Gemma 4 12B Q4_0 | 7.22 GB | 24 GB | 16 GB |
 
 Select a model and click **Download model**, or open a compatible text-generation `.gguf` file with **Select GGUF file**. A GGUF selected manually stays in its original location. The model folder field and **Open folder** button show where downloaded or selected models are stored. Choose **Skip** to explore the app before selecting a model.
 
-The built-in engine can translate offline once its translation model is installed. Some OCR models download the first time you use their language or recognition mode. Try the model on your usual content to compare speed and quality. DeepSeek 7B is experimental and can mix in source text or switch languages. If that happens, try Gemma 4 E2B.
+The built-in engine can translate offline once its translation model is installed. Some OCR models download the first time you use their language or recognition mode. Try the model on your usual content to compare speed and quality.
 
 The built-in engine offers automatic GPU preference, Vulkan GPU, and CPU options. Automatic mode falls back to the CPU if the GPU engine fails to start. The app displays detected memory and approximate RAM and VRAM recommendations for the selected model.
 
-### Use Ollama
-
-- For **Local Ollama**, start your Ollama server, enter `http://localhost:11434`, click the connection and model check button, and select an installed text-generation model. A default local server does not require an API key.
-- For **Ollama Cloud**, enter the API key from your account and use the connection and model check button. Provider charges and account limits may apply.
-- When you use an external Ollama server, the app sends recognized text to that server. Saved API keys go into Windows Credential Manager.
-
 ### Use local machine translation on the CPU
 
-Select **Local machine translation** and click **Download model** to install M2M100 (about 463 MB). Translation runs offline after setup. Choose Auto (prefer GPU), GPU (CUDA), or CPU. CUDA acceleration uses the NVIDIA CUDA edition and a compatible GPU; if unavailable, translation falls back to CPU. The Standard edition and AMD GPUs use CPU translation. The model is stored in `machine-translation-model` under the app settings folder.
+Select **Low-spec mode (M2M100)** and click **Download model** to install M2M100 (about 463 MB). Translation runs offline after setup. Choose Auto (prefer GPU), GPU (CUDA), or CPU. CUDA acceleration uses the NVIDIA CUDA edition and a compatible GPU; if unavailable, translation falls back to CPU. The Standard edition and AMD GPUs use CPU translation. The model is stored in `machine-translation-model` under the app settings folder.
 
-Select **Local machine translation** and choose the source language explicitly. The engine supports English, Japanese, and Chinese to Korean and from Korean. Choose Simplified Chinese for Chinese output.
+Select **Low-spec mode (M2M100)** and choose the source language explicitly. The engine supports English, Japanese, and Chinese to Korean and from Korean. Choose Simplified Chinese for Chinese output.
 
 ### Use Google Cloud Translation
 
@@ -94,7 +89,6 @@ Use **Translation font** to choose a Windows font or a `.ttf`, `.otf`, or `.ttc`
 - **Small text is missing or incorrect.** Zoom in on the original text in your browser or viewer, then capture just the relevant area.
 - **The local model will not load.** Check that the complete ZIP was extracted and select a ready model. If a custom GGUF was moved, select it again.
 - **A model download failed.** Check the connection and free storage, then retry. The app verifies the downloaded file’s checksum.
-- **Local Ollama is unreachable.** Check that Ollama is running and try the default address `http://localhost:11434`.
 
 ## Update the app
 

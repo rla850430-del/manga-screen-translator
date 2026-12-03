@@ -15,3 +15,5 @@ tests/out_*.png
 /llama-engine-vulkan/
 /translation-models/
 /ocr-models/
+
+/instance.lock

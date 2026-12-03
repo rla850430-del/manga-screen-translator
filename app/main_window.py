@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QInputDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,7 +37,9 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStyle,
     QSystemTrayIcon,
@@ -141,8 +144,7 @@ class SettingsScrollArea(QScrollArea):
         content = self.widget()
         if content is None:
             return
-        if not self.horizontal_layout:
-            self.setMinimumWidth(content.section_width(False) + gutter)
+        self.setMinimumWidth(content.section_width(False) + gutter if not self.horizontal_layout else 0)
         self.set_layout_for_width(self.width())
 
     def set_layout_for_width(self, width: int) -> None:
@@ -173,13 +175,13 @@ class MainWindow(QMainWindow):
             self.config.local_ollama_url = self.config.ollama_url
         self._machine = self.config.machine_translation
         self._google = self.config.google_translation and not self._machine
-        self._embedded = not (self._google or self._machine) and (self.config.embedded_local or not self.config.ollama_url)
+        self._embedded = not (self._google or self._machine)
         self._server_models = {self._use_cloud: self.config.model_name}
         self._model_download: ModelDownloadThread | None = None
         self._download_error = ""
         self._close_after_download = False
         self.overlay = TranslationOverlayWindow()
-        self.overlay.set_click_through(self.config.click_through)
+        self.overlay.set_click_through(True)
         self.region_outline = RegionOutlineWindow()
 
         self._windows: list[WindowInfo] = []
@@ -202,8 +204,11 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(self._tr("실시간 다국어 화면 번역기"))
         self._initial_size_pending = True
         self._vertical_window_size = QSize(560, 720)
+        self._mode_window_sizes: dict[tuple[bool, bool], QSize] = {}
         self.resize(560, 720)
         self._build_ui()
+        self._configure_gpu_choices()
+        self._apply_ui_mode()
         self._apply_dark_theme()
         self._refresh_windows()
         self._register_hotkeys()
@@ -218,11 +223,12 @@ class MainWindow(QMainWindow):
         saved_horizontal = area.horizontal_layout
         area.horizontal_layout = False
         area.update_minimum_width()
-        self._vertical_window_size = self._fit_layout_size(max(560, area.minimumWidth()), minimum_height=720)
+        self._vertical_window_size = self._fit_layout_size(max(560, area.minimumWidth()), minimum_height=720 if self.config.advanced_mode else 420)
         self.resize(self._vertical_window_size)
         area.horizontal_layout = saved_horizontal
         if saved_horizontal:
             self._resize_for_horizontal_layout()
+        self._mode_window_sizes[self._window_layout_key()] = QSize(self.size())
 
     def _available_client_size(self) -> QSize:
         screen = self.screen()
@@ -246,17 +252,36 @@ class MainWindow(QMainWindow):
         preferred_width = self.centralWidget().horizontal_width()
         self.resize(self._fit_layout_size(max(self.width(), preferred_width)))
 
+    def _window_layout_key(self) -> tuple[bool, bool]:
+        return (self.config.advanced_mode,
+                self.config.advanced_mode and self.config.horizontal_layout)
+
+    def _remember_layout_size(self) -> None:
+        if not self.isMaximized() and not self.isMinimized():
+            self._mode_window_sizes[self._window_layout_key()] = QSize(self.size())
+
+    def _restore_layout_size(self) -> None:
+        area = self.centralWidget()
+        area.set_layout_for_width(self.width())
+        content = area.widget()
+        content.layout().invalidate()
+        content.layout().activate()
+        area.update_minimum_width()
+        key = self._window_layout_key()
+        target = self._mode_window_sizes.get(key)
+        if target is None:
+            width = area.horizontal_width() if key[1] else max(560, area.minimumWidth())
+            target = self._fit_layout_size(width, 560 if key[0] else 420)
+            self._mode_window_sizes[key] = QSize(target)
+        if not self.isMaximized() and not self.isMinimized():
+            self.resize(target.boundedTo(self._available_client_size()))
+
     def _on_horizontal_layout_changed(self, enabled: bool) -> None:
+        self._remember_layout_size()
         self.config.horizontal_layout = enabled
         self.config.save()
-        scroll_area = self.centralWidget()
-        scroll_area.horizontal_layout = enabled
-        if enabled:
-            self._vertical_window_size = self.size()
-            self._resize_for_horizontal_layout()
-        else:
-            self.resize(self._vertical_window_size.boundedTo(self._available_client_size()))
-        scroll_area.update_minimum_width()
+        self.centralWidget().horizontal_layout = enabled and self.config.advanced_mode
+        self._restore_layout_size()
 
     def _setup_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -366,16 +391,21 @@ class MainWindow(QMainWindow):
         if not getattr(sys, "frozen", False):
             version += " · " + self._tr("로컬 테스트")
         update_row.addWidget(QLabel(version))
+        self.chk_close_to_tray = QCheckBox(self._tr("닫을 때 트레이로"))
+        self.chk_close_to_tray.setChecked(self.config.close_to_tray)
+        self.chk_close_to_tray.toggled.connect(self._on_close_to_tray_changed)
+        update_row.addWidget(self.chk_close_to_tray)
         update_row.addStretch()
+        self.btn_advanced = QPushButton(self._tr("고급 모드"))
+        self.btn_advanced.setCheckable(True)
+        self.btn_advanced.setChecked(self.config.advanced_mode)
+        self.btn_advanced.toggled.connect(self._toggle_advanced)
+        update_row.addWidget(self.btn_advanced)
         self.btn_horizontal_layout = QPushButton(self._tr("가로 배치"))
         self.btn_horizontal_layout.setCheckable(True)
         self.btn_horizontal_layout.setChecked(self.config.horizontal_layout)
         self.btn_horizontal_layout.toggled.connect(self._on_horizontal_layout_changed)
         update_row.addWidget(self.btn_horizontal_layout)
-        self.chk_close_to_tray = QCheckBox(self._tr("닫을 때 트레이로"))
-        self.chk_close_to_tray.setChecked(self.config.close_to_tray)
-        self.chk_close_to_tray.toggled.connect(self._on_close_to_tray_changed)
-        update_row.addWidget(self.chk_close_to_tray)
         self.btn_check_update = QPushButton(self._tr("업데이트 확인"))
         self.btn_check_update.clicked.connect(self._check_for_updates)
         update_row.addWidget(self.btn_check_update)
@@ -416,6 +446,18 @@ class MainWindow(QMainWindow):
         self.combo_target_lang.activated.connect(self._on_target_language_changed)
         self.combo_target_lang.lineEdit().editingFinished.connect(self._on_target_language_changed)
 
+        self.language_form = language_form
+        self.combo_preset = QComboBox()
+        self.btn_save_preset = QPushButton(self._tr("프리셋 저장"))
+        self.btn_delete_preset = QPushButton(self._tr("프리셋 삭제"))
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel(self._tr("프리셋")))
+        preset_row.addWidget(self.combo_preset, 1)
+        preset_row.addWidget(self.btn_save_preset)
+        preset_row.addWidget(self.btn_delete_preset)
+        header_layout.addLayout(preset_row)
+        self.btn_save_preset.clicked.connect(self._save_preset)
+        self.btn_delete_preset.clicked.connect(self._delete_preset)
         header_layout.addLayout(language_form)
         central.sections = QBoxLayout(QBoxLayout.Direction.TopToBottom)
         central.sections.setSpacing(12)
@@ -434,13 +476,15 @@ class MainWindow(QMainWindow):
         target_group = QGroupBox(self._tr("1. 감시 대상 (창 또는 화면 영역)"))
         target_layout = QVBoxLayout(target_group)
 
-        self.chk_watch_window = QCheckBox(self._tr("특정 창 감시"))
-        self.chk_watch_region = QCheckBox(self._tr("화면 영역 감시"))
+        self.chk_watch_window = QRadioButton(self._tr("특정 창 감시"))
+        self.chk_watch_region = QRadioButton(self._tr("화면 영역 감시"))
+        for radio in (self.chk_watch_region, self.chk_watch_window):
+            radio.setObjectName("watchModeRadio")
         self.watch_mode_group = QButtonGroup(self)
         self.watch_mode_group.setExclusive(True)
         self.watch_mode_group.addButton(self.chk_watch_window)
         self.watch_mode_group.addButton(self.chk_watch_region)
-        self.chk_watch_window.setChecked(True)
+        self.chk_watch_region.setChecked(True)
         self.watch_mode_group.buttonToggled.connect(self._on_watch_mode_toggled)
 
         win_row = QHBoxLayout()
@@ -460,10 +504,20 @@ class MainWindow(QMainWindow):
         reg_row.addWidget(self.btn_clear_region)
         reg_row.addStretch(1)
 
-        target_layout.addWidget(self.chk_watch_window)
-        target_layout.addLayout(win_row)
-        target_layout.addWidget(self.chk_watch_region)
-        target_layout.addLayout(reg_row)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(self.chk_watch_region, 1)
+        mode_row.addWidget(self.chk_watch_window, 1)
+        target_layout.addLayout(mode_row)
+        self.window_target_controls = QWidget()
+        win_controls = QVBoxLayout(self.window_target_controls)
+        win_controls.setContentsMargins(0, 0, 0, 0)
+        win_controls.addLayout(win_row)
+        target_layout.addWidget(self.window_target_controls)
+        self.region_target_controls = QWidget()
+        region_controls = QVBoxLayout(self.region_target_controls)
+        region_controls.setContentsMargins(0, 0, 0, 0)
+        region_controls.addLayout(reg_row)
+        target_layout.addWidget(self.region_target_controls)
         self.chk_region_outline = QCheckBox(self._tr("선택 영역 테두리 표시"))
         self.chk_region_outline.setChecked(self.config.show_region_outline)
         self.chk_region_outline.toggled.connect(self._sync_region_outline)
@@ -474,14 +528,13 @@ class MainWindow(QMainWindow):
         llm_group = QGroupBox(self._tr("2. 번역 엔진"))
         llm_form = QFormLayout(llm_group)
         llm_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        llm_form.setVerticalSpacing(4)
 
         self.combo_ollama_mode = QComboBox()
-        self.combo_ollama_mode.addItem(self._tr("로컬 Ollama"), False)
-        self.combo_ollama_mode.addItem("Ollama Cloud", True)
         self.combo_ollama_mode.addItem(self._tr("내장 로컬 엔진"), "embedded")
         self.combo_ollama_mode.addItem("Google Cloud Translation", "google")
-        self.combo_ollama_mode.addItem(self._tr("로컬 기계번역"), "machine")
-        backend = "machine" if self._machine else "google" if self._google else "embedded" if self._embedded else self._use_cloud
+        self.combo_ollama_mode.addItem(self._tr("저사양 모드 (M2M100)"), "machine")
+        backend = "machine" if self._machine else "google" if self._google else "embedded"
         self.combo_ollama_mode.setCurrentIndex(self.combo_ollama_mode.findData(backend))
         self.combo_ollama_mode.currentIndexChanged.connect(self._on_ollama_mode_changed)
         self.edit_ollama_url = QLineEdit(
@@ -516,6 +569,8 @@ class MainWindow(QMainWindow):
 
         self.lbl_ollama_status = QLabel(self._tr("연결 안 됨 · 서버 주소를 입력하고 연결 및 모델 확인을 누르세요."))
         self.lbl_ollama_status.setWordWrap(True)
+        self.lbl_ollama_status.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.lbl_ollama_status.setContentsMargins(0, 0, 0, 0)
         self.lbl_ollama_status.setStyleSheet("color: #9aa4b2; font-size: 11px;")
 
         self.combo_source_lang = QComboBox()
@@ -620,7 +675,7 @@ class MainWindow(QMainWindow):
         llm_form.addRow(self._tr("실행 장치"), self.combo_machine_compute)
         llm_form.addRow(MACHINE_MODEL_NAME, self.btn_download_machine_model)
         self.llm_form = llm_form
-        llm_form.addRow("", self.lbl_ollama_status)
+        llm_form.addRow(self.lbl_ollama_status)
         self._sync_translation_backend()
         llm_form.addRow(self._tr("인식 모드:"), self.combo_detection_mode)
         self.combo_translation_mode = QComboBox()
@@ -707,9 +762,6 @@ class MainWindow(QMainWindow):
         self.chk_show_overlay.setChecked(self.config.show_overlay)
         self.chk_show_overlay.toggled.connect(self._on_toggle_overlay)
 
-        self.chk_click_through = QCheckBox(self._tr("마우스 클릭/스크롤 투과 (오버레이 위에서 그대로 스크롤)"))
-        self.chk_click_through.setChecked(self.config.click_through)
-        self.chk_click_through.toggled.connect(self._on_toggle_click_through)
 
         opt_form.addRow(self._tr("캡처 주기:"), self.spin_interval)
         opt_form.addRow(self._tr("스크롤 멈춤 대기:"), self.spin_debounce)
@@ -738,7 +790,8 @@ class MainWindow(QMainWindow):
         self.chk_background_translation.setChecked(self.config.background_translation)
         self.chk_background_translation.toggled.connect(self._on_background_translation_changed)
         opt_form.addRow(self.chk_background_translation)
-        opt_form.addRow(self.chk_click_through)
+        self.opt_form = opt_form
+        self.opt_group = opt_group
         right_layout.addWidget(opt_group)
 
         # 4. Action buttons
@@ -768,11 +821,14 @@ class MainWindow(QMainWindow):
         self.btn_copy_source.clicked.connect(self._copy_latest_source)
         copy_row.addWidget(self.btn_copy_translation)
         copy_row.addWidget(self.btn_copy_source)
+        self.btn_copy_image = QPushButton(self._tr("번역 이미지 복사"))
+        self.btn_copy_image.clicked.connect(self._copy_translated_image)
+        copy_row.addWidget(self.btn_copy_image)
         right_layout.addLayout(copy_row)
         right_layout.addWidget(self.txt_log, 1)
 
         scroll_area = SettingsScrollArea()
-        scroll_area.horizontal_layout = self.config.horizontal_layout
+        scroll_area.horizontal_layout = self.config.horizontal_layout and self.config.advanced_mode
         scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll_area.setWidgetResizable(True)
@@ -786,6 +842,166 @@ class MainWindow(QMainWindow):
                 control.installEventFilter(scroll_area)
         self.setCentralWidget(scroll_area)
         self._on_mode_changed()
+        self._populate_presets()
+        self.combo_preset.activated.connect(self._apply_preset)
+
+    def _builtin_presets(self):
+        base = dict(ocr_compute="auto", ocr_profile="new", embedded_compute="auto",
+                    machine_compute="auto", fast_text_overlay=False, fast_general_ocr=False,
+                    auto_font_size=True, allow_font_overflow=False, preserve_source_color=True,
+                    capture_interval_ms=150, debounce_ms=100, diff_threshold=2.2,
+                    min_font_size=12, max_font_size=40, background_translation=False,
+                    show_region_outline=True, overlay_font_path="")
+        return {
+            "jp_vertical": (self._tr("일본어 만화 (세로 번역)"), dict(base, source_language=SOURCE_LANGUAGES[1], detection_mode=DETECTION_MODES[0], force_horizontal_translation=False)),
+            "jp_horizontal": (self._tr("일본어 만화 (가로 번역)"), dict(base, source_language=SOURCE_LANGUAGES[1], detection_mode=DETECTION_MODES[0], force_horizontal_translation=True)),
+            "multilingual": (self._tr("다국어 만화·웹툰"), dict(base, source_language=SOURCE_LANGUAGES[0], detection_mode=DETECTION_MODES[0], force_horizontal_translation=False)),
+            "document": (self._tr("문서 번역"), dict(base, source_language=SOURCE_LANGUAGES[0], detection_mode=DETECTION_MODES[2], force_horizontal_translation=True)),
+            "low_spec": (self._tr("저사양 모드"), dict(base, source_language=SOURCE_LANGUAGES[0], detection_mode=DETECTION_MODES[2], force_horizontal_translation=True, ocr_compute="cpu", ocr_profile="legacy", embedded_compute="cpu", machine_compute="cpu", fast_text_overlay=True, fast_general_ocr=True)),
+        }
+
+    def _preset_controls(self):
+        return {
+            "source_language": self.combo_source_lang, "detection_mode": self.combo_detection_mode,
+            "ocr_compute": self.combo_ocr_compute, "ocr_profile": self.combo_ocr_profile,
+            "embedded_compute": self.combo_embedded_compute, "machine_compute": self.combo_machine_compute,
+            "fast_text_overlay": self.chk_fast_text_overlay, "fast_general_ocr": self.chk_fast_general_ocr,
+            "auto_font_size": self.chk_auto_font, "allow_font_overflow": self.chk_font_overflow,
+            "preserve_source_color": self.chk_preserve_color, "force_horizontal_translation": self.chk_force_horizontal,
+            "capture_interval_ms": self.spin_interval, "debounce_ms": self.spin_debounce,
+            "diff_threshold": self.spin_diff, "min_font_size": self.spin_min_font, "max_font_size": self.spin_max_font,
+            "background_translation": self.chk_background_translation, "show_region_outline": self.chk_region_outline,
+        }
+
+    def _populate_presets(self):
+        blocker = QSignalBlocker(self.combo_preset)
+        self.combo_preset.clear()
+        self.combo_preset.addItem(self._tr("현재 설정"), "")
+        for key, (name, _) in self._builtin_presets().items():
+            self.combo_preset.addItem(name, key)
+        for name in self.config.user_presets:
+            self.combo_preset.addItem(name, "user:" + name)
+        self.combo_preset.setCurrentIndex(max(0, self.combo_preset.findData(self.config.selected_preset)))
+        del blocker
+
+    def _apply_preset(self, *_):
+        key = self.combo_preset.currentData()
+        if not key or self._worker is not None:
+            return
+        values = self.config.user_presets.get(key[5:], {}) if key.startswith("user:") else self._builtin_presets().get(key, ("", {}))[1]
+        values = dict(values)
+        if key == "low_spec":
+            # M2M100 needs a concrete supported language pair.
+            self.combo_ollama_mode.setCurrentIndex(self.combo_ollama_mode.findData("machine"))
+            previous = self.combo_source_lang.currentData()
+            try:
+                language_pair(previous, self._selected_target_language())
+                values["source_language"] = previous
+            except ValueError:
+                values["source_language"] = SOURCE_LANGUAGES[1] if self._selected_target_language() == "한국어" else SOURCE_LANGUAGES[4]
+        controls = self._preset_controls()
+        blockers = [QSignalBlocker(widget) for widget in controls.values()]
+        for name, value in values.items():
+            widget = controls.get(name)
+            if isinstance(widget, QComboBox):
+                index = widget.findData(value)
+                if index >= 0:
+                    widget.setCurrentIndex(index)
+            elif isinstance(widget, QCheckBox):
+                widget.setChecked(bool(value))
+            elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                widget.setValue(value)
+        del blockers
+        for spin in (self.spin_min_font, self.spin_max_font):
+            spin.setDisabled(self.chk_auto_font.isChecked())
+        if "overlay_font_path" in values:
+            self.config.overlay_font_path = values["overlay_font_path"]
+            self._update_overlay_font_label()
+        self.config.selected_preset = key
+        self._configure_gpu_choices(warn=True)
+        self._sync_translation_backend()
+        self._sync_region_outline()
+        self._collect_config()
+
+    def _save_preset(self):
+        name, ok = QInputDialog.getText(self, self._tr("프리셋 저장"), self._tr("프리셋 이름"))
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in self.config.user_presets and QMessageBox.question(self, self._tr("프리셋 저장"), self._tr("기존 프리셋을 덮어쓸까요?")) != QMessageBox.StandardButton.Yes:
+            return
+        cfg = self._collect_config()
+        self.config.user_presets[name] = {key: getattr(cfg, key) for key in self._preset_controls()}
+        self.config.user_presets[name]["overlay_font_path"] = cfg.overlay_font_path
+        self.config.selected_preset = "user:" + name
+        self._populate_presets()
+        self.config.save()
+
+    def _delete_preset(self):
+        key = self.combo_preset.currentData() or ""
+        if not key.startswith("user:"):
+            return
+        if QMessageBox.question(self, self._tr("프리셋 삭제"), key[5:]) != QMessageBox.StandardButton.Yes:
+            return
+        self.config.user_presets.pop(key[5:], None)
+        self.config.selected_preset = ""
+        self._populate_presets()
+        self.config.save()
+
+    def _configure_gpu_choices(self, warn=False):
+        if not hasattr(self, "_gpu_capabilities"):
+            from app.ocr_upgrade import directml_device_id
+            from app.machine_translation import _cuda_runtime_available
+            import torch
+            try:
+                machine_gpu = _cuda_runtime_available()
+            except Exception:
+                machine_gpu = False
+            self._gpu_capabilities = (
+                hardware_profile(VULKAN_BINARY).gpu is not None,
+                machine_gpu, torch.cuda.is_available() or directml_device_id() is not None,
+            )
+        changed = False
+        for combo, supported, relevant in zip((self.combo_embedded_compute, self.combo_machine_compute, self.combo_ocr_compute), self._gpu_capabilities, (self._embedded, self._machine, True)):
+            for index in range(combo.count()):
+                if combo.itemData(index) != "cpu":
+                    combo.model().item(index).setEnabled(supported)
+            if not supported and combo.currentData() != "cpu":
+                blocker = QSignalBlocker(combo)
+                combo.setCurrentIndex(combo.findData("cpu"))
+                del blocker
+                changed = changed or relevant
+        if changed and warn:
+            QMessageBox.warning(self, self._tr("알림"), self._tr("지원되는 GPU가 감지되지 않았습니다. CPU 모드로 전환합니다."))
+
+    def _apply_ui_mode(self):
+        advanced = self.config.advanced_mode
+        self.btn_advanced.setText(self._tr("기본 모드") if advanced else self._tr("고급 모드"))
+        self.opt_group.setTitle(self._tr("3. 감시 · LaMa 지우기 · 오버레이 옵션") if advanced else self._tr("3. 오버레이"))
+        for widget in (self.btn_horizontal_layout, self.chk_region_outline,
+                       self.btn_pick_model, self.btn_save_preset, self.btn_delete_preset):
+            widget.setVisible(advanced)
+        self.language_form.setRowVisible(self.combo_ui_language, advanced)
+        self.language_form.setRowVisible(self.lbl_ui_language_note, advanced and self.config.ui_language != self._ui_language)
+        for field in (self.combo_detection_mode, self.combo_ocr_compute, self.combo_ocr_profile):
+            self.llm_form.setRowVisible(field, advanced)
+        for row in range(self.opt_form.rowCount()):
+            item = self.opt_form.itemAt(row, QFormLayout.ItemRole.FieldRole) or self.opt_form.itemAt(row, QFormLayout.ItemRole.SpanningRole)
+            self.opt_form.setRowVisible(row, advanced or (item is not None and item.widget() is self.chk_show_overlay))
+        self.txt_log.setVisible(advanced)
+        self._sync_translation_backend()
+        area = self.centralWidget()
+        area.horizontal_layout = advanced and self.config.horizontal_layout
+        area.set_layout_for_width(self.width())
+        area.widget().layout().activate()
+        area.update_minimum_width()
+
+    def _toggle_advanced(self, enabled):
+        self._remember_layout_size()
+        self.config.advanced_mode = enabled
+        self._apply_ui_mode()
+        self.config.save()
+        self._restore_layout_size()
 
     def _apply_dark_theme(self) -> None:
         self.setStyleSheet(
@@ -803,6 +1019,22 @@ class MainWindow(QMainWindow):
             QPushButton:hover { background-color: #364052; }
             QPushButton:checked { background-color: #254466; border-color: #79b8ff; }
             QPushButton:disabled { background-color: #1b1e25; color: #6c7382; }
+            QRadioButton#watchModeRadio {
+                border: 1px solid #3f485c; border-radius: 5px; padding: 7px 10px;
+                spacing: 8px; background-color: #20242c;
+            }
+            QRadioButton#watchModeRadio:checked {
+                background-color: #254466; border: 1px solid #79b8ff; color: #e6f0ff; font-weight: bold;
+            }
+            QRadioButton#watchModeRadio::indicator {
+                width: 12px; height: 12px; border: 2px solid #737e90;
+                border-radius: 8px; background-color: #16181d;
+            }
+            QRadioButton#watchModeRadio::indicator:checked {
+                border-color: #b7d8ff; background-color: #79b8ff;
+            }
+            QRadioButton#watchModeRadio:disabled { color: #8b96a5; }
+
             """
         )
 
@@ -875,6 +1107,8 @@ class MainWindow(QMainWindow):
 
     def _on_mode_changed(self) -> None:
         win_mode = self.chk_watch_window.isChecked()
+        self.window_target_controls.setVisible(win_mode)
+        self.region_target_controls.setVisible(not win_mode)
         self.combo_windows.setEnabled(win_mode)
         self.btn_refresh_windows.setEnabled(win_mode)
         self.btn_select_region.setEnabled(not win_mode)
@@ -979,10 +1213,11 @@ class MainWindow(QMainWindow):
             self.llm_form.setRowVisible(field, not (self._embedded or self._google or self._machine))
         for field in (self.embedded_model_controls, self.embedded_folder_controls,
                       self.combo_embedded_compute, self.lbl_hardware):
-            self.llm_form.setRowVisible(field, self._embedded)
+            self.llm_form.setRowVisible(field, self._embedded and (field is self.embedded_model_controls or self.config.advanced_mode))
         for field in (self.google_key_controls, self.lbl_google_links, self.spin_google_limit,
                       self.lbl_google_usage, self.lbl_google_note):
             self.llm_form.setRowVisible(field, self._google)
+        self.llm_form.setRowVisible(self.lbl_ollama_status, not self._google)
         if self._google:
             self.lbl_ollama_status.clear()
             self._refresh_google_usage()
@@ -993,7 +1228,7 @@ class MainWindow(QMainWindow):
             self.lbl_ollama_status.setText(self._tr("영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요."))
             self.lbl_ollama_status.setStyleSheet("color: #9aa4b2; font-size: 11px;")
             self.btn_download_machine_model.setEnabled(not machine_model_ready())
-        self.llm_form.setRowVisible(self.combo_machine_compute, self._machine)
+        self.llm_form.setRowVisible(self.combo_machine_compute, self._machine and self.config.advanced_mode)
         self.llm_form.setRowVisible(self.btn_download_machine_model, self._machine)
         if not self._embedded:
             return
@@ -1061,6 +1296,9 @@ class MainWindow(QMainWindow):
         job.progress.connect(self._on_model_progress)
         job.failed.connect(self._on_model_failed)
         job.finished.connect(self._on_model_download_finished)
+        self.combo_preset.setEnabled(False)
+        self.btn_save_preset.setEnabled(False)
+        self.btn_delete_preset.setEnabled(False)
         self.combo_ollama_mode.setEnabled(False)
         self.combo_embedded_compute.setEnabled(False)
         self.combo_machine_compute.setEnabled(False)
@@ -1084,6 +1322,9 @@ class MainWindow(QMainWindow):
             self._model_download = None
         self.btn_download_model.setText(self._tr("모델 다운로드"))
         self.btn_download_machine_model.setText(self._tr("모델 다운로드"))
+        self.combo_preset.setEnabled(True)
+        self.btn_save_preset.setEnabled(True)
+        self.btn_delete_preset.setEnabled(True)
         self.combo_ollama_mode.setEnabled(True)
         self.combo_embedded_compute.setEnabled(True)
         self.combo_machine_compute.setEnabled(True)
@@ -1312,7 +1553,9 @@ class MainWindow(QMainWindow):
         self.config.show_overlay = self.chk_show_overlay.isChecked()
         self.config.background_translation = self.chk_background_translation.isChecked()
         self.config.show_region_outline = self.chk_region_outline.isChecked()
-        self.config.click_through = self.chk_click_through.isChecked()
+        self.config.click_through = True
+        self.config.ollama_url = ""
+        self.config.selected_preset = self.combo_preset.currentData() or ""
         self.config.save()
         return self.config
 
@@ -1388,6 +1631,9 @@ class MainWindow(QMainWindow):
         if not self._worker.isRunning():
             self._worker.start()
 
+        self.combo_preset.setEnabled(False)
+        self.btn_save_preset.setEnabled(False)
+        self.btn_delete_preset.setEnabled(False)
         self.combo_ollama_mode.setEnabled(False)
         self.edit_ollama_url.setEnabled(False)
         self.combo_embedded_compute.setEnabled(False)
@@ -1431,6 +1677,9 @@ class MainWindow(QMainWindow):
         self._foreground_timer.stop()
         self.overlay.clear_patch()
         self.overlay.hide()
+        self.combo_preset.setEnabled(True)
+        self.btn_save_preset.setEnabled(True)
+        self.btn_delete_preset.setEnabled(True)
         self.combo_ollama_mode.setEnabled(True)
         self.edit_ollama_url.setEnabled(True)
         self.combo_embedded_compute.setEnabled(True)

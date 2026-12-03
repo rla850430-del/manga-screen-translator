@@ -487,6 +487,12 @@ CHINESE = {
 }
 
 
+ENGLISH.update({'고급 모드': 'Advanced mode', '기본 모드': 'Basic mode', '프리셋': 'Preset', '프리셋 저장': 'Save preset', '프리셋 삭제': 'Delete preset', '프리셋 이름': 'Preset name', '현재 설정': 'Current settings', '일본어 만화 (세로 번역)': 'Japanese manga (vertical)', '일본어 만화 (가로 번역)': 'Japanese manga (horizontal)', '다국어 만화·웹툰': 'Multilingual comics/webtoons', '문서 번역': 'Document translation', '저사양 모드': 'Low-spec mode', '번역 이미지 복사': 'Copy translated image', '기존 프리셋을 덮어쓸까요?': 'Overwrite existing preset?', '지원되는 GPU가 감지되지 않았습니다. CPU 모드로 전환합니다.': 'No supported GPU detected. Switching to CPU mode.', '3. 오버레이': '3. Overlay'})
+CHINESE.update({'고급 모드': '高级模式', '기본 모드': '基础模式', '프리셋': '预设', '프리셋 저장': '保存预设', '프리셋 삭제': '删除预设', '프리셋 이름': '预设名称', '현재 설정': '当前设置', '일본어 만화 (세로 번역)': '日语漫画（竖排翻译）', '일본어 만화 (가로 번역)': '日语漫画（横排翻译）', '다국어 만화·웹툰': '多语言漫画', '문서 번역': '文档翻译', '저사양 모드': '低配置模式', '번역 이미지 복사': '复制翻译图片', '기존 프리셋을 덮어쓸까요?': '覆盖现有预设？', '지원되는 GPU가 감지되지 않았습니다. CPU 모드로 전환합니다.': '未检测到受支持的 GPU，切换到 CPU 模式。', '3. 오버레이': '3. 叠加层'})
+
+ENGLISH["저사양 모드 (M2M100)"] = "Low-spec mode (M2M100)"
+CHINESE["저사양 모드 (M2M100)"] = "低配置模式（M2M100）"
+
 def localize(language: str, text: str) -> str:
     messages = {"en": ENGLISH, "zh": CHINESE}.get(language)
     return messages.get(text, text) if messages is not None else text
