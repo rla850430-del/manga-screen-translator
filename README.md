@@ -4,8 +4,9 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.8.3 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.3)
+- [Windows x64 v0.8.4 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.4)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
+- [개발자 가이드 및 OCR/번역 엔진 확장 방법](docs/DEVELOPMENT.md)
 
 ## v0.8 기본 및 고급 모드
 
@@ -40,7 +41,7 @@ EXE를 빌드하려면 Python 3.12.1 이상 3.12 계열과 PyInstaller가 필요
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3
-.\build-windows.ps1 -Python .\.venv\Scripts\python.exe
+.\build-windows.ps1 -Python .\.venv\Scripts\python.exe -Edition standard
 ```
 
 Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulkan 엔진을 포함합니다. 사용자 설정은 Windows 로컬 앱 데이터에, API 키는 Windows 자격 증명 관리자에 저장됩니다.
@@ -70,8 +71,9 @@ Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulk
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.3 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.3)
+- [Download v0.8.4 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.4)
 - [English user guide](docs/USER_GUIDE.en.md)
+- [Developer guide and OCR/translation extension points](docs/DEVELOPMENT.en.md)
 
 ## Basic and advanced modes
 
@@ -106,7 +108,7 @@ Building the EXE requires Python 3.12.1 or a newer 3.12 release. After running s
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3
-.\build-windows.ps1 -Python .\.venv\Scripts\python.exe
+.\build-windows.ps1 -Python .\.venv\Scripts\python.exe -Edition standard
 ```
 
 The Windows package includes the standard OCR, detection, and restoration models plus the llama.cpp CPU and Vulkan engines. Settings are saved in local app data, and API keys are stored in Windows Credential Manager.

@@ -2,7 +2,7 @@
   #define Edition "standard"
 #endif
 #ifndef Version
-  #define Version "0.8.3"
+  #error "Pass /DVersion=<version> matching the release-info.json marker."
 #endif
 #if Edition == "cuda"
   #define EditionName "NVIDIA CUDA"

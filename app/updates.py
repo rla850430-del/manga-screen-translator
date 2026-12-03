@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-APP_VERSION = "0.8.3"
+APP_VERSION = "0.8.4"
 REPOSITORY = "rla850430-del/manga-screen-translator"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 WINDOWS_ASSETS = (

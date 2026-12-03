@@ -11,23 +11,29 @@ $ErrorActionPreference = "Stop"
 $Python = (Resolve-Path -LiteralPath $Python).Path
 & $Python -c 'import sys; sys.exit(0 if (3, 12, 1) <= sys.version_info[:3] < (3, 13) else 1)'
 if ($LASTEXITCODE -ne 0) { throw "The Windows build requires Python 3.12.1 or newer within 3.12." }
-$models = Join-Path $PSScriptRoot 'models'
-$engine = Join-Path $PSScriptRoot 'llama-engine/llama-server.exe'
-$vulkan = Join-Path $PSScriptRoot 'llama-engine-vulkan/llama-server.exe'
-if (!(Test-Path -LiteralPath $engine) -or !(Test-Path -LiteralPath $vulkan)) { throw "Run setup.bat to prepare the built-in engine." }
-$verified = @{
-    'big-lama.pt' = '344C77BBCB158F17DD143070D1E789F38A66C04202311AE3A258EF66667A9EA9'
-    'comictextdetector.pt' = '1F90FA60AEEB1EB82E2AC1167A66BF139A8A61B8780ACD351EAD55268540CCCB'
-}
-foreach ($name in $verified.Keys) {
-    if ((Get-FileHash -LiteralPath (Join-Path $models $name)).Hash -ne $verified[$name]) {
-        throw "Model checksum mismatch: $name"
-    }
-}
+& $Python -c 'import sys, torch; sys.exit(0 if bool(torch.version.cuda) == (sys.argv[1] == "cuda") else 1)' $Edition
+if ($LASTEXITCODE -ne 0) { throw "Wrong PyTorch variant for -Edition $Edition. Prepare a matching environment with setup.bat." }
 
-$ocrModelSource = & $Python -c 'from pathlib import Path; import rapidocr; print(Path(rapidocr.__file__).resolve().parent / "models")'
 $onnxRuntime = & $Python -c 'import onnxruntime as ort; from pathlib import Path; assert "DmlExecutionProvider" in ort.get_available_providers(); print(Path(ort.__file__).parent)'
 if ($LASTEXITCODE -ne 0) { throw "Install onnxruntime-directml before building." }
+
+# Shared pins are also used by setup-source.py. Prepare baseline OCR files in
+# fresh environments so the frozen application can run its stock OCR offline.
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    & $Python -c 'from pathlib import Path; from deployment.build_assets import verify_assets; verify_assets(Path.cwd())'
+    if ($LASTEXITCODE -ne 0) { throw "Required build assets are missing or invalid. Run setup.bat first." }
+    $modelNames = & $Python -c 'from deployment.build_assets import MODEL_FILES; print(chr(10).join(MODEL_FILES))'
+    if ($LASTEXITCODE -ne 0) { throw "Could not read model pins." }
+    & $Python -c 'from deployment.build_assets import prepare_stock_ocr_models; prepare_stock_ocr_models()'
+    if ($LASTEXITCODE -ne 0) { throw "Could not prepare stock OCR models." }
+    $ocrModelNames = & $Python -c 'from deployment.build_assets import STOCK_OCR_MODELS; print(chr(10).join(STOCK_OCR_MODELS))'
+    if ($LASTEXITCODE -ne 0) { throw "Could not read stock OCR filenames." }
+    $ocrModelSource = & $Python -c 'from pathlib import Path; import rapidocr; print(Path(rapidocr.__file__).resolve().parent / "models")'
+    if ($LASTEXITCODE -ne 0) { throw "Could not locate stock OCR models." }
+}
+finally { Pop-Location }
+$models = Join-Path $PSScriptRoot 'models'
 $argsForBuild = @(
     '--noconfirm', '--windowed', '--onedir', '--noupx',
     '--name', 'MangaScreenTranslator', '--distpath', $Destination,
@@ -62,7 +68,7 @@ $argsForBuild = @(
     '--hidden-import', 'scipy',
     '--hidden-import', 'pyclipper'
 )
-foreach ($name in @('PP-OCRv6_det_small.onnx', 'PP-OCRv6_rec_small.onnx', 'ch_ppocr_mobile_v2.0_cls_mobile.onnx')) {
+foreach ($name in $ocrModelNames) {
     $file = Join-Path $ocrModelSource $name
     if (Test-Path -LiteralPath $file) {
         $argsForBuild += @('--add-data', "$file;rapidocr/models")
@@ -73,7 +79,7 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
 
 $app = Join-Path $Destination 'MangaScreenTranslator'
 New-Item -ItemType Directory -Path (Join-Path $app '_internal/models') -Force | Out-Null
-foreach ($name in $verified.Keys) {
+foreach ($name in $modelNames) {
     Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $app '_internal/models')
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'README.en.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $app

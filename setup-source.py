@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import subprocess
@@ -10,22 +9,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from deployment.build_assets import LLAMA_ENGINES, MODEL_FILES, engine_url, sha256
+
 ROOT = Path(__file__).resolve().parent
-MODEL_FILES = {
-    "big-lama.pt": (
-        "https://huggingface.co/signature-ai/big-lama/resolve/0c69ed801efa8bda408da0a9203da9800d0ea9e7/big-lama.pt",
-        "344c77bbcb158f17dd143070d1e789f38a66c04202311ae3a258ef66667a9ea9",
-    ),
-    "comictextdetector.pt": (
-        "https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.2.1/comictextdetector.pt",
-        "1f90fa60aeeb1eb82e2ac1167a66bf139a8a61b8780acd351ead55268540cccb",
-    ),
-}
-
-
-def sha256(path: Path) -> str:
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def install_model(destination: Path, url: str, checksum: str) -> None:
@@ -53,7 +39,7 @@ def install_engine(folder: str, variant: str, checksum: str) -> None:
     if (destination / "llama-server.exe").is_file():
         return
 
-    url = f"https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-{variant}-x64.zip"
+    url = engine_url(variant)
     with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
         archive = Path(temporary) / "llama-engine.zip"
         install_model(archive, url, checksum)
@@ -99,8 +85,8 @@ def main() -> None:
 
     for name, (url, checksum) in MODEL_FILES.items():
         install_model(ROOT / "models" / name, url, checksum)
-    install_engine("llama-engine", "cpu", "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836")
-    install_engine("llama-engine-vulkan", "vulkan", "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22")
+    for folder, (variant, checksum) in LLAMA_ENGINES.items():
+        install_engine(folder, variant, checksum)
     print("설치 완료. 이제 run.bat으로 실행하세요.")
 
 

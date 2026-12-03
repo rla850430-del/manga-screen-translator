@@ -4,8 +4,9 @@
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.3 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.3)
+- [Download v0.8.4 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.4)
 - [English user guide](docs/USER_GUIDE.en.md)
+- [Developer guide and OCR/translation extension points](docs/DEVELOPMENT.en.md)
 
 ## Basic and advanced modes
 
@@ -40,7 +41,7 @@ Building the EXE requires Python 3.12.1 or a newer 3.12 release. After running s
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3
-.\build-windows.ps1 -Python .\.venv\Scripts\python.exe
+.\build-windows.ps1 -Python .\.venv\Scripts\python.exe -Edition standard
 ```
 
 The Windows package includes the standard OCR, detection, and restoration models plus the llama.cpp CPU and Vulkan engines. Settings are saved in local app data, and API keys are stored in Windows Credential Manager.

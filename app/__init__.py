@@ -1,1 +1,1 @@
-"""Manga & Screen Real-Time Local Gemma Translator."""
+"""Real-time screen OCR, translation and overlay application."""

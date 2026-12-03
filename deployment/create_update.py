@@ -1,51 +1,100 @@
-"""Create a future incremental ZIP between two verified edition package directories."""
-from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED
+"""Create a verified incremental ZIP from two canonical release trees."""
+from __future__ import annotations
+
 import argparse
 import json
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
 
-from update_helper import digest, read_marker, safe_path, MARKER
+# Preserve the original direct-file invocation as well as python -m.
+if __package__ in (None, ""):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def files(root):
+from deployment.release_bundle import COMPRESSION_LEVEL, PORTABLE_LIMIT, is_private_file
+from deployment.update_helper import digest, read_marker, safe_path
+
+
+def files(root: Path) -> dict[str, str]:
+    """Collect only application paths that the updater can legally apply."""
+    root = root.resolve()
     result = {}
-    for p in root.rglob("*"):
-        if not p.is_file():
+    names = set()
+    for path in root.rglob("*"):
+        if not path.is_file() or "__pycache__" in path.parts:
             continue
-        name = p.relative_to(root).as_posix()
+        relative = path.relative_to(root)
+        name = relative.as_posix()
+        if is_private_file(relative):
+            continue
         try:
             safe_path(root, name)
         except ValueError:
             continue  # e.g. the installer's uninstaller or user-created files
-        if "__pycache__" not in p.parts:
-            result[name] = digest(p)
+        if path.is_symlink() or name.casefold() in names:
+            raise ValueError(f"Unexpected linked or duplicate release path: {name}")
+        names.add(name.casefold())
+        result[name] = digest(path)
     return result
 
-def create_update(old, new, output):
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(map(int, version[1:].split(".")))
+
+
+def create_update(old: Path, new: Path, output: Path) -> Path:
+    """Write a delta from an older release of the same edition, atomically."""
+    old, new, output = old.resolve(), new.resolve(), output.resolve()
     old_info, new_info = read_marker(old), read_marker(new)
-    if old_info["edition"] != new_info["edition"] or old_info["version"] == new_info["version"]:
-        raise ValueError("Updates need different versions of the same edition.")
-    a,b = files(old),files(new)
-    entries = [{"path":n,"old":a.get(n),"new":b.get(n)}
-               for n in sorted(set(a)|set(b)) if a.get(n)!=b.get(n)]
-    edition = "standard" if new_info["edition"]=="standard" else "nvidia-cuda"
-    filename = f"MangaScreenTranslator-{new_info['version']}-from-{old_info['version']}-windows-x64-{edition}-update.zip"
-    output.mkdir(parents=True,exist_ok=True)
-    path=output/filename
-    manifest={"base":old_info["version"],"target":new_info["version"],"edition":new_info["edition"],"files":entries}
-    with ZipFile(path,"w",ZIP_DEFLATED,compresslevel=3) as z:
-        z.writestr("manifest.json",json.dumps(manifest,ensure_ascii=False))
-        for entry in entries:
-            if entry["new"]:
-                z.write(new/entry["path"],"files/"+entry["path"])
-    if path.stat().st_size >= 2_000_000_000:
-        path.unlink()
-        raise ValueError("Update too large; offer the full installer instead.")
+    if (old_info["edition"] != new_info["edition"]
+            or _version_key(old_info["version"]) >= _version_key(new_info["version"])):
+        raise ValueError("Updates need an older version of the same edition.")
+    if any(output == tree or output.is_relative_to(tree) for tree in (old, new)):
+        raise ValueError("Update output must be outside both release trees.")
+    before, after = files(old), files(new)
+    entries = [
+        {"path": name, "old": before.get(name), "new": after.get(name)}
+        for name in sorted(set(before) | set(after))
+        if before.get(name) != after.get(name)
+    ]
+    edition = "standard" if new_info["edition"] == "standard" else "nvidia-cuda"
+    filename = (
+        f"MangaScreenTranslator-{new_info['version']}-from-{old_info['version']}"
+        f"-windows-x64-{edition}-update.zip"
+    )
+    manifest = {
+        "base": old_info["version"],
+        "target": new_info["version"],
+        "edition": new_info["edition"],
+        "files": entries,
+    }
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / filename
+    with tempfile.TemporaryDirectory(prefix=".mst-delta-", dir=output) as temporary:
+        pending = Path(temporary) / filename
+        with ZipFile(pending, "w", ZIP_DEFLATED, compresslevel=COMPRESSION_LEVEL) as archive:
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+            for entry in entries:
+                if entry["new"]:
+                    archive.write(new / entry["path"], "files/" + entry["path"])
+        if pending.stat().st_size >= PORTABLE_LIMIT:
+            raise ValueError("Update too large; offer the full installer instead.")
+        with ZipFile(pending) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("Update ZIP integrity check failed")
+        pending.replace(path)
     return path
 
-if __name__=="__main__":
-    parser=argparse.ArgumentParser()
-    parser.add_argument("old",type=Path)
-    parser.add_argument("new",type=Path)
-    parser.add_argument("output",type=Path)
-    args=parser.parse_args()
-    print(create_update(args.old,args.new,args.output))
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("old", type=Path)
+    parser.add_argument("new", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    print(create_update(args.old, args.new, args.output))
+
+
+if __name__ == "__main__":
+    main()

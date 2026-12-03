@@ -1,10 +1,10 @@
-# Live Screen Translator user guide (v0.8.3)
+# Live Screen Translator user guide (v0.8.4)
 
 [한국어 사용 설명서](USER_GUIDE.md) · [Latest Windows download](https://github.com/rla850430-del/manga-screen-translator/releases/latest) · [English README](../README.en.md)
 
 Live Screen Translator recognizes visible text using OCR (optical character recognition), translates it, and overlays the translation near its original position. It is intended for stable screen content such as manga, webtoons, PDFs, images and web documents. It does not modify the source file. Because recognition waits for the screen to settle, fast-changing video subtitles, continuously moving games and live chat are not ideal targets.
 
-This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.3 interface and features.
+This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.4 interface and features.
 
 ## 1. Installation and first launch
 
@@ -86,7 +86,7 @@ Select a window from the list; refresh the list if necessary. Keep that window i
 | Mode | Behavior |
 | --- | --- |
 | Automatic translation | Start OCR and translation after a screen change has settled |
-| Manual translation (F10) | Detect changes but translate only when F10 or the immediate-translation button is pressed |
+| Manual translation (F10) | Detect changes and translate on F10 or the immediate-translation button. If background translation is enabled, selecting a new region while monitoring also triggers one translation |
 
 Frequent changes can cause repeated processing. Narrow the captured region or use manual mode. A changed screen clears the previous translation. By default, F8 hides the overlay and pauses translation. Enable **Continue translating while the overlay is hidden** in Advanced mode to keep translating in the background.
 
@@ -175,7 +175,7 @@ The default restores the original text area using LaMa and composites translated
 - **Preserve original text color**: use the sampled source color.
 - **Translation text color**: choose a custom color which overrides source-color preservation. A contrasting outline helps readability. Reset to automatic to restore the previous color mode.
 
-### Horizontal output from vertical manga (v0.8.3)
+### Horizontal output from vertical manga (v0.8.4)
 
 Select the horizontal manga preset or enable forced horizontal translation. OCR retains the Japanese reading direction while the output becomes horizontal.
 

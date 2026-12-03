@@ -17,3 +17,11 @@ tests/out_*.png
 /ocr-models/
 
 /instance.lock
+
+/artifacts/
+
+/release-assets/
+
+/release-stage/
+
+/release-tree/

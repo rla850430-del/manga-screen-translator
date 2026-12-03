@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -8,10 +7,8 @@ from zipfile import ZipFile
 
 from app.updates import available_update, incremental_asset
 
-DEPLOYMENT = Path(__file__).resolve().parents[1] / "deployment"
-sys.path.insert(0, str(DEPLOYMENT))
-from create_update import create_update
-from update_helper import apply_update, digest, safe_path
+from deployment.create_update import create_update
+from deployment.update_helper import apply_update, digest, safe_path
 
 
 class UpdateTests(unittest.TestCase):
@@ -21,6 +18,7 @@ class UpdateTests(unittest.TestCase):
         (root/"release-info.json").write_text(json.dumps({"version": version, "edition": edition}),encoding="utf-8")
         (root/"MangaScreenTranslator.exe").write_bytes(b"executable")
 
+    @patch("app.updates.APP_VERSION", "0.8.3")
     def test_matching_asset_and_notice(self):
         tag="v0.8.4"
         p=f"MangaScreenTranslator-{tag}-from-v0.8.3-windows-x64-standard-update.zip"

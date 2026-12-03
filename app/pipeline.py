@@ -5,26 +5,44 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, cast
 
 import numpy as np
 import torch
 
 from app.config import AppConfig
-from app.embedded_engine import EmbeddedEngine, VULKAN_BINARY, use_vram_saver
+from app.embedded_engine import VULKAN_BINARY, use_vram_saver
 from app.local_hardware import hardware_profile
-from app.google_translation import GoogleTranslator
 from app.machine_translation import MachineTranslator
-from app.ollama_connection import load_google_key, load_ollama_key
-from app.ocr_upgrade import HayaiOCREngine, PreferredRapidOCR, directml_device_id, supports_advanced_rapid
-from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measure_source_layout, allocate_horizontal_bounds, parse_text_color
-from app.translator import GemmaTranslator
-from app.vision import (
-    ComicTextDetectorEngine,
-    DetectedBlock,
-    LamaInpainter,
-    MangaOCREngine,
-    RapidOCREngine,
+from app.ocr.acceleration import directml_device_id, supports_advanced_rapid
+from app.ocr.comic_detector import ComicTextDetectorEngine
+from app.ocr.common import DetectedBlock
+from app.ocr.factory import OCRFactory
+from app.ocr.filtering import FrameOCRFilter
+from app.ocr.hayai import HayaiOCREngine
+from app.ocr.interfaces import (
+    BackgroundRestorer,
+    ComicDetector,
+    ComicRecognizer,
+    OCRBackendFactory,
+    ScreenRecognizer,
+)
+from app.ocr.manga import MangaOCREngine
+from app.ocr.preferred_rapid import PreferredRapidOCR
+from app.ocr.rapid import RapidOCREngine
+from app.ocr.restoration import LamaInpainter
+from app.renderer import (
+    OverlayPatch,
+    RenderedBlock,
+    allocate_horizontal_bounds,
+    build_overlay_patch,
+    measure_source_layout,
+    parse_text_color,
+)
+from app.translation_backends import (
+    BackendFactory,
+    create_translation_backend,
+    update_translation_settings,
 )
 
 
@@ -52,10 +70,27 @@ class PipelineResult:
 
 
 class TranslationPipeline:
-    """End-to-end Multilingual Screen/Manga -> Detect -> OCR -> Gemma -> LaMa -> Overlay Patch."""
+    """Coordinate OCR, translation, restoration and rendering for a captured frame.
 
-    def __init__(self, config: AppConfig, *, ocr_progress: Callable[[int], None] = lambda percent: None) -> None:
+    Inject either factory to replace an engine without changing the worker or
+    rendering logic. Model initialization remains lazy via ensure_loaded().
+    """
+
+    def __init__(
+        self, config: AppConfig, *,
+        ocr_progress: Callable[[int], None] = lambda percent: None,
+        ocr_factory: OCRBackendFactory | None = None,
+        translation_factory: BackendFactory | None = None,
+    ) -> None:
         self.config = config
+        # Keep the existing module-level constructor names as injection points
+        # for older callers/tests. New adapters can supply their own factory.
+        self._ocr_factory = ocr_factory if ocr_factory is not None else OCRFactory(
+            detector=ComicTextDetectorEngine, manga=MangaOCREngine,
+            hayai=HayaiOCREngine, rapid=RapidOCREngine,
+            preferred_rapid=PreferredRapidOCR, restorer=LamaInpainter,
+            directml_device=directml_device_id, supports_advanced=supports_advanced_rapid,
+        )
         self._closed = threading.Event()
         self._ocr_progress = ocr_progress
         cuda_available = torch.cuda.is_available()
@@ -65,26 +100,12 @@ class TranslationPipeline:
         self.low_vram = use_vram_saver(config.embedded_memory_mode, local_gpu)
         self.device = "cuda" if config.use_gpu and cuda_available and not self.low_vram else "cpu"
         self.ocr_device = "cuda" if config.ocr_compute != "cpu" and cuda_available and not self.low_vram else "cpu"
-        self.detector: ComicTextDetectorEngine | None = None
-        self.manga_ocr: MangaOCREngine | HayaiOCREngine | None = None
-        self.rapid_ocrs: dict[tuple[str, bool, bool, bool, str], RapidOCREngine | PreferredRapidOCR] = {}
-        self.inpainter: LamaInpainter | None = None
-        self.embedded = None
-        if config.embedded_local and not (config.google_translation or config.machine_translation):
-            self.embedded = EmbeddedEngine(config.embedded_model, config.embedded_compute, config.embedded_memory_mode)
-        if config.machine_translation:
-            self.translator = MachineTranslator(config.source_language, config.target_language, config.machine_compute)
-        elif config.google_translation:
-            self.translator = GoogleTranslator(load_google_key(), config.google_monthly_limit, config.target_language)
-        else:
-            self.translator = GemmaTranslator(
-                embedded=self.embedded,
-                ollama_url=config.ollama_url,
-                api_key="" if self.embedded else load_ollama_key(config.ollama_url),
-                model_name=config.model_name,
-                source_language=config.source_language,
-                target_language=config.target_language,
-            )
+        self.detector: ComicDetector | None = None
+        self.manga_ocr: ComicRecognizer | None = None
+        self.rapid_ocrs: dict[tuple[str, bool, bool, bool, str], ComicRecognizer | ScreenRecognizer] = {}
+        self.inpainter: BackgroundRestorer | None = None
+        translator_factory = translation_factory if translation_factory is not None else create_translation_backend
+        self.translator, self.embedded = translator_factory(config)
 
     def _is_comic_mode(self) -> bool:
         return "만화" in self.config.detection_mode
@@ -95,56 +116,37 @@ class TranslationPipeline:
     def _use_manga_ocr(self) -> bool:
         return "일본어" in self.config.source_language and self._is_comic_mode()
 
-    def _get_rapid_ocr(self, source_language: str) -> RapidOCREngine | PreferredRapidOCR:
+    def _get_rapid_ocr(self, source_language: str) -> ComicRecognizer | ScreenRecognizer:
+        """Compatibility alias for older test and integration callers."""
+        return self._get_multilingual_ocr(source_language)
+
+    def _get_multilingual_ocr(self, source_language: str) -> ComicRecognizer | ScreenRecognizer:
         comic = self._is_comic_mode()
         fast = self.config.fast_general_ocr and not comic
         gpu = self.config.ocr_compute != "cpu" and not self.low_vram
         profile = self.config.ocr_profile
         key = (source_language, fast, comic, gpu, profile)
         if key not in self.rapid_ocrs:
-            if profile == "new" and gpu and not comic and supports_advanced_rapid(source_language):
-                self.rapid_ocrs[key] = PreferredRapidOCR(
-                    source_language, fast, progress=self._ocr_progress, cancelled=self._closed.is_set,
-                )
-            else:
-                self.rapid_ocrs[key] = RapidOCREngine(
-                    source_language=source_language, fast_detection=fast, comic_crops=comic,
-                )
-                if gpu:
-                    self.rapid_ocrs[key].prepare_gpu()
+            self.rapid_ocrs[key] = self._ocr_factory.create_multilingual_recognizer(
+                source_language, comic=comic, fast_detection=fast, profile=profile, prefer_gpu=gpu,
+                progress=self._ocr_progress, cancelled=self._closed.is_set,
+            )
         return self.rapid_ocrs[key]
 
     def ensure_loaded(self) -> None:
         if self._is_comic_mode() and self.detector is None:
-            try:
-                self.detector = ComicTextDetectorEngine(device=self.ocr_device)
-            except RuntimeError:
-                if self.ocr_device != "cuda":
-                    raise
-                self.detector = ComicTextDetectorEngine(device="cpu")
+            self.detector = self._ocr_factory.create_detector(self.ocr_device)
         if self._use_manga_ocr():
             if self.manga_ocr is None:
-                hayai_backend = None
-                if self.config.ocr_profile == "new" and self.config.ocr_compute != "cpu" and not self.low_vram:
-                    if self.ocr_device == "cuda":
-                        hayai_backend = "cuda"
-                    elif directml_device_id() is not None:
-                        hayai_backend = "directml"
-                if hayai_backend:
-                    self.manga_ocr = HayaiOCREngine(
-                        backend=hayai_backend, progress=self._ocr_progress, cancelled=self._closed.is_set,
-                    )
-                else:
-                    try:
-                        self.manga_ocr = MangaOCREngine(device=self.ocr_device)
-                    except RuntimeError:
-                        if self.ocr_device != "cuda":
-                            raise
-                        self.manga_ocr = MangaOCREngine(device="cpu")
+                self.manga_ocr = self._ocr_factory.create_japanese_recognizer(
+                    self.config.ocr_profile, self.ocr_device,
+                    self.config.ocr_compute != "cpu" and not self.low_vram,
+                    progress=self._ocr_progress, cancelled=self._closed.is_set,
+                )
         else:
-            self._get_rapid_ocr(self.config.source_language)
+            self._get_multilingual_ocr(self.config.source_language)
         if not self.config.fast_text_overlay and self.inpainter is None:
-            self.inpainter = LamaInpainter(device=self.device)
+            self.inpainter = self._ocr_factory.create_restorer(self.device)
 
     def update_config(self, config: AppConfig) -> None:
         if (config.ocr_compute != self.config.ocr_compute
@@ -154,13 +156,7 @@ class TranslationPipeline:
             self.manga_ocr = None
             self.rapid_ocrs.clear()
         self.config = config
-        self.translator.update_settings(
-            ollama_url=config.ollama_url,
-            api_key="" if self.embedded or config.google_translation or config.machine_translation else load_ollama_key(config.ollama_url),
-            model_name=config.model_name,
-            source_language=config.source_language,
-            target_language=config.target_language,
-        )
+        update_translation_settings(config, self.translator, self.embedded)
 
     def close(self) -> None:
         self._closed.set()
@@ -228,37 +224,35 @@ class TranslationPipeline:
             if cancelled():
                 return None
             t1 = time.perf_counter()
+            block_filter = FrameOCRFilter(blocks)
             if self._use_manga_ocr():
                 assert self.manga_ocr is not None
                 ocr = self.manga_ocr
             else:
-                ocr = self._get_rapid_ocr(self.config.source_language)
-                ocr.reset_comic_timings()
+                ocr = cast(ComicRecognizer, self._get_multilingual_ocr(self.config.source_language))
+            ocr.reset_comic_timings()
 
             if len(blocks) <= 8:
-                blocks = ocr.recognize_blocks(bgr_img, blocks)
+                blocks = block_filter.filter_recognized(ocr.recognize_blocks(bgr_img, blocks))
             else:
                 pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation"))
                 recognized = []
                 for offset in range(0, len(blocks), 8):
                     if cancelled():
                         return None
-                    batch = ocr.recognize_blocks(bgr_img, blocks[offset:offset + 8])
+                    batch = block_filter.filter_recognized(ocr.recognize_blocks(bgr_img, blocks[offset:offset + 8]))
                     if batch and not cancelled():
                         recognized.extend(batch)
                         translations.append(pool.submit(translate, batch))
                 blocks = recognized
             timings["ocr"] = (time.perf_counter() - t1) * 1000.0
-            if isinstance(ocr, (MangaOCREngine, HayaiOCREngine)):
-                timings["ocr_manga_cuda"] = int(ocr.device == "cuda")
-                timings["ocr_hayai_directml"] = int(ocr.device == "directml")
-                timings["ocr_hayai"] = int(isinstance(ocr, HayaiOCREngine) and ocr.using_hayai)
-            elif isinstance(ocr, RapidOCREngine):
-                timings.update(ocr.comic_timings)
+            timings.update(ocr.get_comic_timings())
         else:
             t0 = time.perf_counter()
-            rapid = self._get_rapid_ocr(self.config.source_language)
+            rapid = cast(ScreenRecognizer, self._get_multilingual_ocr(self.config.source_language))
             mask, blocks = rapid.detect_and_recognize_general(bgr_img)
+            block_filter = FrameOCRFilter(blocks)
+            blocks = block_filter.filter_recognized(blocks)
             timings["detect_ocr"] = (time.perf_counter() - t0) * 1000.0
             timings["ocr_directml"] = int(rapid.general_gpu_active)
 
@@ -284,7 +278,7 @@ class TranslationPipeline:
                               widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
                               preserve_color=self.config.preserve_source_color,
                               custom_color=parse_text_color(self.config.custom_text_color))
-                for blk, tr in zip(blocks, translated_list)
+                for blk, tr in block_filter.filter_translated(blocks, translated_list)
             ]
             allocate_horizontal_bounds(text_blocks, bgr_img.shape[1], bgr_img.shape[0],
                                        self.config.horizontal_expand_ratio, self.config.horizontal_expand_auto,
@@ -337,7 +331,7 @@ class TranslationPipeline:
                     prefer_left=not self._is_comic_mode(),
                 ),
             )
-            for blk, tr in zip(blocks, translated_list)
+            for blk, tr in block_filter.filter_translated(blocks, translated_list)
         ]
 
         allocate_horizontal_bounds(rendered_blocks, w, h,

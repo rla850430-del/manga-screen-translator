@@ -56,14 +56,16 @@ class MonitorWorker(QThread):
             self._force_refresh = self._overlay_enabled and self._config.automatic_translation
             self._wake.set()
 
-    def configure_region(self, rect: Rect | None) -> None:
+    def configure_region(self, rect: Rect | None, *, refresh: bool = False) -> None:
+        """Change the target atomically, optionally triggering one manual refresh."""
         with self._lock:
             self._mode = "region"
             self._target_hwnd = None
             self._target_rect = rect
             self._invalidate_requested = True
             self._frame_cancel.set()
-            self._force_refresh = self._overlay_enabled and self._config.automatic_translation
+            self._force_refresh = (self._overlay_enabled and rect is not None
+                                   and (self._config.automatic_translation or refresh))
             self._wake.set()
 
     def update_config(self, config: AppConfig) -> None:
