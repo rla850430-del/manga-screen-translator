@@ -93,3 +93,9 @@ Use **Translation font** to choose a Windows font or a `.ttf`, `.otf`, or `.ttc`
 ## Update the app
 
 Click **Check for updates** at the top of the window. When a new version is available, choose your edition to start the ZIP download in your browser. Close the running app, extract the new ZIP, and run the new EXE. Extract both CUDA ZIPs to the same location.
+
+## Local Ollama and translation appearance
+
+Select Local Ollama, start the server and enter its address (default: `http://localhost:11434`), then check the connection and choose a model. Enter an API key only if required by the server. Ollama Cloud is not supported.
+
+In Advanced mode, forced horizontal translation offers a 1.0–2.5× maximum expansion, automatic fitting and left/center/right alignment. Expansion is constrained by neighbouring detected text. A custom translation text color overrides source color preservation and can be reset.

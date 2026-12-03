@@ -5,6 +5,7 @@ import os
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -184,7 +185,11 @@ class AppConfig:
     auto_font_size: bool = True
     allow_font_overflow: bool = False
     force_horizontal_translation: bool = False
+    horizontal_expand_ratio: float = 2.5
+    horizontal_expand_auto: bool = True
+    horizontal_text_alignment: str = "center"
     preserve_source_color: bool = False
+    custom_text_color: str = ""
     embedded_local: bool = True
     embedded_model: str = ""
     embedded_compute: str = "auto"
@@ -198,8 +203,17 @@ class AppConfig:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
                 filtered = {k: v for k, v in data.items() if k in valid_keys}
-                filtered["ollama_url"] = ""
-                filtered["embedded_local"] = not (filtered.get("google_translation") or filtered.get("machine_translation"))
+                address = str(filtered.get("ollama_url") or "")
+                hostname = urlsplit(address).hostname or ""
+                local_selected = (bool(address) and hostname != "ollama.com" and not hostname.endswith(".ollama.com")
+                                  and not filtered.get("google_translation") and not filtered.get("machine_translation")
+                                  and not filtered.get("embedded_local", False))
+                filtered["ollama_url"] = address if local_selected else ""
+                filtered["embedded_local"] = not (local_selected or filtered.get("google_translation") or filtered.get("machine_translation"))
+                remembered = str(filtered.get("local_ollama_url") or "")
+                remembered_host = urlsplit(remembered).hostname or ""
+                if not remembered or remembered_host == "ollama.com" or remembered_host.endswith(".ollama.com"):
+                    filtered["local_ollama_url"] = "http://localhost:11434"
                 filtered["click_through"] = True
                 if filtered.get("embedded_model") == "deepseek":
                     filtered["embedded_model"] = ""

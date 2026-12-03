@@ -67,6 +67,56 @@ class RenderedBlock:
     preserve_source: bool = False
     widen_horizontal: bool = False
     preserve_color: bool = False
+    custom_color: tuple[int, int, int] | None = None
+    display_bounds: tuple[int, int, int, int] | None = None
+    horizontal_alignment: str = "center"
+
+
+def allocate_horizontal_bounds(blocks: list[RenderedBlock], width: int, height: int,
+                               ratio: float = 2.5, automatic: bool = True,
+                               alignment: str = "center") -> None:
+    """Reserve space beside vertical source blocks without covering neighbouring OCR boxes."""
+    ratio = min(2.5, max(1.0, float(ratio)))
+    originals = [(max(0, min(width, b.xyxy[0])), max(0, min(height, b.xyxy[1])),
+                  max(0, min(width, b.xyxy[2])), max(0, min(height, b.xyxy[3]))) for b in blocks]
+    for index, block in enumerate(blocks):
+        block.horizontal_alignment = alignment if alignment in ("left", "center", "right") else "center"
+        block.display_bounds = None
+        if not block.widen_horizontal or block.preserve_source:
+            continue
+        x1, y1, x2, y2 = originals[index]
+        if x2 <= x1 or y2 <= y1:
+            continue
+        low, high = 0, width
+        for j, (a, b, c, d) in enumerate(originals):
+            if j == index or min(y2, d) <= max(y1, b):
+                continue
+            shares_gap = blocks[j].widen_horizontal and not blocks[j].preserve_source
+            if c <= x1:
+                boundary = (c + x1 + 1) // 2 if shares_gap else c + 2
+                low = max(low, min(x1, boundary))
+            elif a >= x2:
+                boundary = (x2 + a + 1) // 2 if shares_gap else a - 2
+                high = min(high, max(x2, boundary))
+            else:
+                # Already-overlapping source boxes cannot be separated by expansion.
+                if a < x1:
+                    low = max(low, x1)
+                if c > x2:
+                    high = min(high, x2)
+                if a >= x1 and c <= x2:
+                    low, high = max(low, x1), min(high, x2)
+        desired = min(width, max(x2 - x1, round((x2 - x1) * ratio)))
+        center = (x1 + x2) / 2
+        if automatic:
+            span = min(desired, high - low)
+            left = max(low, min(round(center - span / 2), high - span))
+            right = left + span
+        else:
+            left = max(low, round(center - desired / 2))
+            right = min(high, round(center - desired / 2) + desired)
+        block.display_bounds = (min(left, x1), y1, max(right, x2), y2)
+
 
 
 @dataclass(frozen=True)
@@ -306,6 +356,21 @@ def _fit_text_layout(
     return best
 
 
+
+def parse_text_color(value: str) -> tuple[int, int, int] | None:
+    if not isinstance(value, str) or len(value) != 7 or not value.startswith("#"):
+        return None
+    try:
+        return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+    except ValueError:
+        return None
+
+
+def contrast_outline(color: tuple[int, int, int]) -> tuple[int, int, int]:
+    luminance = sum(c * k for c, k in zip(color, (0.299, 0.587, 0.114)))
+    return (15, 15, 20) if luminance >= 128 else (255, 255, 255)
+
+
 def _choose_text_colors(
     fg_rgb: tuple[int, int, int],
     bg_rgb: tuple[int, int, int],
@@ -398,14 +463,12 @@ def build_overlay_patch(
         fg_color, stroke_color = _choose_text_colors(
             blk.fg_rgb, blk.bg_rgb, rgb, (x1, y1, x2, y2)
         )
-        if blk.preserve_color:
-            fg_color = blk.fg_rgb
-            stroke_color = (15, 15, 20) if sum(c * k for c, k in zip(fg_color, (0.299, 0.587, 0.114))) >= 128 else (255, 255, 255)
-        if blk.widen_horizontal:
-            width = min(w, round((x2 - x1) * 2.5))
-            x1 = max(0, min(round((x1 + x2 - width) / 2), w - width))
-            x2 = x1 + width
-        if allow_overflow:
+        if blk.custom_color is not None or blk.preserve_color:
+            fg_color = blk.custom_color if blk.custom_color is not None else blk.fg_rgb
+            stroke_color = contrast_outline(fg_color)
+        if blk.display_bounds is not None:
+            x1, y1, x2, y2 = blk.display_bounds
+        if allow_overflow and not blk.widen_horizontal:
             # Keep the preferred size and give the text room along its writing direction.
             min_size = max_size = max(1, round(glyph_size)) if glyph_size is not None else max_font_size
             glyph_size = None
@@ -449,7 +512,14 @@ def build_overlay_patch(
 
         for line, (bx1, by1, bx2, by2) in zip(lines, boxes):
             width = bx2 - bx1
-            if left_aligned:
+            if blk.widen_horizontal:
+                if blk.horizontal_alignment == "left":
+                    tx = x1
+                elif blk.horizontal_alignment == "right":
+                    tx = x2 - width
+                else:
+                    tx = x1 + (x2 - x1 - width) // 2
+            elif left_aligned:
                 tx = left_anchor
             else:
                 tx = max(x1, min(round(cx - width / 2), x2 - width))

@@ -493,6 +493,15 @@ CHINESE.update({'고급 모드': '高级模式', '기본 모드': '基础模式'
 ENGLISH["저사양 모드 (M2M100)"] = "Low-spec mode (M2M100)"
 CHINESE["저사양 모드 (M2M100)"] = "低配置模式（M2M100）"
 
+ENGLISH.update({'자동 맞춤 (주변 영역 고려)': 'Auto fit (consider neighbours)', '가로쓰기 최대 확장': 'Horizontal max expansion', '가로쓰기 정렬': 'Horizontal text alignment', '왼쪽': 'Left', '가운데': 'Center', '오른쪽': 'Right'})
+CHINESE.update({'자동 맞춤 (주변 영역 고려)': '自动适应（考虑周围区域）', '가로쓰기 최대 확장': '横排最大扩展', '가로쓰기 정렬': '横排对齐', '왼쪽': '左对齐', '가운데': '居中', '오른쪽': '右对齐'})
+
+ENGLISH["Ollama Cloud는 지원하지 않습니다. 로컬 서버 주소를 입력하세요."] = "Ollama Cloud is not supported. Enter a local server address."
+CHINESE["Ollama Cloud는 지원하지 않습니다. 로컬 서버 주소를 입력하세요."] = "不支持 Ollama Cloud。请输入本地服务器地址。"
+
+ENGLISH.update({"색상 선택…": "Choose color…", "번역 글자 색상": "Translation text color"})
+CHINESE.update({"색상 선택…": "选择颜色…", "번역 글자 색상": "翻译文字颜色"})
+
 def localize(language: str, text: str) -> str:
     messages = {"en": ENGLISH, "zh": CHINESE}.get(language)
     return messages.get(text, text) if messages is not None else text

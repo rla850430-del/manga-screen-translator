@@ -4,7 +4,7 @@
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.0 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.0)
+- [Download v0.8.1 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.1)
 - [English user guide](docs/USER_GUIDE.en.md)
 
 ## Basic and advanced modes
@@ -22,7 +22,7 @@ Extract the Standard ZIP to a folder. For the NVIDIA CUDA edition, extract both 
 
 ## Set up translation
 
-The **Built-in local engine** is selected by default for new installations. It translates on the CPU or a Vulkan-capable GPU without Ollama or an API key. Select a model and download it, or choose a compatible GGUF file you already have. The app also supports low-spec M2M100 translation and Google Cloud Translation.
+The **Built-in local engine** is selected by default for new installations. It translates on the CPU or a Vulkan-capable GPU without Ollama or an API key. Select a model and download it, or choose a compatible GGUF file you already have. The app also supports local Ollama, low-spec M2M100 translation, and Google Cloud Translation.
 
 To change the menus to English, select **English** under **Interface language** and restart the app.
 

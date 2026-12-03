@@ -16,7 +16,7 @@ from app.google_translation import GoogleTranslator
 from app.machine_translation import MachineTranslator
 from app.ollama_connection import load_google_key, load_ollama_key
 from app.ocr_upgrade import HayaiOCREngine, PreferredRapidOCR, directml_device_id, supports_advanced_rapid
-from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measure_source_layout
+from app.renderer import OverlayPatch, RenderedBlock, build_overlay_patch, measure_source_layout, allocate_horizontal_bounds, parse_text_color
 from app.translator import GemmaTranslator
 from app.vision import (
     ComicTextDetectorEngine,
@@ -256,9 +256,13 @@ class TranslationPipeline:
                 RenderedBlock(blk.xyxy, blk.text, tr, self._vertical_output(blk), blk.fg_rgb, blk.bg_rgb,
                               preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
                               widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
-                              preserve_color=self.config.preserve_source_color)
+                              preserve_color=self.config.preserve_source_color,
+                              custom_color=parse_text_color(self.config.custom_text_color))
                 for blk, tr in zip(blocks, translated_list)
             ]
+            allocate_horizontal_bounds(text_blocks, bgr_img.shape[1], bgr_img.shape[0],
+                                       self.config.horizontal_expand_ratio, self.config.horizontal_expand_auto,
+                                       self.config.horizontal_text_alignment)
             return PipelineResult(
                 patch=None, blocks=text_blocks, timings_ms=timings, text_overlay=True,
                 processing_ms=(time.perf_counter() - started) * 1000,
@@ -301,6 +305,7 @@ class TranslationPipeline:
                 preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
                 widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
                 preserve_color=self.config.preserve_source_color,
+                custom_color=parse_text_color(self.config.custom_text_color),
                 source_layout=measure_source_layout(
                     filtered_mask, blk.xyxy, blk.lines, blk.vertical,
                     prefer_left=not self._is_comic_mode(),
@@ -309,6 +314,9 @@ class TranslationPipeline:
             for blk, tr in zip(blocks, translated_list)
         ]
 
+        allocate_horizontal_bounds(rendered_blocks, w, h,
+                                   self.config.horizontal_expand_ratio, self.config.horizontal_expand_auto,
+                                   self.config.horizontal_text_alignment)
         patch = build_overlay_patch(
             inpainted_bgr=inpainted_bgr,
             text_mask=eff_mask,

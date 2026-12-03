@@ -15,7 +15,7 @@ import httpx
 from PIL import ImageFont
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSize, QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QColorDialog,
     QCompleter,
     QDialog,
     QDoubleSpinBox,
@@ -175,7 +176,7 @@ class MainWindow(QMainWindow):
             self.config.local_ollama_url = self.config.ollama_url
         self._machine = self.config.machine_translation
         self._google = self.config.google_translation and not self._machine
-        self._embedded = not (self._google or self._machine)
+        self._embedded = not (self._google or self._machine) and (self.config.embedded_local or not self.config.ollama_url)
         self._server_models = {self._use_cloud: self.config.model_name}
         self._model_download: ModelDownloadThread | None = None
         self._download_error = ""
@@ -532,9 +533,10 @@ class MainWindow(QMainWindow):
 
         self.combo_ollama_mode = QComboBox()
         self.combo_ollama_mode.addItem(self._tr("내장 로컬 엔진"), "embedded")
+        self.combo_ollama_mode.addItem(self._tr("로컬 Ollama"), False)
         self.combo_ollama_mode.addItem("Google Cloud Translation", "google")
         self.combo_ollama_mode.addItem(self._tr("저사양 모드 (M2M100)"), "machine")
-        backend = "machine" if self._machine else "google" if self._google else "embedded"
+        backend = "machine" if self._machine else "google" if self._google else "embedded" if self._embedded else False
         self.combo_ollama_mode.setCurrentIndex(self.combo_ollama_mode.findData(backend))
         self.combo_ollama_mode.currentIndexChanged.connect(self._on_ollama_mode_changed)
         self.edit_ollama_url = QLineEdit(
@@ -781,10 +783,46 @@ class MainWindow(QMainWindow):
         self.chk_force_horizontal.setChecked(self.config.force_horizontal_translation)
         self.chk_force_horizontal.toggled.connect(self._on_live_setting_changed)
         opt_form.addRow(self.chk_force_horizontal)
+        self.spin_horizontal_expand = QDoubleSpinBox()
+        self.spin_horizontal_expand.setRange(1.0, 2.5)
+        self.spin_horizontal_expand.setDecimals(1)
+        self.spin_horizontal_expand.setSingleStep(0.1)
+        self.spin_horizontal_expand.setSuffix("×")
+        self.spin_horizontal_expand.setValue(self.config.horizontal_expand_ratio)
+        self.chk_horizontal_auto = QCheckBox(self._tr("자동 맞춤 (주변 영역 고려)"))
+        self.chk_horizontal_auto.setChecked(self.config.horizontal_expand_auto)
+        self.combo_horizontal_align = QComboBox()
+        for label, value in (("왼쪽", "left"), ("가운데", "center"), ("오른쪽", "right")):
+            self.combo_horizontal_align.addItem(self._tr(label), value)
+        self.combo_horizontal_align.setCurrentIndex(max(0, self.combo_horizontal_align.findData(self.config.horizontal_text_alignment)))
+        expand_controls = QWidget()
+        expand_row = QHBoxLayout(expand_controls)
+        expand_row.setContentsMargins(0, 0, 0, 0)
+        expand_row.addWidget(self.spin_horizontal_expand)
+        expand_row.addWidget(self.chk_horizontal_auto, 1)
+        opt_form.addRow(self._tr("가로쓰기 최대 확장"), expand_controls)
+        opt_form.addRow(self._tr("가로쓰기 정렬"), self.combo_horizontal_align)
+        for control in (self.spin_horizontal_expand, self.chk_horizontal_auto, self.combo_horizontal_align):
+            control.setEnabled(self.config.force_horizontal_translation)
+            self.chk_force_horizontal.toggled.connect(control.setEnabled)
+        self.spin_horizontal_expand.valueChanged.connect(self._on_live_setting_changed)
+        self.chk_horizontal_auto.toggled.connect(self._on_live_setting_changed)
+        self.combo_horizontal_align.currentIndexChanged.connect(self._on_live_setting_changed)
         self.chk_preserve_color = QCheckBox(self._tr("원본 글자 색상 유지"))
         self.chk_preserve_color.setChecked(self.config.preserve_source_color)
         self.chk_preserve_color.toggled.connect(self._on_live_setting_changed)
         opt_form.addRow(self.chk_preserve_color)
+        color_controls = QWidget()
+        color_row = QHBoxLayout(color_controls)
+        color_row.setContentsMargins(0, 0, 0, 0)
+        self.btn_text_color = QPushButton()
+        self.btn_text_color_reset = QPushButton(self._tr("자동으로 되돌리기"))
+        self.btn_text_color.clicked.connect(self._select_text_color)
+        self.btn_text_color_reset.clicked.connect(lambda: self._set_text_color(""))
+        color_row.addWidget(self.btn_text_color, 1)
+        color_row.addWidget(self.btn_text_color_reset)
+        opt_form.addRow(self._tr("번역 글자 색상"), color_controls)
+        self._update_text_color()
         opt_form.addRow(self.chk_show_overlay)
         self.chk_background_translation = QCheckBox(self._tr("오버레이 숨김 상태에서도 번역 계속"))
         self.chk_background_translation.setChecked(self.config.background_translation)
@@ -851,7 +889,8 @@ class MainWindow(QMainWindow):
                     auto_font_size=True, allow_font_overflow=False, preserve_source_color=True,
                     capture_interval_ms=150, debounce_ms=100, diff_threshold=2.2,
                     min_font_size=12, max_font_size=40, background_translation=False,
-                    show_region_outline=True, overlay_font_path="")
+                    show_region_outline=True, overlay_font_path="", custom_text_color="", horizontal_expand_ratio=2.5,
+                    horizontal_expand_auto=True, horizontal_text_alignment="center")
         return {
             "jp_vertical": (self._tr("일본어 만화 (세로 번역)"), dict(base, source_language=SOURCE_LANGUAGES[1], detection_mode=DETECTION_MODES[0], force_horizontal_translation=False)),
             "jp_horizontal": (self._tr("일본어 만화 (가로 번역)"), dict(base, source_language=SOURCE_LANGUAGES[1], detection_mode=DETECTION_MODES[0], force_horizontal_translation=True)),
@@ -868,6 +907,8 @@ class MainWindow(QMainWindow):
             "fast_text_overlay": self.chk_fast_text_overlay, "fast_general_ocr": self.chk_fast_general_ocr,
             "auto_font_size": self.chk_auto_font, "allow_font_overflow": self.chk_font_overflow,
             "preserve_source_color": self.chk_preserve_color, "force_horizontal_translation": self.chk_force_horizontal,
+            "horizontal_expand_ratio": self.spin_horizontal_expand, "horizontal_expand_auto": self.chk_horizontal_auto,
+            "horizontal_text_alignment": self.combo_horizontal_align,
             "capture_interval_ms": self.spin_interval, "debounce_ms": self.spin_debounce,
             "diff_threshold": self.spin_diff, "min_font_size": self.spin_min_font, "max_font_size": self.spin_max_font,
             "background_translation": self.chk_background_translation, "show_region_outline": self.chk_region_outline,
@@ -914,9 +955,13 @@ class MainWindow(QMainWindow):
         del blockers
         for spin in (self.spin_min_font, self.spin_max_font):
             spin.setDisabled(self.chk_auto_font.isChecked())
+        for control in (self.spin_horizontal_expand, self.chk_horizontal_auto, self.combo_horizontal_align):
+            control.setEnabled(self.chk_force_horizontal.isChecked())
         if "overlay_font_path" in values:
             self.config.overlay_font_path = values["overlay_font_path"]
             self._update_overlay_font_label()
+        self.config.custom_text_color = values.get("custom_text_color", "")
+        self._update_text_color()
         self.config.selected_preset = key
         self._configure_gpu_choices(warn=True)
         self._sync_translation_backend()
@@ -933,6 +978,7 @@ class MainWindow(QMainWindow):
         cfg = self._collect_config()
         self.config.user_presets[name] = {key: getattr(cfg, key) for key in self._preset_controls()}
         self.config.user_presets[name]["overlay_font_path"] = cfg.overlay_font_path
+        self.config.user_presets[name]["custom_text_color"] = cfg.custom_text_color
         self.config.selected_preset = "user:" + name
         self._populate_presets()
         self.config.save()
@@ -1041,6 +1087,31 @@ class MainWindow(QMainWindow):
     def _on_language_or_mode_changed(self, source_lang: str) -> None:
         if self._tr("일본어") in source_lang:
             self.combo_detection_mode.setCurrentIndex(0)
+        self._on_live_setting_changed()
+
+    def _update_text_color(self) -> None:
+        color = QColor(self.config.custom_text_color)
+        valid = color.isValid()
+        self.btn_text_color.setText(color.name().upper() if valid else self._tr("색상 선택…"))
+        if valid:
+            foreground = "#111111" if color.lightness() >= 128 else "#FFFFFF"
+            self.btn_text_color.setStyleSheet(f"background-color: {color.name()}; color: {foreground};")
+        else:
+            self.btn_text_color.setStyleSheet("")
+        self.btn_text_color_reset.setEnabled(valid)
+        self.chk_preserve_color.setEnabled(not valid)
+
+    def _select_text_color(self) -> None:
+        initial = QColor(self.config.custom_text_color)
+        selected = QColorDialog.getColor(initial if initial.isValid() else QColor("white"),
+                                         self, self._tr("번역 글자 색상"))
+        if selected.isValid():
+            self._set_text_color(selected.name())
+
+    def _set_text_color(self, value: str) -> None:
+        self.config.custom_text_color = value
+        self._update_text_color()
+        self.config.save()
         self._on_live_setting_changed()
 
     def _update_overlay_font_label(self) -> None:
@@ -1166,6 +1237,7 @@ class MainWindow(QMainWindow):
             self._on_ollama_url_changed()
             default_model = "" if self._use_cloud else AppConfig().model_name
             self._set_ollama_models([], self._server_models.get(self._use_cloud, default_model))
+            self.lbl_ollama_status.setText(self._tr("연결 안 됨 · 서버 주소를 입력하고 연결 및 모델 확인을 누르세요."))
         self._sync_translation_backend()
 
     def _populate_embedded_models(self, selected: str) -> None:
@@ -1340,6 +1412,20 @@ class MainWindow(QMainWindow):
     def _ollama_url(self) -> str:
         return ollama_base_url(self.edit_ollama_url.text())
 
+    def _validate_local_ollama(self) -> bool:
+        try:
+            address = urlsplit(self._ollama_url())
+            hostname = address.hostname or ""
+            if address.scheme not in ("http", "https") or not hostname:
+                raise ValueError()
+        except ValueError:
+            self._show_ollama_error(self._tr("Ollama 서버 주소를 확인하세요."))
+            return False
+        if hostname == "ollama.com" or hostname.endswith(".ollama.com"):
+            self._show_ollama_error(self._tr("Ollama Cloud는 지원하지 않습니다. 로컬 서버 주소를 입력하세요."))
+            return False
+        return True
+
     def _on_ollama_url_changed(self) -> None:
         self.edit_ollama_key.clear()
         self.edit_ollama_key.setPlaceholderText(
@@ -1348,6 +1434,8 @@ class MainWindow(QMainWindow):
         self.lbl_ollama_status.setText(self._tr("주소가 변경되었습니다 · 연결 및 모델 확인"))
 
     def _connect_ollama(self) -> None:
+        if not self._validate_local_ollama():
+            return
         self.btn_refresh_models.setEnabled(False)
         self.lbl_ollama_status.setText(self._tr("Ollama 연결 확인 중…"))
         self.lbl_ollama_status.repaint()
@@ -1547,6 +1635,9 @@ class MainWindow(QMainWindow):
         self.config.auto_font_size = self.chk_auto_font.isChecked()
         self.config.allow_font_overflow = self.chk_font_overflow.isChecked()
         self.config.force_horizontal_translation = self.chk_force_horizontal.isChecked()
+        self.config.horizontal_expand_ratio = self.spin_horizontal_expand.value()
+        self.config.horizontal_expand_auto = self.chk_horizontal_auto.isChecked()
+        self.config.horizontal_text_alignment = self.combo_horizontal_align.currentData()
         self.config.preserve_source_color = self.chk_preserve_color.isChecked()
         self.config.min_font_size = self.spin_min_font.value()
         self.config.max_font_size = max(self.spin_min_font.value(), self.spin_max_font.value())
@@ -1554,7 +1645,8 @@ class MainWindow(QMainWindow):
         self.config.background_translation = self.chk_background_translation.isChecked()
         self.config.show_region_outline = self.chk_region_outline.isChecked()
         self.config.click_through = True
-        self.config.ollama_url = ""
+        if self._embedded or self._google or self._machine:
+            self.config.ollama_url = ""
         self.config.selected_preset = self.combo_preset.currentData() or ""
         self.config.save()
         return self.config
@@ -1590,8 +1682,8 @@ class MainWindow(QMainWindow):
                 self._show_ollama_error(self._tr("준비된 모델을 선택하거나 모델 다운로드를 눌러 주세요."))
                 return
         else:
-            if not self._ollama_url():
-                self._show_ollama_error(self._tr("Ollama 서버 주소를 입력하세요."))
+            if not self._validate_local_ollama():
+
                 self.edit_ollama_url.setFocus()
                 return
             if self.edit_ollama_key.text().strip() and not self._refresh_models():

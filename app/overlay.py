@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage,
 from PySide6.QtWidgets import QWidget
 
 from app.capture import Rect, exclude_window_from_capture, physical_cursor_position
-from app.renderer import OverlayPatch, RenderedBlock
+from app.renderer import OverlayPatch, RenderedBlock, contrast_outline
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -196,12 +196,13 @@ class TranslationOverlayWindow(QWidget):
             align = Qt.AlignmentFlag.AlignCenter
             flags = int(align) | int(Qt.TextFlag.TextWrapAnywhere)
             background_box = box
-            if block.widen_horizontal:
-                canvas = self.rect()
-                width = min(canvas.width(), round(box.width() * 2.5))
-                x = max(canvas.left(), min(box.center().x() - width // 2, canvas.right() - width + 1))
-                box = QRect(x, box.top(), width, box.height())
-            if self._allow_font_overflow:
+            if block.display_bounds is not None:
+                x1, y1, x2, y2 = (round(value / self._dpr) for value in block.display_bounds)
+                box = QRect(x1, y1, max(1, x2 - x1), max(1, y2 - y1)).intersected(self.rect())
+                horizontal = {"left": Qt.AlignmentFlag.AlignLeft, "right": Qt.AlignmentFlag.AlignRight}.get(
+                    block.horizontal_alignment, Qt.AlignmentFlag.AlignHCenter)
+                flags = int(horizontal | Qt.AlignmentFlag.AlignVCenter) | int(Qt.TextFlag.TextWrapAnywhere)
+            if self._allow_font_overflow and not block.widen_horizontal:
                 painter.setFont(font)
                 canvas = self.rect()
                 if block.vertical:
@@ -221,7 +222,7 @@ class TranslationOverlayWindow(QWidget):
                 box = QRect(x, y, width, height)
             if block.vertical:
                 chars = [char for char in text if not char.isspace()]
-                floor = size if self._allow_font_overflow else 6 if auto else minimum
+                floor = size if self._allow_font_overflow and not block.widen_horizontal else 1 if block.widen_horizontal else 6 if auto else minimum
                 while size > floor and (box.width() // size) * (box.height() // size) < len(chars):
                     size -= 1
                 rows = max(1, box.height() // size)
@@ -233,7 +234,7 @@ class TranslationOverlayWindow(QWidget):
                         size = compact_size
                 font.setPixelSize(size)
             else:
-                floor = size if self._allow_font_overflow else 6 if auto else minimum
+                floor = size if self._allow_font_overflow and not block.widen_horizontal else 1 if block.widen_horizontal else 6 if auto else minimum
                 while size > floor:
                     painter.setFont(font)
                     if painter.boundingRect(box, flags, text).height() <= box.height():
@@ -246,7 +247,17 @@ class TranslationOverlayWindow(QWidget):
             red, green, blue = block.bg_rgb
             painter.fillRect(background_box, QColor(red, green, blue))
             luminance = 0.299 * red + 0.587 * green + 0.114 * blue
-            painter.setPen(QColor(*block.fg_rgb) if block.preserve_color else (QColor(20, 20, 20) if luminance >= 140 else QColor(250, 250, 250)))
+            color = block.custom_color if block.custom_color is not None else block.fg_rgb if block.preserve_color else (
+                (20, 20, 20) if luminance >= 140 else (250, 250, 250))
+            outline = contrast_outline(color) if block.custom_color is not None or block.preserve_color else None
+
+            def draw_text(rect, text_flags, value):
+                if outline is not None:
+                    painter.setPen(QColor(*outline))
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        painter.drawText(rect.translated(dx, dy), text_flags, value)
+                painter.setPen(QColor(*color))
+                painter.drawText(rect, text_flags, value)
             if block.vertical:
                 rows = max(1, box.height() // size)
                 for index, char in enumerate(chars):
@@ -254,9 +265,9 @@ class TranslationOverlayWindow(QWidget):
                     if x >= box.right() + 1:
                         break
                     y = box.top() + (index % rows) * size
-                    painter.drawText(QRect(x, y, size, size), int(align), char)
+                    draw_text(QRect(x, y, size, size), int(align), char)
             else:
-                painter.drawText(box, flags, text)
+                draw_text(box, flags, text)
             painter.restore()
 
 
