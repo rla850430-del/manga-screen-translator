@@ -56,6 +56,7 @@ This independently developed screen monitor and translation overlay integrates t
 - [comic-text-detector](https://github.com/dmMaze/comic-text-detector) — comic text region detection.
 - [LaMa](https://github.com/advimman/lama) — original text removal and background restoration.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) — built-in GGUF translation inference.
+- [jakoTrans J2KEngine](https://gitgud.io/grommit/j2k) — developed by **honda34 (@grommit)**. A lightweight Japanese-to-Korean local translation engine that enables fast CPU translation and makes a major contribution to reducing the app's resource requirements. Special thanks for the project and permission to use it.
 - [M2M100](https://huggingface.co/facebook/m2m100_418M) / [CTranslate2](https://github.com/OpenNMT/CTranslate2) — offline machine translation model and inference engine.
 - [PySide6/Qt](https://www.qt.io/qt-for-python), [ONNX Runtime](https://github.com/microsoft/onnxruntime), [PyTorch](https://github.com/pytorch/pytorch) — desktop UI and model acceleration.
 

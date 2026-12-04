@@ -56,6 +56,7 @@ Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulk
 - [comic-text-detector](https://github.com/dmMaze/comic-text-detector) — 만화 글자 영역 검출.
 - [LaMa](https://github.com/advimman/lama) — 원문 글자 제거와 배경 복원.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) — 내장 GGUF 번역 모델 실행.
+- [jakoTrans J2KEngine](https://gitgud.io/grommit/j2k) — **honda34 (@grommit)** 개발. 일본어→한국어 경량 로컬 번역 엔진으로, GPU 없이도 빠른 번역을 제공하며 프로젝트 경량화에 크게 기여했습니다. 귀중한 프로젝트와 사용 허가에 감사드립니다.
 - [M2M100](https://huggingface.co/facebook/m2m100_418M) / [CTranslate2](https://github.com/OpenNMT/CTranslate2) — 로컬 기계번역 모델 및 추론 엔진.
 - [PySide6/Qt](https://www.qt.io/qt-for-python), [ONNX Runtime](https://github.com/microsoft/onnxruntime), [PyTorch](https://github.com/pytorch/pytorch) — UI 및 모델 가속.
 
@@ -123,6 +124,7 @@ This independently developed screen monitor and translation overlay integrates t
 - [comic-text-detector](https://github.com/dmMaze/comic-text-detector) — comic text region detection.
 - [LaMa](https://github.com/advimman/lama) — original text removal and background restoration.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) — built-in GGUF translation inference.
+- [jakoTrans J2KEngine](https://gitgud.io/grommit/j2k) — developed by **honda34 (@grommit)**. A lightweight Japanese-to-Korean local translation engine that enables fast CPU translation and makes a major contribution to reducing the app's resource requirements. Special thanks for the project and permission to use it.
 - [M2M100](https://huggingface.co/facebook/m2m100_418M) / [CTranslate2](https://github.com/OpenNMT/CTranslate2) — offline machine translation model and inference engine.
 - [PySide6/Qt](https://www.qt.io/qt-for-python), [ONNX Runtime](https://github.com/microsoft/onnxruntime), [PyTorch](https://github.com/pytorch/pytorch) — desktop UI and model acceleration.
 
