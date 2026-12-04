@@ -73,6 +73,7 @@ $argsForBuild = @(
 )
 if ($Edition -eq "rocm") {
     $rocmRoot = & $Python -c 'import torch; from pathlib import Path; print(Path(torch.__file__).resolve().parent.parent)'
+    $env:PATH = (Join-Path $rocmRoot '_rocm_sdk_core/bin') + ';' + (Join-Path $rocmRoot '_rocm_sdk_libraries/bin') + ';' + $env:PATH
     if (!(Test-Path "$PSScriptRoot/llama-engine-rocm/llama-server.exe")) { throw "Missing ROCm llama server." }
     $argsForBuild += @('--hidden-import', 'torch._rocm_init', '--collect-all', 'rocm_sdk', '--add-data', "$PSScriptRoot/llama-engine-rocm;llama-engine-rocm")
 }
@@ -109,6 +110,9 @@ foreach ($name in $modelNames) {
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'README.en.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $app
 New-Item -ItemType Directory -Path (Join-Path $app 'docs') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/USER_GUIDE.md'), (Join-Path $PSScriptRoot 'docs/USER_GUIDE.en.md') -Destination (Join-Path $app 'docs')
+if ($Edition -eq "rocm") {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/AMD_ROCM_TEST.md') -Destination (Join-Path $app 'docs')
+}
 # Manga OCR opens an example image at startup. Ship a synthetic warm-up image.
 $example = Join-Path $app '_internal/manga_ocr/assets/example.jpg'
 & $Python -c 'import sys; from PIL import Image, ImageDraw; im = Image.new("RGB", (160, 64), "white"); ImageDraw.Draw(im).text((12, 24), "OCR warm up", fill="black"); im.save(sys.argv[1])' $example
