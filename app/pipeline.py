@@ -160,6 +160,8 @@ class TranslationPipeline:
 
     def close(self) -> None:
         self._closed.set()
+        if close := getattr(self.translator, "close", None):
+            close()
         if self.embedded is not None:
             self.embedded.close()
 
@@ -276,6 +278,7 @@ class TranslationPipeline:
                 RenderedBlock(blk.xyxy, blk.text, tr, self._vertical_output(blk), blk.fg_rgb, blk.bg_rgb,
                               preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
                               widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
+                              vertical_rtl=self.config.vertical_rtl,
                               preserve_color=self.config.preserve_source_color,
                               custom_color=parse_text_color(self.config.custom_text_color))
                 for blk, tr in block_filter.filter_translated(blocks, translated_list)
@@ -324,6 +327,7 @@ class TranslationPipeline:
                 bg_rgb=blk.bg_rgb,
                 preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
                 widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
+                vertical_rtl=self.config.vertical_rtl,
                 preserve_color=self.config.preserve_source_color,
                 custom_color=parse_text_color(self.config.custom_text_color),
                 source_layout=measure_source_layout(

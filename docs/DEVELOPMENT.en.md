@@ -168,7 +168,7 @@ For a CUDA environment explicitly pass `-Edition cuda`. The build generates `dis
 Full Windows packaging, including an installer (adjust compiler path):
 
 ```powershell
-.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.4-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.5-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
 - `--stage` must be a new, separate directory; one verified, normalized tree is used by the portable and installer packages.

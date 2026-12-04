@@ -25,3 +25,8 @@ tests/out_*.png
 /release-stage/
 
 /release-tree/
+
+/j2k/
+/hdtrans/
+/assets/J2KHost.exe
+/dll-engines/

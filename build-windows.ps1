@@ -34,7 +34,10 @@ try {
 }
 finally { Pop-Location }
 $models = Join-Path $PSScriptRoot 'models'
+& "$env:WINDIR/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /platform:x86 "/out:$PSScriptRoot/assets/J2KHost.exe" "$PSScriptRoot/deployment/J2KHost.cs"
+if ($LASTEXITCODE -ne 0) { throw "j2k host compilation failed" }
 $argsForBuild = @(
+    '--add-data', "$PSScriptRoot/assets/J2KHost.exe;assets",
     '--noconfirm', '--windowed', '--onedir', '--noupx',
     '--name', 'MangaScreenTranslator', '--distpath', $Destination,
     '--workpath', $BuildDirectory, '--specpath', $BuildDirectory,

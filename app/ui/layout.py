@@ -263,7 +263,8 @@ class WindowLayoutMixin:
         self.combo_ollama_mode.addItem(self._tr("로컬 Ollama"), False)
         self.combo_ollama_mode.addItem("Google Cloud Translation", "google")
         self.combo_ollama_mode.addItem(self._tr("저사양 모드 (M2M100)"), "machine")
-        backend = "machine" if self._machine else "google" if self._google else "embedded" if self._embedded else False
+        self.combo_ollama_mode.addItem("DLL 번역 (日本語 → 한국어 · CPU)", "j2k")
+        backend = "j2k" if self._j2k else "machine" if self._machine else "google" if self._google else "embedded" if self._embedded else False
         self.combo_ollama_mode.setCurrentIndex(self.combo_ollama_mode.findData(backend))
         self.combo_ollama_mode.currentIndexChanged.connect(self._on_ollama_mode_changed)
         self.edit_ollama_url = QLineEdit(
@@ -411,6 +412,12 @@ class WindowLayoutMixin:
         llm_form.addRow(self._tr("실행 장치"), self.combo_machine_compute)
         llm_form.addRow(MACHINE_MODEL_NAME, self.btn_download_machine_model)
         self.llm_form = llm_form
+        self.btn_pick_dll = QPushButton(self._tr("DLL 파일 선택"))
+        self.btn_pick_dll.clicked.connect(self._pick_translation_dll)
+        self.btn_download_dll = QPushButton(self._tr("DLL 다운로드"))
+        self.btn_download_dll.clicked.connect(self._toggle_model_download)
+        llm_form.addRow(self.btn_pick_dll)
+        llm_form.addRow(self.btn_download_dll)
         llm_form.addRow(self.lbl_ollama_status)
         self._sync_translation_backend()
         llm_form.addRow(self._tr("인식 모드:"), self.combo_detection_mode)
@@ -518,6 +525,12 @@ class WindowLayoutMixin:
         self.chk_force_horizontal.setChecked(self.config.force_horizontal_translation)
         self.chk_force_horizontal.toggled.connect(self._on_live_setting_changed)
         opt_form.addRow(self.chk_force_horizontal)
+        self.combo_vertical_direction = QComboBox()
+        self.combo_vertical_direction.addItem("좌 → 우 / LTR", False)
+        self.combo_vertical_direction.addItem("우 → 좌 / RTL", True)
+        self.combo_vertical_direction.setCurrentIndex(int(self.config.vertical_rtl))
+        self.combo_vertical_direction.currentIndexChanged.connect(self._on_live_setting_changed)
+        opt_form.addRow(self._tr("세로쓰기 방향"), self.combo_vertical_direction)
         self.spin_horizontal_expand = QDoubleSpinBox()
         self.spin_horizontal_expand.setRange(1.0, 2.5)
         self.spin_horizontal_expand.setDecimals(1)
@@ -616,6 +629,9 @@ class WindowLayoutMixin:
             for control in central.findChildren(control_type):
                 control.installEventFilter(scroll_area)
         self.setCentralWidget(scroll_area)
+        self.combo_source_lang.currentIndexChanged.connect(self._sync_j2k_availability)
+        self.combo_target_lang.currentTextChanged.connect(self._sync_j2k_availability)
+        self._sync_j2k_availability()
         self._on_mode_changed()
         self._populate_presets()
         self.combo_preset.activated.connect(self._apply_preset)

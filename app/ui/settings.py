@@ -142,7 +142,7 @@ class WindowSettingsMixin:
             "auto_font_size": self.chk_auto_font, "allow_font_overflow": self.chk_font_overflow,
             "preserve_source_color": self.chk_preserve_color, "force_horizontal_translation": self.chk_force_horizontal,
             "horizontal_expand_ratio": self.spin_horizontal_expand, "horizontal_expand_auto": self.chk_horizontal_auto,
-            "horizontal_text_alignment": self.combo_horizontal_align,
+            "horizontal_text_alignment": self.combo_horizontal_align, "vertical_rtl": self.combo_vertical_direction,
             "capture_interval_ms": self.spin_interval, "debounce_ms": self.spin_debounce,
             "diff_threshold": self.spin_diff, "min_font_size": self.spin_min_font, "max_font_size": self.spin_max_font,
             "background_translation": self.chk_background_translation, "show_region_outline": self.chk_region_outline,
@@ -198,6 +198,7 @@ class WindowSettingsMixin:
         self._update_text_color()
         self.config.selected_preset = key
         self._configure_gpu_choices(warn=True)
+        self._sync_j2k_availability()
         self._sync_translation_backend()
         self._sync_region_outline()
         self._collect_config()
@@ -345,6 +346,9 @@ class WindowSettingsMixin:
     def _collect_config(self) -> AppConfig:
         self.config.embedded_local = self._embedded
         self.config.google_translation = self._google
+        self.config.hdtrans_translation = self._hdtrans
+        self.config.j2k_translation = self._j2k and not self._hdtrans
+        self.config.vertical_rtl = self.combo_vertical_direction.currentData()
         self.config.machine_translation = self._machine
         self.config.google_monthly_limit = self.spin_google_limit.value()
         self.config.embedded_model = self._selected_embedded_model()
@@ -355,7 +359,7 @@ class WindowSettingsMixin:
         self.config.fast_general_ocr = self.chk_fast_general_ocr.isChecked()
         self.config.ocr_compute = self.combo_ocr_compute.currentData()
         self.config.ocr_profile = self.combo_ocr_profile.currentData()
-        if not (self._embedded or self._google or self._machine):
+        if not (self._embedded or self._google or self._machine or self._j2k):
             self.config.ollama_url = self._ollama_url()
             if not self._use_cloud:
                 self.config.local_ollama_url = self.config.ollama_url
@@ -380,7 +384,7 @@ class WindowSettingsMixin:
         self.config.background_translation = self.chk_background_translation.isChecked()
         self.config.show_region_outline = self.chk_region_outline.isChecked()
         self.config.click_through = True
-        if self._embedded or self._google or self._machine:
+        if self._embedded or self._google or self._machine or self._j2k:
             self.config.ollama_url = ""
         self.config.selected_preset = self.combo_preset.currentData() or ""
         self.config.save()

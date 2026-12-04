@@ -166,7 +166,7 @@ CUDA 환경에서는 `-Edition cuda`를 지정합니다. 빌드 결과 `dist/Man
 인노셋업 컴파일러를 사용한 전체 패키지 예시:
 
 ```powershell
-.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.4-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.5-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
 - `--stage`는 새로 만들 별도 폴더입니다. 정규화와 검증을 거친 동일 배포 트리에서 포터블 ZIP과 설치형을 생성합니다.

@@ -19,3 +19,5 @@
 - [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) is the upstream PP-OCR model project; the application uses ONNX models through RapidOCR.
 
 - The optional Windows installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) by Jordan Russell and Martijn Laan. The installed application retains its own license and third-party notices.
+
+- [jakoTrans J2KEngine](https://gitgud.io/grommit/j2k) by honda34 (@grommit), MIT. The optional x86 DLL is distributed as a separate release download with the upstream permission and license notice in `licenses/J2KEngine.txt`.

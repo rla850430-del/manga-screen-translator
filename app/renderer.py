@@ -70,6 +70,7 @@ class RenderedBlock:
     custom_color: tuple[int, int, int] | None = None
     display_bounds: tuple[int, int, int, int] | None = None
     horizontal_alignment: str = "center"
+    vertical_rtl: bool = False
 
 
 def allocate_horizontal_bounds(blocks: list[RenderedBlock], width: int, height: int,
@@ -257,6 +258,7 @@ def _draw_vertical_text(
     source_glyph_size: float | None,
     fg_color: tuple[int, int, int],
     stroke_color: tuple[int, int, int],
+    rtl: bool = False,
 ) -> None:
     x1, y1, x2, y2 = bounds
     glyphs = "".join(text.split())
@@ -294,7 +296,7 @@ def _draw_vertical_text(
         if min_size > 1:
             _draw_vertical_text(
                 draw, text, font_path, bounds, center, 1, min_size - 1,
-                source_glyph_size, fg_color, stroke_color,
+                source_glyph_size, fg_color, stroke_color, rtl,
             )
         return
 
@@ -305,14 +307,14 @@ def _draw_vertical_text(
         if compact_size >= max(min_size, round(best[0].size * 0.85)):
             return _draw_vertical_text(
                 draw, text, font_path, bounds, center, compact_size, compact_size,
-                source_glyph_size, fg_color, stroke_color,
+                source_glyph_size, fg_color, stroke_color, rtl,
             )
 
     font, stroke, boxes, columns, row_pitch, col_pitch, glyph_w, glyph_h, width, height = best
     cx, cy = center
     left = max(x1, min(round(cx - width / 2), x2 - width))
     top = max(y1, min(round(cy - height / 2), y2 - height))
-    for column, chars in enumerate(columns):
+    for column, chars in enumerate(reversed(columns) if rtl else columns):
         col_x = left + column * col_pitch
         for row, char in enumerate(chars):
             bx1, by1, bx2, by2 = boxes[char]
@@ -485,7 +487,7 @@ def build_overlay_patch(
         if blk.vertical:
             _draw_vertical_text(
                 draw, blk.translated_text, resolved_font, (x1, y1, x2, y2),
-                (cx, cy), min_size, max_size, glyph_size, fg_color, stroke_color,
+                (cx, cy), min_size, max_size, glyph_size, fg_color, stroke_color, blk.vertical_rtl,
             )
             continue
 

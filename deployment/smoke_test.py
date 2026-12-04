@@ -122,6 +122,17 @@ def run_smoke_test(win, smoke_output: Path) -> int:
                     checks += f", {selection} {engine.active_backend} Korean translation ({time.monotonic() - started:.2f}s): {outputs}"
                 finally:
                     engine.close()
+        if dll_path := os.environ.get("MANGA_TRANSLATOR_TEST_DLL"):
+            from app.config import AppConfig
+            from app.translation.j2k import J2KTranslator
+            translator = J2KTranslator(AppConfig(j2k_translation=True, dll_translation_path=dll_path))
+            try:
+                result = translator.translate_batch(["こんにちは。", "今日はいい天気ですね。"])
+                if not all(any("가" <= char <= "힣" for char in text) for text in result):
+                    raise RuntimeError("DLL translation failed")
+                checks += ", x86 DLL Korean translation"
+            finally:
+                translator.close()
         smoke_output.write_text(checks, encoding="utf-8")
         return 0
     except Exception:

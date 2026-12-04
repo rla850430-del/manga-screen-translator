@@ -30,6 +30,10 @@ class AppConfig:
     selected_preset: str = ""
     user_presets: dict = field(default_factory=dict)
     google_translation: bool = False
+    dll_translation_path: str = ""
+    hdtrans_translation: bool = False
+    vertical_rtl: bool = False
+    j2k_translation: bool = False
     machine_translation: bool = False
     machine_compute: str = "auto"
     horizontal_layout: bool = True
@@ -88,7 +92,7 @@ class AppConfig:
                                   and not filtered.get("google_translation") and not filtered.get("machine_translation")
                                   and not filtered.get("embedded_local", False))
                 filtered["ollama_url"] = address if local_selected else ""
-                filtered["embedded_local"] = not (local_selected or filtered.get("google_translation") or filtered.get("machine_translation"))
+                filtered["embedded_local"] = not (filtered.get("hdtrans_translation") or filtered.get("j2k_translation") or local_selected or filtered.get("google_translation") or filtered.get("machine_translation"))
                 remembered = str(filtered.get("local_ollama_url") or "")
                 remembered_host = urlsplit(remembered).hostname or ""
                 if not remembered or remembered_host == "ollama.com" or remembered_host.endswith(".ollama.com"):

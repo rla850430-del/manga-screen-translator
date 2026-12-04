@@ -281,4 +281,9 @@ MESSAGES = {
     'CUDA 설치 데이터': 'CUDA installer data',
     'CUDA 설치 파일과 모든 데이터 파일을 같은 폴더에 받은 후 EXE를 실행하세요.': 'Place the CUDA installer and every data file in one folder, then run the EXE.',
     '업데이트 다운로드 후 프로그램을 종료하고 새 버전으로 다시 실행할까요?': 'Download the update, close the app, and restart with the new version?',
+    '세로쓰기 방향': 'Vertical column direction',
+    'DLL 파일 선택': 'Select DLL file',
+    'DLL 번역 (日本語 → 한국어 · CPU)': 'DLL translation (Japanese → Korean · CPU)',
+    'DLL 다운로드': 'Download DLL',
+    '번역 엔진 선택': 'Select translation engine',
 }

@@ -261,8 +261,9 @@ class TranslationOverlayWindow(QWidget):
             if block.vertical:
                 rows = max(1, box.height() // size)
                 for index, char in enumerate(chars):
-                    x = box.left() + (index // rows) * size
-                    if x >= box.right() + 1:
+                    column = index // rows
+                    x = box.right() + 1 - (column + 1) * size if block.vertical_rtl else box.left() + column * size
+                    if x < box.left() or x >= box.right() + 1:
                         break
                     y = box.top() + (index % rows) * size
                     draw_text(QRect(x, y, size, size), int(align), char)
@@ -274,9 +275,15 @@ class TranslationOverlayWindow(QWidget):
 class RegionOutlineWindow(TranslationOverlayWindow):
     """A click-through border marking the selected screen region."""
 
+    active = False
+
+    def set_active(self, active: bool) -> None:
+        self.active = active
+        self.update()
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setPen(QPen(QColor(44, 219, 205), 2))
+        painter.setPen(QPen(QColor(240, 65, 65) if self.active else QColor(44, 219, 205), 2))
         painter.drawRect(self.rect().adjusted(1, 1, -2, -2))
 
 

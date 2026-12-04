@@ -51,9 +51,14 @@ class MainWindow(
         self._use_cloud = urlsplit(self.config.ollama_url).hostname == "ollama.com"
         if self.config.ollama_url and not self._use_cloud:
             self.config.local_ollama_url = self.config.ollama_url
+        if self.config.hdtrans_translation and not self.config.dll_translation_path:
+            from app.translation.j2k import HDTRANS_DLL
+            self.config.dll_translation_path = str(HDTRANS_DLL)
+        self._hdtrans = self.config.hdtrans_translation
+        self._j2k = self.config.j2k_translation or self._hdtrans
         self._machine = self.config.machine_translation
         self._google = self.config.google_translation and not self._machine
-        self._embedded = not (self._google or self._machine) and (self.config.embedded_local or not self.config.ollama_url)
+        self._embedded = not (self._j2k or self._google or self._machine) and (self.config.embedded_local or not self.config.ollama_url)
         self._server_models = {self._use_cloud: self.config.model_name}
         self._model_download: ModelDownloadThread | None = None
         self._download_error = ""

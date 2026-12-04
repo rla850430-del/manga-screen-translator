@@ -33,6 +33,7 @@ class WindowMonitoringMixin:
         self._sync_region_hotkeys()
 
     def _sync_region_outline(self) -> None:
+        self.region_outline.set_active(self._worker is not None and not self._worker_stopping)
         rect = self._selected_region
         show_outline = (rect is not None and self.chk_watch_region.isChecked()
                         and self.chk_show_overlay.isChecked() and self._selector is None)
@@ -151,6 +152,8 @@ class WindowMonitoringMixin:
         self.combo_machine_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
+        self.btn_pick_dll.setEnabled(False)
+        self.btn_download_dll.setEnabled(False)
         self.btn_download_model.setEnabled(False)
         self.btn_download_machine_model.setEnabled(False)
         self.chk_fast_text_overlay.setEnabled(False)
@@ -162,6 +165,7 @@ class WindowMonitoringMixin:
         self.chk_watch_window.setEnabled(False)
         self.chk_watch_region.setEnabled(False)
         self.btn_start.setText(self._tr("⏹ 감시 중지 (F9)"))
+        self._sync_region_outline()
         self.btn_refresh_now.setEnabled(cfg.show_overlay or cfg.background_translation)
         if not cfg.show_overlay:
             self.lbl_status.setText(self._tr("오버레이 꺼짐 · 번역 대기 중"))
@@ -172,6 +176,7 @@ class WindowMonitoringMixin:
         if self._worker is None or self._worker_stopping:
             return
         self._worker_stopping = True
+        self._sync_region_outline()
         self.btn_start.setEnabled(False)
         self.btn_refresh_now.setEnabled(False)
         self.lbl_status.setText(self._tr("감시 중지 중…"))
@@ -198,6 +203,8 @@ class WindowMonitoringMixin:
         self.combo_machine_compute.setEnabled(True)
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
+        self.btn_pick_dll.setEnabled(True)
+        self.btn_download_dll.setEnabled(True)
         if self._embedded or self._machine:
             self._sync_translation_backend()
         self.chk_fast_text_overlay.setEnabled(True)
@@ -210,6 +217,7 @@ class WindowMonitoringMixin:
         self.chk_watch_region.setEnabled(True)
         self.btn_start.setEnabled(True)
         self.btn_start.setText(self._tr("▶ 감시 시작 (F9)"))
+        self._sync_region_outline()
         self.btn_refresh_now.setEnabled(False)
         self.lbl_status.setText(self._tr("중지됨"))
         if self._close_after_monitoring:
@@ -309,7 +317,7 @@ class WindowMonitoringMixin:
         display_ms = (time.perf_counter() - display_started) * 1000.0
         lines = []
         t = result.timings_ms
-        model = MACHINE_MODEL_NAME if self._machine else "Google Cloud Translation" if self._google else (
+        model = "DLL 번역" if self._j2k else MACHINE_MODEL_NAME if self._machine else "Google Cloud Translation" if self._google else (
             model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
         )
         if self._machine and "machine_cuda" in t:

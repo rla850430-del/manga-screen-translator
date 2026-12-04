@@ -14,6 +14,7 @@ from app.embedded_engine import EmbeddedEngine
 from app.google_translation import GoogleTranslator
 from app.machine_translation import MachineTranslator
 from app.ollama_connection import load_google_key, load_ollama_key
+from app.translation.j2k import J2KTranslator
 from app.translation.llm import GemmaTranslator
 
 
@@ -63,6 +64,7 @@ def _create_ollama(config: AppConfig) -> BackendPair:
 # A new backend implements TranslationBackend and supplies a factory here.
 # Existing configuration flags are retained for compatibility with saved presets.
 BACKEND_FACTORIES: dict[str, BackendFactory] = {
+    "j2k": lambda config: (J2KTranslator(config), None),
     "machine": _create_machine,
     "google": _create_google,
     "embedded": _create_embedded,
@@ -72,6 +74,8 @@ BACKEND_FACTORIES: dict[str, BackendFactory] = {
 
 def selected_backend(config: AppConfig) -> str:
     """Resolve legacy settings using the same precedence as the application."""
+    if config.j2k_translation or config.hdtrans_translation:
+        return "j2k"
     if config.machine_translation:
         return "machine"
     if config.google_translation:
@@ -92,7 +96,7 @@ def update_translation_settings(
     """Forward live settings without rebuilding an existing model/server."""
     translator.update_settings(
         ollama_url=config.ollama_url,
-        api_key="" if embedded or config.google_translation or config.machine_translation else load_ollama_key(config.ollama_url),
+        api_key="" if embedded or config.hdtrans_translation or config.j2k_translation or config.google_translation or config.machine_translation else load_ollama_key(config.ollama_url),
         model_name=config.model_name,
         source_language=config.source_language,
         target_language=config.target_language,

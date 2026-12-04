@@ -7,7 +7,7 @@ import sqlite3
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QInputDialog
 from pywintypes import error as WindowsCredentialError
 import httpx
 
@@ -32,7 +32,7 @@ from app.ollama_connection import (
     save_ollama_key,
 )
 from app.translation.ollama import OllamaModelInfo, list_ollama_model_infos, verify_ollama_cloud_chat
-from app.ui.downloads import ModelDownloadThread
+from app.ui.downloads import ModelDownloadThread, DllDownloadThread
 
 
 OLLAMA_CLOUD_URL = "https://ollama.com"
@@ -51,17 +51,26 @@ class WindowBackendMixin:
         # Strip optional display suffix if user edited around it
         return raw.split("  (", 1)[0].strip()
 
+    def _sync_j2k_availability(self, *_args):
+        from app.translation.j2k import supported
+        indices = [self.combo_ollama_mode.findData("j2k")]
+        enabled = supported(self.combo_source_lang.currentData(), self._selected_target_language())
+        for index in indices:
+            self.combo_ollama_mode.model().item(index).setEnabled(enabled)
+
     def _on_ollama_mode_changed(self) -> None:
-        if not (self._embedded or self._google or self._machine):
+        if not (self._embedded or self._google or self._machine or self._j2k):
             self._server_models[self._use_cloud] = self._selected_model_name()
             if not self._use_cloud:
                 self.config.local_ollama_url = self._ollama_url()
         selection = self.combo_ollama_mode.currentData()
         self._embedded = selection == "embedded"
         self._google = selection == "google"
+        self._hdtrans = False
+        self._j2k = selection in ("j2k", "hdtrans")
         self._machine = selection == "machine"
         self._use_cloud = selection is True
-        if not (self._embedded or self._google or self._machine):
+        if not (self._embedded or self._google or self._machine or self._j2k):
             address = OLLAMA_CLOUD_URL if self._use_cloud else self.config.local_ollama_url
             self.edit_ollama_url.setReadOnly(self._use_cloud)
             self.edit_ollama_url.setText(address)
@@ -70,6 +79,13 @@ class WindowBackendMixin:
             self._set_ollama_models([], self._server_models.get(self._use_cloud, default_model))
             self.lbl_ollama_status.setText(self._tr("연결 안 됨 · 서버 주소를 입력하고 연결 및 모델 확인을 누르세요."))
         self._sync_translation_backend()
+
+    def _pick_translation_dll(self):
+        filename, _ = QFileDialog.getOpenFileName(self, self._tr("DLL 파일 선택"), "", "J2KEngine.dll (*.dll)")
+        if filename:
+            self.config.dll_translation_path = str(Path(filename).resolve())
+            self.config.save()
+            self._sync_translation_backend()
 
     def _populate_embedded_models(self, selected: str) -> None:
         combo = self.combo_embedded_model
@@ -113,13 +129,15 @@ class WindowBackendMixin:
 
     def _sync_translation_backend(self) -> None:
         for field in (self.edit_ollama_url, self.ollama_key_controls, self.ollama_model_controls):
-            self.llm_form.setRowVisible(field, not (self._embedded or self._google or self._machine))
+            self.llm_form.setRowVisible(field, not (self._embedded or self._google or self._machine or self._j2k))
         for field in (self.embedded_model_controls, self.embedded_folder_controls,
                       self.combo_embedded_compute, self.combo_memory_mode, self.lbl_hardware):
             self.llm_form.setRowVisible(field, self._embedded and (field is self.embedded_model_controls or self.config.advanced_mode))
         for field in (self.google_key_controls, self.lbl_google_links, self.spin_google_limit,
                       self.lbl_google_usage, self.lbl_google_note):
             self.llm_form.setRowVisible(field, self._google)
+        self.llm_form.setRowVisible(self.btn_pick_dll, self._j2k)
+        self.llm_form.setRowVisible(self.btn_download_dll, self._j2k)
         self.llm_form.setRowVisible(self.lbl_ollama_status, not self._google)
         if self._google:
             self.lbl_ollama_status.clear()
@@ -127,6 +145,9 @@ class WindowBackendMixin:
             self._google_usage_timer.start()
         else:
             self._google_usage_timer.stop()
+        if self._j2k:
+            from app.translation.j2k import selected_dll
+            self.lbl_ollama_status.setText(str(selected_dll(self.config)))
         if self._machine:
             self.lbl_ollama_status.setText(self._tr("영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요."))
             self.lbl_ollama_status.setStyleSheet("color: #9aa4b2; font-size: 11px;")
@@ -184,19 +205,31 @@ class WindowBackendMixin:
         self.lbl_hardware.setText("\n".join(lines))
 
     def _toggle_model_download(self) -> None:
-        button = self.btn_download_machine_model if self._machine else self.btn_download_model
+        button = self.btn_download_dll if self._j2k else self.btn_download_machine_model if self._machine else self.btn_download_model
         if self._model_download is not None:
             self._model_download.requestInterruption()
             button.setEnabled(False)
             self.lbl_ollama_status.setText(self._tr("다운로드를 취소하는 중…"))
             return
-        selected = self._selected_embedded_model()
-        if self._machine and machine_model_ready():
-            return
-        if not self._machine and (selected not in model_manifest() or model_available(selected)):
-            return
+        if self._j2k:
+            from app.translation.dll_download import ENGINES
+            labels = [entry[0] for entry in ENGINES.values()]
+            choice, ok = QInputDialog.getItem(self, self._tr("DLL 다운로드"), self._tr("번역 엔진 선택"), labels, 0, False)
+            if not ok:
+                return
+            selection = next(key for key, entry in ENGINES.items() if entry[0] == choice)
+            job = DllDownloadThread(selection, self)
+        else:
+            selected = self._selected_embedded_model()
+            if self._machine and machine_model_ready():
+                return
+            if not self._machine and (selected not in model_manifest() or model_available(selected)):
+                return
+            job = ModelDownloadThread(selected, self, machine=self._machine)
+        self._begin_model_download(job, button)
+
+    def _begin_model_download(self, job, button) -> None:
         self._download_error = ""
-        job = ModelDownloadThread(selected, self, machine=self._machine)
         self._model_download = job
         job.progress.connect(self._on_model_progress)
         job.failed.connect(self._on_model_failed)
@@ -210,6 +243,7 @@ class WindowBackendMixin:
         self.combo_machine_compute.setEnabled(False)
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
+        self.btn_pick_dll.setEnabled(False)
         self.btn_start.setEnabled(False)
         button.setText(self._tr("다운로드 취소"))
         self.lbl_ollama_status.setText(self._tr("모델 다운로드 준비 중…"))
@@ -224,8 +258,14 @@ class WindowBackendMixin:
 
     def _on_model_download_finished(self) -> None:
         if self._model_download is not None:
+            if isinstance(self._model_download, DllDownloadThread) and self._model_download.dll_path is not None:
+                self.config.dll_translation_path = str(self._model_download.dll_path)
+                self.config.save()
             self._model_download.deleteLater()
             self._model_download = None
+        self.btn_download_dll.setText(self._tr("DLL 다운로드"))
+        self.btn_download_dll.setEnabled(True)
+        self.btn_pick_dll.setEnabled(True)
         self.btn_download_model.setText(self._tr("모델 다운로드"))
         self.btn_download_machine_model.setText(self._tr("모델 다운로드"))
         self.combo_preset.setEnabled(True)
@@ -401,6 +441,16 @@ class WindowBackendMixin:
 
     def _validate_monitoring_backend(self) -> bool:
         """Check engine/model readiness and store credentials when needed."""
+        if self._j2k:
+            from app.translation.j2k import selected_dll, HOST, supported
+            if not supported(self.combo_source_lang.currentData(), self._selected_target_language()):
+                self._show_ollama_error("DLL: 日本語 → 한국어")
+                return False
+            DLL = selected_dll(self.config)
+            if not DLL.is_file() or not HOST.is_file():
+                self._show_ollama_error(str(DLL if HOST.is_file() else HOST))
+                return False
+            return True
         if self._machine:
             try:
                 language_pair(self.combo_source_lang.currentData(), self._selected_target_language())
