@@ -9,6 +9,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from deployment.rocm_bundle import GPU_TARGETS
 from deployment.build_assets import ROCM_ENGINE, LLAMA_ENGINES, MODEL_FILES, engine_url, sha256
 
 ROOT = Path(__file__).resolve().parent
@@ -67,12 +68,13 @@ def main() -> None:
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     torch_variant = "cu128" if os.environ.get("MANGA_TRANSLATOR_TORCH_CUDA") == "1" else "cpu"
     if rocm:
+        extras = ",".join("device-" + target for target in GPU_TARGETS)
         subprocess.run([
             str(python), "-m", "pip", "install",
             "--index-url", "https://stable.repo.amd.com/rocm/whl-next/",
             "--extra-index-url", "https://pypi.org/simple",
-            "torch[device-all]==2.11.0+rocm10.0.0",
-            "torchvision[device-all]==0.26.0+rocm10.0.0", "numpy<2.3",
+            f"torch[{extras}]==2.11.0+rocm10.0.0",
+            f"torchvision[{extras}]==0.26.0+rocm10.0.0", "numpy<2.3",
         ], check=True)
     else:
         subprocess.run([

@@ -2,7 +2,7 @@
 
 This branch is separate from Standard and NVIDIA CUDA builds. Do not install it over a stable release. Its updater is disabled and its configuration is kept separately.
 
-- Windows x64, compatible AMD graphics driver and ROCm-supported GPU.
+- Windows x64, compatible AMD graphics driver and ROCm-supported GPU. The consumer bundle includes RDNA 2 (RX 6000), RDNA 3, RDNA 3.5, and RDNA 4 device wheels; excludes RX 5000 and Instinct MI series. Actual Windows ROCm support varies by GPU and driver.
 - Japanese Hayai / Manga OCR, comic text detector and LaMa: PyTorch HIP (ROCm 10.0).
 - General OCR: existing ONNX DirectML/CPU path.
 - GGUF translation: ROCm llama.cpp b12774 first, Vulkan next; Auto mode can fall back to CPU.
