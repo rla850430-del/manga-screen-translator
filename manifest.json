@@ -1,1 +1,27 @@
-{"schema":1,"updates":[]}
+{
+  "schema": 1,
+  "updates": [
+    {
+      "base": "v0.8.6-r1",
+      "target": "v0.8.6-r2",
+      "edition": "standard",
+      "sha256": "9748c1504dda8744057d305264e3c230d7938614c4208a27b797da04aade57ef",
+      "size": 77862482,
+      "parts": [
+        "packages/9748c1504dda8744057d305264e3c230d7938614c4208a27b797da04aade57ef.part00",
+        "packages/9748c1504dda8744057d305264e3c230d7938614c4208a27b797da04aade57ef.part01"
+      ]
+    },
+    {
+      "base": "v0.8.6-r1",
+      "target": "v0.8.6-r2",
+      "edition": "cuda",
+      "sha256": "9bede6212157f674fef6ed7128c2db6370be9594f44179f10f705aeebd1f8fb0",
+      "size": 77862387,
+      "parts": [
+        "packages/9bede6212157f674fef6ed7128c2db6370be9594f44179f10f705aeebd1f8fb0.part00",
+        "packages/9bede6212157f674fef6ed7128c2db6370be9594f44179f10f705aeebd1f8fb0.part01"
+      ]
+    }
+  ]
+}
