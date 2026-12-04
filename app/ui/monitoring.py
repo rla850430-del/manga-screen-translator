@@ -153,6 +153,7 @@ class WindowMonitoringMixin:
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
         self.btn_pick_dll.setEnabled(False)
+        self.combo_installed_dlls.setEnabled(False)
         self.btn_download_dll.setEnabled(False)
         self.btn_download_model.setEnabled(False)
         self.btn_download_machine_model.setEnabled(False)
@@ -204,6 +205,7 @@ class WindowMonitoringMixin:
         self.combo_embedded_model.setEnabled(True)
         self.btn_pick_model.setEnabled(True)
         self.btn_pick_dll.setEnabled(True)
+        self.combo_installed_dlls.setEnabled(self.combo_installed_dlls.count() > 0)
         self.btn_download_dll.setEnabled(True)
         if self._embedded or self._machine:
             self._sync_translation_backend()

@@ -253,7 +253,7 @@ See [third-party notices](../THIRD_PARTY_NOTICES.md) and the [project README](..
 
 ### DLL translation (Japanese → Korean)
 
-Select Japanese as source and Korean as target, then choose DLL translation. Download jakoTrans J2K (x86), or select a compatible x86 DLL. For a compatible x86 DLL, keep its required data folders alongside it.
+Select Japanese as source and Korean as target, then choose DLL translation. Download jakoTrans J2K (x86), or select a compatible x86 DLL. The Installed DLLs list lets you switch between downloaded and previously selected engines. For a compatible x86 DLL, keep its required data folders alongside it.
 
 Advanced settings allow left-to-right or right-to-left vertical columns. The region outline is red during monitoring and cyan when stopped.
 

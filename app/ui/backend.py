@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import sqlite3
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QInputDialog
 from pywintypes import error as WindowsCredentialError
@@ -83,9 +83,42 @@ class WindowBackendMixin:
     def _pick_translation_dll(self):
         filename, _ = QFileDialog.getOpenFileName(self, self._tr("DLL 파일 선택"), "", "J2KEngine.dll (*.dll)")
         if filename:
-            self.config.dll_translation_path = str(Path(filename).resolve())
-            self.config.save()
+            self._select_translation_dll(Path(filename))
             self._sync_translation_backend()
+
+    def _select_translation_dll(self, path: Path) -> None:
+        from app.translation.dll_download import remember_dll
+        remember_dll(self.config, path)
+        self.config.save()
+
+    def _on_dll_selection_changed(self) -> None:
+        path = self.combo_installed_dlls.currentData()
+        if path:
+            self._select_translation_dll(Path(path))
+            self.lbl_ollama_status.setText(path)
+
+    def _populate_installed_dlls(self) -> None:
+        from app.translation.dll_download import installed_dlls
+        from app.translation.j2k import selected_dll
+        combo = self.combo_installed_dlls
+        blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            choices = installed_dlls(self.config)
+            current = selected_dll(self.config)
+            for label, path in choices:
+                combo.addItem(label, str(path))
+                combo.setItemData(combo.count() - 1, str(path), Qt.ItemDataRole.ToolTipRole)
+            selected = next((i for i, (_, path) in enumerate(choices)
+                             if str(path).casefold() == str(current.resolve()).casefold()), -1)
+            if selected < 0 and not self.config.dll_translation_path and choices:
+                selected = 0
+                self._select_translation_dll(choices[0][1])
+            combo.setCurrentIndex(selected)
+            combo.setPlaceholderText(self._tr("설치된 DLL 없음") if not choices else self._tr("DLL 선택"))
+            combo.setEnabled(bool(choices) and self._worker is None and self._model_download is None)
+        finally:
+            combo.blockSignals(blocked)
 
     def _populate_embedded_models(self, selected: str) -> None:
         combo = self.combo_embedded_model
@@ -136,6 +169,7 @@ class WindowBackendMixin:
         for field in (self.google_key_controls, self.lbl_google_links, self.spin_google_limit,
                       self.lbl_google_usage, self.lbl_google_note):
             self.llm_form.setRowVisible(field, self._google)
+        self.llm_form.setRowVisible(self.combo_installed_dlls, self._j2k)
         self.llm_form.setRowVisible(self.btn_pick_dll, self._j2k)
         self.llm_form.setRowVisible(self.btn_download_dll, self._j2k)
         self.llm_form.setRowVisible(self.lbl_ollama_status, not self._google)
@@ -147,6 +181,7 @@ class WindowBackendMixin:
             self._google_usage_timer.stop()
         if self._j2k:
             from app.translation.j2k import selected_dll
+            self._populate_installed_dlls()
             self.lbl_ollama_status.setText(str(selected_dll(self.config)))
         if self._machine:
             self.lbl_ollama_status.setText(self._tr("영어·일본어·중국어 ↔ 한국어 · 원본 언어를 직접 선택하세요."))
@@ -244,6 +279,7 @@ class WindowBackendMixin:
         self.combo_embedded_model.setEnabled(False)
         self.btn_pick_model.setEnabled(False)
         self.btn_pick_dll.setEnabled(False)
+        self.combo_installed_dlls.setEnabled(False)
         self.btn_start.setEnabled(False)
         button.setText(self._tr("다운로드 취소"))
         self.lbl_ollama_status.setText(self._tr("모델 다운로드 준비 중…"))
@@ -259,8 +295,7 @@ class WindowBackendMixin:
     def _on_model_download_finished(self) -> None:
         if self._model_download is not None:
             if isinstance(self._model_download, DllDownloadThread) and self._model_download.dll_path is not None:
-                self.config.dll_translation_path = str(self._model_download.dll_path)
-                self.config.save()
+                self._select_translation_dll(self._model_download.dll_path)
             self._model_download.deleteLater()
             self._model_download = None
         self.btn_download_dll.setText(self._tr("DLL 다운로드"))

@@ -22,6 +22,40 @@ ENGINES = {
 }
 
 
+def installed_dlls(config, root=None) -> list[tuple[str, Path]]:
+    """List installed catalog engines and DLLs previously selected by the user."""
+    base = Path(root) if root is not None else CONFIG_PATH.parent
+    candidates = [(label, base / "dll-engines" / folder / "J2KEngine.dll")
+                  for label, _, _, _, folder in ENGINES.values()]
+    candidates.append(("jakoTrans J2K (x86)", base / "j2k" / "J2KEngine.dll"))
+    remembered = config.dll_translation_paths if isinstance(config.dll_translation_paths, list) else []
+    for value in [config.dll_translation_path, *remembered]:
+        if isinstance(value, str) and value:
+            path = Path(value)
+            candidates.append((f"{path.parent.name} / {path.name}", path))
+    installed = []
+    seen = set()
+    for label, path in candidates:
+        try:
+            path = path.resolve()
+            key = str(path).casefold()
+            if key not in seen and path.is_file() and path.suffix.lower() == ".dll":
+                installed.append((label, path))
+                seen.add(key)
+        except (OSError, ValueError):
+            continue
+    return installed
+
+
+def remember_dll(config, path: Path) -> None:
+    """Persist a selection, including earlier manually chosen DLLs."""
+    previous = config.dll_translation_path
+    paths = config.dll_translation_paths if isinstance(config.dll_translation_paths, list) else []
+    values = [str(path.resolve()), previous, *paths]
+    config.dll_translation_paths = list(dict.fromkeys(value for value in values if isinstance(value, str) and value))
+    config.dll_translation_path = str(path.resolve())
+
+
 def download_dll_engine(selection, progress, cancelled, root=None):
     _, url, expected_hash, expected_size, folder = ENGINES[selection]
     base = Path(root) if root is not None else CONFIG_PATH.parent / "dll-engines"

@@ -31,6 +31,7 @@ class AppConfig:
     user_presets: dict = field(default_factory=dict)
     google_translation: bool = False
     dll_translation_path: str = ""
+    dll_translation_paths: list[str] = field(default_factory=list)
     hdtrans_translation: bool = False
     vertical_rtl: bool = False
     j2k_translation: bool = False

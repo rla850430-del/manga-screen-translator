@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_VERSION = "0.8.6"
-APP_REVISION = 1
+APP_REVISION = 2
 REPOSITORY = "rla850430-del/manga-screen-translator"
 UPDATE_BRANCH = "update-feed"
 FEED_BASE = f"https://raw.githubusercontent.com/{REPOSITORY}/{UPDATE_BRANCH}"

@@ -286,4 +286,7 @@ MESSAGES = {
     'DLL 번역 (日本語 → 한국어 · CPU)': 'DLL translation (Japanese → Korean · CPU)',
     'DLL 다운로드': 'Download DLL',
     '번역 엔진 선택': 'Select translation engine',
+    '설치된 DLL': 'Installed DLLs',
+    '설치된 DLL 없음': 'No DLL installed',
+    'DLL 선택': 'Select DLL',
 }

@@ -19,6 +19,7 @@ class UpdateTests(unittest.TestCase):
         (root/"MangaScreenTranslator.exe").write_bytes(b"executable")
 
     @patch("app.updates.APP_VERSION", "0.8.3")
+    @patch("app.updates.APP_REVISION", 1)
     def test_matching_asset_and_notice(self):
         tag="v0.8.4"
         p=f"MangaScreenTranslator-{tag}-from-v0.8.3-windows-x64-standard-update.zip"

@@ -46,6 +46,33 @@ def main() -> None:
             window.combo_ollama_mode.setCurrentIndex(window.combo_ollama_mode.findData("embedded"))
             assert window.embedded_model_controls.isVisible()
 
+            # Installed DLLs are selectable and previously chosen external paths remain.
+            from app.ui.downloads import DllDownloadThread
+            managed = Path(temp) / "dll-engines" / "jakotrans-x86" / "J2KEngine.dll"
+            managed.parent.mkdir(parents=True)
+            managed.write_bytes(b"test")
+            external = Path(temp) / "custom-engine" / "J2KEngine.dll"
+            external.parent.mkdir()
+            external.write_bytes(b"test")
+            window.combo_ollama_mode.setCurrentIndex(window.combo_ollama_mode.findData("j2k"))
+            assert window.combo_installed_dlls.isVisible()
+            assert window.combo_installed_dlls.currentData() == str(managed.resolve())
+            window._select_translation_dll(external)
+            window._sync_translation_backend()
+            assert window.combo_installed_dlls.count() == 2
+            assert window.combo_installed_dlls.currentData() == str(external.resolve())
+            window.combo_installed_dlls.setCurrentIndex(window.combo_installed_dlls.findData(str(managed.resolve())))
+            assert window.config.dll_translation_path == str(managed.resolve())
+            # Simulate a completed DLL download and verify the saved selection refreshes.
+            job = DllDownloadThread("j2k", window)
+            job.dll_path = managed
+            window._model_download = job
+            window._on_model_download_finished()
+            assert window.combo_installed_dlls.currentData() == str(managed.resolve())
+            assert str(external.resolve()) in window.config.dll_translation_paths
+            window.combo_ollama_mode.setCurrentIndex(window.combo_ollama_mode.findData("embedded"))
+            assert not window.combo_installed_dlls.isVisible()
+
             # Live localization must not recreate the window/worker or lose selections.
             window.combo_target_lang.setCurrentIndex(window.combo_target_lang.findData("한국어"))
             window.combo_ocr_profile.setCurrentIndex(window.combo_ocr_profile.findData("legacy"))
