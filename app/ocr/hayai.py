@@ -96,6 +96,7 @@ class HayaiOCREngine:
     def get_comic_timings(self) -> dict[str, float]:
         return {
             "ocr_manga_cuda": int(self.device == "cuda"),
+            "ocr_manga_rocm": int(self.device == "cuda" and bool(torch.version.hip)),
             "ocr_hayai_directml": int(self.device == "directml"),
             "ocr_hayai": int(self.using_hayai),
         }

@@ -27,6 +27,11 @@ class WindowUpdateMixin:
     """Coordinate a release check, download and restart handoff."""
 
     def _check_for_updates(self, checked=False, *, manual=True) -> None:
+        from app.embedded_engine import ROCM_BINARY
+        if ROCM_BINARY.is_file():
+            if manual:
+                QMessageBox.information(self, "AMD ROCm Test", "Experimental test build: automatic updates are disabled.")
+            return
         if self._update_reply is not None or self._update_job is not None:
             return
         self._request_update_feed(manual, repository=installed_release() is not None)

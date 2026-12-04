@@ -9,7 +9,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from deployment.build_assets import LLAMA_ENGINES, MODEL_FILES, engine_url, sha256
+from deployment.build_assets import ROCM_ENGINE, LLAMA_ENGINES, MODEL_FILES, engine_url, sha256
 
 ROOT = Path(__file__).resolve().parent
 
@@ -60,16 +60,26 @@ def main() -> None:
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("Windows용 Python 3.12가 필요합니다.")
 
-    venv = ROOT / ".venv"
+    rocm = os.environ.get("MANGA_TRANSLATOR_TORCH_ROCM") == "1"
+    venv = ROOT / (".venv-rocm" if rocm else ".venv")
     python = venv / "Scripts" / "python.exe"
     if not python.is_file():
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     torch_variant = "cu128" if os.environ.get("MANGA_TRANSLATOR_TORCH_CUDA") == "1" else "cpu"
-    subprocess.run([
-        str(python), "-m", "pip", "install",
-        "--index-url", f"https://download.pytorch.org/whl/{torch_variant}",
-        f"torch==2.11.0+{torch_variant}", f"torchvision==0.26.0+{torch_variant}",
-    ], check=True)
+    if rocm:
+        subprocess.run([
+            str(python), "-m", "pip", "install",
+            "--index-url", "https://stable.repo.amd.com/rocm/whl-next/",
+            "--extra-index-url", "https://pypi.org/simple",
+            "torch[device-all]==2.11.0+rocm10.0.0",
+            "torchvision[device-all]==0.26.0+rocm10.0.0", "numpy<2.3",
+        ], check=True)
+    else:
+        subprocess.run([
+            str(python), "-m", "pip", "install",
+            "--index-url", f"https://download.pytorch.org/whl/{torch_variant}",
+            f"torch==2.11.0+{torch_variant}", f"torchvision==0.26.0+{torch_variant}",
+        ], check=True)
     if sys.platform == "win32":
         cpu_runtime = subprocess.run(
             [str(python), "-m", "pip", "show", "onnxruntime"],
@@ -87,7 +97,11 @@ def main() -> None:
         install_model(ROOT / "models" / name, url, checksum)
     for folder, (variant, checksum) in LLAMA_ENGINES.items():
         install_engine(folder, variant, checksum)
-    print("설치 완료. 이제 run.bat으로 실행하세요.")
+    if rocm:
+        install_engine("llama-engine-rocm", *ROCM_ENGINE)
+        print("ROCm setup complete. Run .venv-rocm/Scripts/python.exe main.py")
+    else:
+        print("설치 완료. 이제 run.bat으로 실행하세요.")
 
 
 if __name__ == "__main__":

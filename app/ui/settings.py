@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from app.config import AppConfig
 from app.languages import SOURCE_LANGUAGES
-from app.embedded_engine import VULKAN_BINARY, model_manifest
+from app.embedded_engine import translation_hardware_profile, model_manifest
 from app.local_hardware import hardware_profile
 from app.localization import retranslate_ui_text
 from app.machine_translation import language_pair
@@ -239,7 +239,7 @@ class WindowSettingsMixin:
             except Exception:
                 machine_gpu = False
             self._gpu_capabilities = (
-                hardware_profile(VULKAN_BINARY).gpu is not None,
+                translation_hardware_profile(hardware_profile).gpu is not None,
                 machine_gpu, torch.cuda.is_available() or directml_device_id() is not None,
             )
         changed = False

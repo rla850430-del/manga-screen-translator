@@ -19,7 +19,8 @@ if config_dir:
     CONFIG_PATH = Path(config_dir) / "config.json"
 elif getattr(sys, "frozen", False):
     settings_root = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    CONFIG_PATH = settings_root / "MangaScreenTranslator" / "config.json"
+    edition = "MangaScreenTranslator-ROCm-Test" if (PROJECT_ROOT / "llama-engine-rocm").is_dir() else "MangaScreenTranslator"
+    CONFIG_PATH = settings_root / edition / "config.json"
 else:
     CONFIG_PATH = PROJECT_ROOT / "config.json"
 

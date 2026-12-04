@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import sys
 import types
 from pathlib import Path
@@ -42,6 +43,7 @@ class ComicTextDetectorEngine:
         if not self.model_path.exists():
             raise FileNotFoundError(f"텍스트 감지기 모델을 찾을 수 없습니다: {self.model_path}")
 
+        self._input_size = input_size
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         ctd_dir = str(THIRD_PARTY_DIR / "comic_text_detector")
         if ctd_dir not in sys.path:
@@ -78,12 +80,17 @@ class ComicTextDetectorEngine:
         refine_text_mask: bool = True,
     ) -> tuple[np.ndarray, list[DetectedBlock]]:
         h, w = bgr_img.shape[:2]
-        _mask, mask_refined, blk_list = self._detector(
-            bgr_img,
-            refine_mode=self._refine_mode,
-            keep_undetected_mask=refine_text_mask,
-            refine_text_mask=refine_text_mask,
-        )
+        try:
+            _mask, mask_refined, blk_list = self._detector(
+                bgr_img, refine_mode=self._refine_mode,
+                keep_undetected_mask=refine_text_mask, refine_text_mask=refine_text_mask,
+            )
+        except RuntimeError:
+            if self.device != "cuda" or not torch.version.hip:
+                raise
+            logging.getLogger(__name__).exception("ROCm detector failed; switching to CPU")
+            self.__init__(self.model_path, "cpu", self._input_size)
+            return self.detect(bgr_img, source_language, refine_text_mask=refine_text_mask)
 
         blocks: list[DetectedBlock] = []
         for blk in blk_list:

@@ -21,6 +21,8 @@ LLAMA_ENGINES = {
     "llama-engine-vulkan": ("vulkan", "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22"),
 }
 
+ROCM_ENGINE = ("rocm-10.0", "3c8ed914882c0d1be62ea8174772d61e18deddfc5c316e069e6a05ecd8a9d0f0")
+
 STOCK_OCR_MODELS = (
     "PP-OCRv6_det_small.onnx",
     "PP-OCRv6_rec_small.onnx",

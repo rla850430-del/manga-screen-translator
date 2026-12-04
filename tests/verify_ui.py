@@ -54,7 +54,18 @@ def main() -> None:
             external = Path(temp) / "custom-engine" / "J2KEngine.dll"
             external.parent.mkdir()
             external.write_bytes(b"test")
-            window.combo_ollama_mode.setCurrentIndex(window.combo_ollama_mode.findData("j2k"))
+            # Reproduce the report: source Auto and target Korean.
+            window.combo_source_lang.setCurrentIndex(0)
+            window.combo_target_lang.setCurrentIndex(window.combo_target_lang.findData("영어"))
+            dll_index = window.combo_ollama_mode.findData("j2k")
+            assert not window.combo_ollama_mode.model().item(dll_index).isEnabled()
+            window.combo_target_lang.setCurrentIndex(window.combo_target_lang.findData("한국어"))
+            assert window.combo_ollama_mode.model().item(dll_index).isEnabled()
+            window.combo_ollama_mode.setCurrentIndex(dll_index)
+            from app.languages import SOURCE_LANGUAGES
+            assert window.combo_source_lang.currentData() == SOURCE_LANGUAGES[1]
+            assert not window.combo_source_lang.isEnabled()
+            assert not window.combo_target_lang.isEnabled()
             assert window.combo_installed_dlls.isVisible()
             assert window.combo_installed_dlls.currentData() == str(managed.resolve())
             window._select_translation_dll(external)
@@ -72,6 +83,7 @@ def main() -> None:
             assert str(external.resolve()) in window.config.dll_translation_paths
             window.combo_ollama_mode.setCurrentIndex(window.combo_ollama_mode.findData("embedded"))
             assert not window.combo_installed_dlls.isVisible()
+            assert window.combo_source_lang.isEnabled() and window.combo_target_lang.isEnabled()
 
             # Live localization must not recreate the window/worker or lose selections.
             window.combo_target_lang.setCurrentIndex(window.combo_target_lang.findData("한국어"))

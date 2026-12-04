@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import logging
 
 import cv2
 import numpy as np
@@ -61,7 +62,14 @@ class LamaInpainter:
             if np.count_nonzero(roi_mask) == 0:
                 continue
 
-            roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
+            try:
+                roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
+            except RuntimeError:
+                if self.device.type != "cuda" or not torch.version.hip:
+                    raise
+                logging.getLogger(__name__).exception("ROCm LaMa failed; switching to CPU")
+                self.__init__(self.model_path, "cpu")
+                roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
             mask_bool = roi_mask > 0
             result[y1:y2, x1:x2][mask_bool] = roi_inpainted[mask_bool]
 

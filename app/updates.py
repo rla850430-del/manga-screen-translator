@@ -87,7 +87,9 @@ def current_revision() -> int:
 
 
 def version_label() -> str:
-    return f"v{APP_VERSION} (r{current_revision()})"
+    from app.embedded_engine import ROCM_BINARY
+    suffix = " · AMD ROCm Test" if ROCM_BINARY.is_file() else ""
+    return f"v{APP_VERSION} (r{current_revision()}){suffix}"
 
 
 def identity_key(identity: str) -> tuple[int, int, int, int]:

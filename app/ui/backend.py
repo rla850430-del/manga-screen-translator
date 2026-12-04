@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import sqlite3
 
-from PySide6.QtCore import QUrl, Qt
+from PySide6.QtCore import QSignalBlocker, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QInputDialog
 from pywintypes import error as WindowsCredentialError
@@ -15,7 +15,7 @@ from app.config import AppConfig
 from app.embedded_engine import (
     ENGINE_DIR,
     MODEL_DIR,
-    VULKAN_BINARY,
+    translation_hardware_profile,
     model_available,
     model_manifest,
     model_path,
@@ -52,11 +52,24 @@ class WindowBackendMixin:
         return raw.split("  (", 1)[0].strip()
 
     def _sync_j2k_availability(self, *_args):
-        from app.translation.j2k import supported
-        indices = [self.combo_ollama_mode.findData("j2k")]
-        enabled = supported(self.combo_source_lang.currentData(), self._selected_target_language())
-        for index in indices:
-            self.combo_ollama_mode.model().item(index).setEnabled(enabled)
+        from app.languages import SOURCE_LANGUAGES
+        # A DLL is a Japanese-to-Korean engine. Let users select it from Auto
+        # source mode (including Basic mode where source language is hidden).
+        # While selected, keep both controls consistent with the engine.
+        if self._j2k:
+            source_blocked = QSignalBlocker(self.combo_source_lang)
+            target_blocked = QSignalBlocker(self.combo_target_lang)
+            self.combo_source_lang.setCurrentIndex(self.combo_source_lang.findData(SOURCE_LANGUAGES[1]))
+            self.combo_target_lang.setCurrentIndex(self.combo_target_lang.findData("한국어"))
+            del source_blocked, target_blocked
+        index = self.combo_ollama_mode.findData("j2k")
+        item = self.combo_ollama_mode.model().item(index)
+        item.setEnabled(self._selected_target_language() == "한국어")
+        hint = self._tr("DLL 번역은 일본어 → 한국어 전용입니다. 다른 언어는 번역 엔진을 변경한 후 선택하세요.")
+        item.setToolTip(hint)
+        for combo in (self.combo_source_lang, self.combo_target_lang):
+            combo.setEnabled(not self._j2k)
+            combo.setToolTip(hint if self._j2k else "")
 
     def _on_ollama_mode_changed(self) -> None:
         if not (self._embedded or self._google or self._machine or self._j2k):
@@ -161,6 +174,7 @@ class WindowBackendMixin:
             self._show_ollama_error(self._tr("모델 폴더를 만들 수 없습니다."))
 
     def _sync_translation_backend(self) -> None:
+        self._sync_j2k_availability()
         for field in (self.edit_ollama_url, self.ollama_key_controls, self.ollama_model_controls):
             self.llm_form.setRowVisible(field, not (self._embedded or self._google or self._machine or self._j2k))
         for field in (self.embedded_model_controls, self.embedded_folder_controls,
@@ -211,7 +225,7 @@ class WindowBackendMixin:
         self.lbl_ollama_status.setStyleSheet("color: #9aa4b2; font-size: 11px;")
 
     def _show_hardware_recommendation(self, metadata: dict | None, selected: str) -> None:
-        profile = hardware_profile(VULKAN_BINARY)
+        profile = translation_hardware_profile(hardware_profile)
         compute = self.combo_embedded_compute.currentData()
         gpu = profile.gpu
         ram = f"RAM {profile.ram_gib:.0f}GB" if profile.ram_gib else self._tr("RAM 확인 불가")

@@ -69,7 +69,7 @@ def _cuda_runtime_available() -> bool:
     # CTranslate2 loads cuBLAS dynamically, so register that directory too.
     import torch
     library_dir = Path(torch.__file__).resolve().parent / "lib"
-    if not torch.cuda.is_available() or not (library_dir / "cublas64_12.dll").is_file():
+    if not torch.version.cuda or not torch.cuda.is_available() or not (library_dir / "cublas64_12.dll").is_file():
         return False
     if os.name == "nt":
         global _cuda_dll_handle

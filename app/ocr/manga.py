@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import OrderedDict
 
 import cv2
@@ -32,11 +33,22 @@ class MangaOCREngine:
     def get_comic_timings(self) -> dict[str, float]:
         return {
             "ocr_manga_cuda": int(self.device == "cuda"),
+            "ocr_manga_rocm": int(self.device == "cuda" and bool(torch.version.hip)),
             "ocr_hayai_directml": int(self.device == "directml"),
             "ocr_hayai": 0,
         }
 
     def recognize_blocks(self, bgr_img: np.ndarray, blocks: list[DetectedBlock]) -> list[DetectedBlock]:
+        try:
+            return self._recognize_blocks(bgr_img, blocks)
+        except RuntimeError:
+            if self.device != "cuda" or not torch.version.hip:
+                raise
+            logging.getLogger(__name__).exception("ROCm Manga OCR failed; switching to CPU")
+            self.__init__("cpu")
+            return self._recognize_blocks(bgr_img, blocks)
+
+    def _recognize_blocks(self, bgr_img, blocks):
         rgb = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
 

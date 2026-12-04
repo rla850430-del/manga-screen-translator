@@ -21,6 +21,26 @@ from app.local_hardware import GpuDevice, hardware_profile
 
 ENGINE_DIR = PROJECT_ROOT / "llama-engine"
 VULKAN_BINARY = PROJECT_ROOT / "llama-engine-vulkan" / "llama-server.exe"
+ROCM_BINARY = PROJECT_ROOT / "llama-engine-rocm" / "llama-server.exe"
+
+
+def translation_gpu_candidates(profile_fn=hardware_profile):
+    """Prefer HIP in the experimental AMD edition, then Vulkan."""
+    for binary in (ROCM_BINARY, VULKAN_BINARY):
+        if binary == ROCM_BINARY and not binary.is_file():
+            continue
+        profile = profile_fn(binary)
+        if profile.gpu is not None:
+            yield profile.gpu
+
+
+def translation_hardware_profile(profile_fn=hardware_profile):
+    if ROCM_BINARY.is_file():
+        profile = profile_fn(ROCM_BINARY)
+        if profile.gpu is not None:
+            return profile
+    return profile_fn(VULKAN_BINARY)
+
 MANIFEST_PATH = PROJECT_ROOT / "embedded-model.json"
 MODEL_DIR = CONFIG_PATH.parent / "translation-models"
 
@@ -152,24 +172,27 @@ class EmbeddedEngine:
             if self._process is not None and self._process.poll() is None:
                 return
             self._stop_process()
-            gpu = hardware_profile(VULKAN_BINARY).gpu if self._compute != "cpu" else None
-            if self._compute == "gpu" and gpu is None:
-                raise RuntimeError("내장 엔진이 사용할 수 있는 전용 Vulkan GPU를 찾지 못했습니다.")
             if not model_available(self._model_selection):
                 raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
-            try:
-                self._start_process(gpu)
-            except (OSError, RuntimeError):
-                if self._compute != "auto" or gpu is None or self._closed.is_set():
-                    raise
-                self._stop_process()
-                self._start_process(None)
+            candidates = list(translation_gpu_candidates()) if self._compute != "cpu" else []
+            if self._compute == "gpu" and not candidates:
+                raise RuntimeError("No compatible ROCm or Vulkan GPU found.")
+            if self._compute != "gpu":
+                candidates.append(None)
+            for index, gpu in enumerate(candidates):
+                try:
+                    self._start_process(gpu)
+                    return
+                except (OSError, RuntimeError):
+                    if index == len(candidates) - 1 or self._closed.is_set():
+                        raise
+                    self._stop_process()
 
     def _start_process(self, gpu: GpuDevice | None) -> None:
         with self._lock:
             if self._closed.is_set():
                 raise RuntimeError("내장 번역 엔진이 중지되었습니다.")
-            binary = VULKAN_BINARY if gpu else ENGINE_DIR / "llama-server.exe"
+            binary = (ROCM_BINARY if gpu.id.startswith(("ROCm", "HIP")) else VULKAN_BINARY) if gpu else ENGINE_DIR / "llama-server.exe"
             if not binary.is_file():
                 raise RuntimeError("내장 번역 엔진 파일을 찾을 수 없습니다.")
             with socket.socket() as sock:
@@ -213,7 +236,7 @@ class EmbeddedEngine:
                     try:
                         response = client.get(f"{self._url}/health", headers=self._headers)
                         if response.is_success:
-                            self.active_backend = gpu.name if gpu else "CPU"
+                            self.active_backend = ("ROCm · " + gpu.name if gpu.id.startswith(("ROCm", "HIP")) else gpu.name) if gpu else "CPU"
                             return
                     except httpx.RequestError:
                         pass

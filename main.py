@@ -4,6 +4,10 @@ import os
 import sys
 from pathlib import Path
 
+from app.rocm_runtime import prepare_rocm_runtime
+
+prepare_rocm_runtime()
+
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
 

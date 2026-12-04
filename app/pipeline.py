@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from app.config import AppConfig
-from app.embedded_engine import VULKAN_BINARY, use_vram_saver
+from app.embedded_engine import translation_hardware_profile, use_vram_saver
 from app.local_hardware import hardware_profile
 from app.machine_translation import MachineTranslator
 from app.ocr.acceleration import directml_device_id, supports_advanced_rapid
@@ -94,7 +94,7 @@ class TranslationPipeline:
         self._closed = threading.Event()
         self._ocr_progress = ocr_progress
         cuda_available = torch.cuda.is_available()
-        local_gpu = (hardware_profile(VULKAN_BINARY).gpu
+        local_gpu = (translation_hardware_profile(hardware_profile).gpu
                      if config.embedded_local and not (config.google_translation or config.machine_translation)
                      and config.embedded_compute != "cpu" else None)
         self.low_vram = use_vram_saver(config.embedded_memory_mode, local_gpu)
@@ -274,6 +274,10 @@ class TranslationPipeline:
                 return None
             if isinstance(self.translator, MachineTranslator):
                 timings["machine_cuda"] = int(self.translator.active_device == "CUDA")
+            embedded = getattr(self.translator, "embedded", None)
+            if embedded is not None and embedded.active_backend:
+                timings["llm_rocm"] = int(embedded.active_backend.startswith("ROCm"))
+                timings["llm_cpu"] = int(embedded.active_backend == "CPU")
             text_blocks = [
                 RenderedBlock(blk.xyxy, blk.text, tr, self._vertical_output(blk), blk.fg_rgb, blk.bg_rgb,
                               preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
@@ -356,6 +360,10 @@ class TranslationPipeline:
         timings["render"] = (time.perf_counter() - t4) * 1000.0
         if isinstance(self.translator, MachineTranslator):
             timings["machine_cuda"] = int(self.translator.active_device == "CUDA")
+        embedded = getattr(self.translator, "embedded", None)
+        if embedded is not None and embedded.active_backend:
+            timings["llm_rocm"] = int(embedded.active_backend.startswith("ROCm"))
+            timings["llm_cpu"] = int(embedded.active_backend == "CPU")
 
         return PipelineResult(
             patch=patch, blocks=rendered_blocks, timings_ms=timings,

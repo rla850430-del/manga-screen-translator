@@ -289,4 +289,5 @@ MESSAGES = {
     '설치된 DLL': 'Installed DLLs',
     '설치된 DLL 없음': 'No DLL installed',
     'DLL 선택': 'Select DLL',
+    'DLL 번역은 일본어 → 한국어 전용입니다. 다른 언어는 번역 엔진을 변경한 후 선택하세요.': 'DLL translation supports Japanese to Korean only. Change the translation engine before choosing other languages.',
 }

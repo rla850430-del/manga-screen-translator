@@ -72,7 +72,7 @@ class HardwareProfile:
     gpu: GpuDevice | None
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=4)
 def hardware_profile(vulkan_binary: Path) -> HardwareProfile:
     memory = MemoryStatus()
     memory.length = c.sizeof(memory)
@@ -91,8 +91,10 @@ def hardware_profile(vulkan_binary: Path) -> HardwareProfile:
         return HardwareProfile(ram, None)
 
     devices = []
-    for device_id, name in re.findall(r"^\s*(Vulkan\d+): (.+?) \(\d+ MiB, \d+ MiB free\)", result.stdout, re.M):
+    for device_id, name, reported in re.findall(r"^\s*((?:Vulkan|ROCm|HIP)\d+): (.+?) \((\d+) MiB, \d+ MiB free\)", result.stdout, re.M):
         size = dedicated.get(_name_key(name), 0) / (1024 ** 3)
+        if device_id.startswith(("ROCm", "HIP")) and size < 2:
+            size = min(int(reported) / 1024, ram / 2)
         if size >= 2:
             devices.append(GpuDevice(device_id, name, size))
     gpu = max(devices, key=lambda device: device.dedicated_gib, default=None)

@@ -3,7 +3,7 @@ param(
     [string]$Python,
     [string]$Destination = "$PSScriptRoot\dist",
     [string]$BuildDirectory = "$PSScriptRoot\build",
-    [ValidateSet("standard", "cuda")]
+    [ValidateSet("standard", "cuda", "rocm")]
     [string]$Edition = "standard"
 )
 
@@ -11,7 +11,7 @@ $ErrorActionPreference = "Stop"
 $Python = (Resolve-Path -LiteralPath $Python).Path
 & $Python -c 'import sys; sys.exit(0 if (3, 12, 1) <= sys.version_info[:3] < (3, 13) else 1)'
 if ($LASTEXITCODE -ne 0) { throw "The Windows build requires Python 3.12.1 or newer within 3.12." }
-& $Python -c 'import sys, torch; sys.exit(0 if bool(torch.version.cuda) == (sys.argv[1] == "cuda") else 1)' $Edition
+& $Python -c 'import sys, torch; sys.exit(0 if bool(torch.version.cuda) == (sys.argv[1] == "cuda") and bool(torch.version.hip) == (sys.argv[1] == "rocm") else 1)' $Edition
 if ($LASTEXITCODE -ne 0) { throw "Wrong PyTorch variant for -Edition $Edition. Prepare a matching environment with setup.bat." }
 
 $onnxRuntime = & $Python -c 'import onnxruntime as ort; from pathlib import Path; assert "DmlExecutionProvider" in ort.get_available_providers(); print(Path(ort.__file__).parent)'
@@ -71,6 +71,11 @@ $argsForBuild = @(
     '--hidden-import', 'scipy',
     '--hidden-import', 'pyclipper'
 )
+if ($Edition -eq "rocm") {
+    $rocmRoot = & $Python -c 'import torch; from pathlib import Path; print(Path(torch.__file__).resolve().parent.parent)'
+    if (!(Test-Path "$PSScriptRoot/llama-engine-rocm/llama-server.exe")) { throw "Missing ROCm llama server." }
+    $argsForBuild += @('--hidden-import', 'torch._rocm_init', '--collect-all', 'rocm_sdk', '--add-data', "$PSScriptRoot/llama-engine-rocm;llama-engine-rocm")
+}
 foreach ($name in $ocrModelNames) {
     $file = Join-Path $ocrModelSource $name
     if (Test-Path -LiteralPath $file) {
@@ -81,6 +86,22 @@ foreach ($name in $ocrModelNames) {
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
 
 $app = Join-Path $Destination 'MangaScreenTranslator'
+if ($Edition -eq "rocm") {
+    $internal = Join-Path $app '_internal'
+    foreach ($dir in @('_rocm_sdk_core', '_rocm_sdk_libraries')) {
+        Copy-Item -LiteralPath (Join-Path $rocmRoot $dir) -Destination $internal -Recurse -Force
+    }
+    Get-ChildItem -LiteralPath $rocmRoot -Directory -Filter 'rocm*.dist-info' | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $internal -Recurse -Force
+    }
+    foreach ($name in @('amdhip64_7.dll','amd_comgr.dll','rocm_kpack.dll')) {
+        Copy-Item -LiteralPath (Join-Path $rocmRoot "_rocm_sdk_core/bin/$name") -Destination (Join-Path $internal 'llama-engine-rocm') -Force
+    }
+    Get-ChildItem -LiteralPath (Join-Path $rocmRoot 'torch/lib') -Directory | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $internal 'torch/lib') -Recurse -Force
+    }
+}
+
 New-Item -ItemType Directory -Path (Join-Path $app '_internal/models') -Force | Out-Null
 foreach ($name in $modelNames) {
     Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $app '_internal/models')

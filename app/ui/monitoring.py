@@ -330,18 +330,19 @@ class WindowMonitoringMixin:
         else:
             ocr_timing = self._tr('감지 ') + f"{t.get('detect', 0):.0f}" + 'ms | OCR ' + f"{t.get('ocr', 0):.0f}" + 'ms'
         if "ocr_manga_cuda" in t:
-            device = "CUDA" if t["ocr_manga_cuda"] else "DirectML" if t.get("ocr_hayai_directml") else "CPU"
+            device = "ROCm" if t.get("ocr_manga_rocm") else "CUDA" if t["ocr_manga_cuda"] else "DirectML" if t.get("ocr_hayai_directml") else "CPU"
             engine_label = "Hayai OCR" if t.get("ocr_hayai") else "Manga OCR"
             ocr_timing += f" ({engine_label} · {device})"
         if "ocr_gpu_blocks" in t:
             ocr_timing += (
                 ' (GPU ' + f"{t['ocr_gpu_blocks']:.0f}" + self._tr('개/') + f"{t['ocr_gpu']:.0f}" + 'ms, CPU ' + f"{t['ocr_cpu_blocks']:.0f}" + self._tr('개/') + f"{t['ocr_cpu']:.0f}" + 'ms)'
             )
+        ai_backend = " (ROCm)" if t.get("llm_rocm") else " (CPU)" if t.get("llm_cpu") else ""
         title = self._tr("[처리 시간 · ")
         compositing = self._tr("ms | 합성 ")
         display = self._tr("ms | 화면 갱신 요청 ")
         lines.append(
-            f"{title}{model}] {ocr_timing} | AI {t.get('translate', 0):.0f}ms | "
+            f"{title}{model}] {ocr_timing} | AI {t.get('translate', 0):.0f}ms{ai_backend} | "
             f"LaMa {t.get('inpaint', 0):.0f}{compositing}{t.get('render', 0):.0f}"
             f"{display}{display_ms:.1f}ms"
         )

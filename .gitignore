@@ -3,6 +3,7 @@ config.json
 /google-translation-usage.sqlite3*
 /models/
 /.venv/
+/.venv-rocm/
 /build/
 /dist/
 *.spec
@@ -13,6 +14,7 @@ tests/out_*.png
 .env.*
 /llama-engine/
 /llama-engine-vulkan/
+/llama-engine-rocm/
 /translation-models/
 /ocr-models/
 

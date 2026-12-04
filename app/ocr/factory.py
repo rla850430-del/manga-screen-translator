@@ -83,4 +83,9 @@ class OCRFactory:
         return engine
 
     def create_restorer(self, device: str) -> BackgroundRestorer:
-        return self.restorer(device=device)
+        try:
+            return self.restorer(device=device)
+        except RuntimeError:
+            if device != "cuda":
+                raise
+            return self.restorer(device="cpu")
