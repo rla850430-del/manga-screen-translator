@@ -4,7 +4,7 @@
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.5 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.5)
+- [Download v0.8.6 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.6)
 - [English user guide](docs/USER_GUIDE.en.md)
 - [Developer guide and OCR/translation extension points](docs/DEVELOPMENT.en.md)
 
@@ -65,3 +65,7 @@ See the [third-party notices](THIRD_PARTY_NOTICES.md) for detailed attribution a
 ## License
 
 GPL-3.0. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+### Updates
+
+Starting with v0.8.6, small revision updates can download only changed files from the dedicated update-feed branch. Use the existing in-app update check.

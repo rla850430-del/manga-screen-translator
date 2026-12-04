@@ -67,18 +67,20 @@ class UpdateDownloadThread(QThread):
                 path = Path(f.name)
                 digest = hashlib.sha256()
                 received = 0
-                with httpx.stream("GET", url, follow_redirects=True, timeout=30,
-                                  verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)) as response:
-                    response.raise_for_status()
-                    for chunk in response.iter_bytes(1024 * 1024):
-                        if self.isInterruptionRequested():
-                            return
-                        received += len(chunk)
-                        if received > expected_size:
-                            raise ValueError("Unexpected update size")
-                        digest.update(chunk)
-                        f.write(chunk)
-                        self.progress.emit(received * 100 // expected_size)
+                urls = (url,) if isinstance(url, str) else url
+                for part_url in urls:
+                    with httpx.stream("GET", part_url, follow_redirects=True, timeout=30,
+                                      verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)) as response:
+                        response.raise_for_status()
+                        for chunk in response.iter_bytes(1024 * 1024):
+                            if self.isInterruptionRequested():
+                                return
+                            received += len(chunk)
+                            if received > expected_size:
+                                raise ValueError("Unexpected update size")
+                            digest.update(chunk)
+                            f.write(chunk)
+                            self.progress.emit(received * 100 // expected_size)
             if received != expected_size or digest.hexdigest() != expected_hash:
                 raise ValueError("Update checksum mismatch")
             self.archive = path

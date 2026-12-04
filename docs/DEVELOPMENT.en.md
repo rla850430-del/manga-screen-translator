@@ -168,7 +168,7 @@ For a CUDA environment explicitly pass `-Edition cuda`. The build generates `dis
 Full Windows packaging, including an installer (adjust compiler path):
 
 ```powershell
-.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.5-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.6-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
 - `--stage` must be a new, separate directory; one verified, normalized tree is used by the portable and installer packages.
@@ -181,3 +181,14 @@ Full Windows packaging, including an installer (adjust compiler path):
 ## 8. Upstream code and licensing
 
 The project is GPL-3.0. Retain original notices and licenses under `third_party/comic_text_detector` and `app/hayai_vendor`. Review the distribution conditions for new code and model weights independently, and update [third-party notices](../THIRD_PARTY_NOTICES.md).
+
+## Repository-based revision updates (v0.8.6+)
+
+The initial revision is r1. For small changes, increase `APP_REVISION` in `app/updates.py`, commit the source, and run the normal PyInstaller builds for Standard and CUDA. No new installer, portable archive or GitHub Release is required. Prepare incremental patches in a separate checkout of the `update-feed` branch:
+
+```powershell
+git clone --branch update-feed --single-branch https://github.com/rla850430-del/manga-screen-translator.git feed-checkout
+.\publish-repository-update.ps1 -Python .\.venv\Scripts\python.exe -FeedCheckout .\feed-checkout -StandardPrevious <old Standard stage> -CudaPrevious <old CUDA stage> -StandardBuild <new Standard dist> -CudaBuild <new CUDA dist> -StageRoot .\release-stage\v0.8.6-r2
+```
+
+Review and verify the staged feed changes, then commit and push the feed branch (or use `-Publish`). The manifest selects exact base revisions and editions. Patches are split into 50 MiB chunks and verified by SHA-256 after joining. Identical patch payloads are content-addressed; differing edition binaries receive separate patches. Retain previous canonical stages to generate and test patches. Historical routes remain available and downgrades or mismatched bases are rejected.

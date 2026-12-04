@@ -15,6 +15,7 @@ import time
 from zipfile import ZipFile
 
 MARKER = "release-info.json"
+REVISION_FILE = "_internal/update-revision.json"
 EXE = "MangaScreenTranslator.exe"
 VERSION = re.compile(r"v\d+\.\d+\.\d+")
 ROOT_FILES = {MARKER, EXE, "MangaScreenTranslatorUpdater.exe", "README.md", "README.en.md",
@@ -46,20 +47,48 @@ def read_marker(root: Path) -> dict:
     return value
 
 
+def read_revision(root: Path) -> int:
+    path = root / REVISION_FILE
+    if not path.exists():
+        return 1
+    value = json.loads(path.read_text(encoding="utf-8"))
+    revision = value.get("revision")
+    if type(revision) is not int or not 1 <= revision <= 999999:
+        raise ValueError("Invalid update revision.")
+    return revision
+
+
+def version_key(version: str, revision: int = 1) -> tuple[int, ...]:
+    return (*map(int, version[1:].split(".")), revision)
+
+
 def apply_update(root: Path, archive: Path, expected_sha: str, target_version: str) -> None:
+    target_version, sep, revision_text = target_version.partition("-r")
+    target_revision = int(revision_text) if sep else 1
+    if not 1 <= target_revision <= 999999:
+        raise ValueError("Invalid target revision.")
     root = root.resolve()
     if not (root / EXE).is_file() or digest(archive) != expected_sha:
         raise ValueError("Update package verification failed.")
     old = read_marker(root)
     with ZipFile(archive) as package:
         manifest = json.loads(package.read("manifest.json"))
+        if not sep:
+            target_revision = manifest.get("target_revision", 1)
+            if type(target_revision) is not int or not 1 <= target_revision <= 999999:
+                raise ValueError("Invalid target revision.")
         if (manifest.get("base") != old["version"] or manifest.get("edition") != old["edition"]
                 or manifest.get("target") != target_version or not VERSION.fullmatch(target_version)
-                or tuple(map(int, target_version[1:].split("."))) <= tuple(map(int, old["version"][1:].split(".")))):
+                or manifest.get("base_revision", 1) != read_revision(root)
+                or manifest.get("target_revision", 1) != target_revision
+                or version_key(target_version, target_revision) <= version_key(old["version"], read_revision(root))):
             raise ValueError("Update is not for this installed version or edition.")
         entries = manifest["files"]
         names = [item["path"] for item in entries]
-        if len(set(n.casefold() for n in names)) != len(names) or MARKER not in names:
+        version_changed = target_version != old["version"]
+        if (len(set(n.casefold() for n in names)) != len(names)
+                or (version_changed and MARKER not in names)
+                or (target_revision != read_revision(root) and REVISION_FILE not in names)):
             raise ValueError("Invalid update manifest.")
         expected_names = {"manifest.json"} | {"files/" + e["path"] for e in entries if e.get("new")}
         if set(package.namelist()) != expected_names or len(package.namelist()) != len(expected_names):
@@ -86,13 +115,14 @@ def apply_update(root: Path, archive: Path, expected_sha: str, target_version: s
                         shutil.copyfileobj(src, dst)
                     if digest(pending) != new:
                         raise ValueError(f"Invalid update file: {name}")
-            updated = read_marker(stage)
-            if updated != {"version": target_version, "edition": old["edition"]}:
+            updated = read_marker(stage) if MARKER in names else old
+            updated_revision = read_revision(stage) if REVISION_FILE in names else read_revision(root)
+            if updated != {"version": target_version, "edition": old["edition"]} or updated_revision != target_revision:
                 raise ValueError("Invalid updated release information.")
             # Verify everything before changing files. Move backups onto the same drive.
             changed = []
             try:
-                for item in sorted(entries, key=lambda e: e["path"] == MARKER):
+                for item in sorted(entries, key=lambda e: e["path"] in (MARKER, REVISION_FILE)):
                     name = item["path"]
                     destination = safe_path(root, name)
                     saved = safe_path(backup, name)

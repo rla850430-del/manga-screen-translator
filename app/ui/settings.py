@@ -31,7 +31,7 @@ from app.local_hardware import hardware_profile
 from app.localization import retranslate_ui_text
 from app.machine_translation import language_pair
 from app.ui.presets import builtin_presets
-from app.updates import APP_VERSION
+from app.updates import version_label
 
 
 class WindowSettingsMixin:
@@ -124,7 +124,7 @@ class WindowSettingsMixin:
             self.update()
 
     def _version_text(self) -> str:
-        version = self._tr("현재 버전 {version}").format(version=f"v{APP_VERSION}")
+        version = self._tr("현재 버전 {version}").format(version=version_label())
         if not getattr(sys, "frozen", False):
             version += " · " + self._tr("로컬 테스트")
         return version

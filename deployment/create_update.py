@@ -13,7 +13,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from deployment.release_bundle import COMPRESSION_LEVEL, PORTABLE_LIMIT, is_private_file
-from deployment.update_helper import digest, read_marker, safe_path
+from deployment.update_helper import digest, read_marker, read_revision, version_key, safe_path
 
 
 def files(root: Path) -> dict[str, str]:
@@ -39,16 +39,13 @@ def files(root: Path) -> dict[str, str]:
     return result
 
 
-def _version_key(version: str) -> tuple[int, ...]:
-    return tuple(map(int, version[1:].split(".")))
-
-
 def create_update(old: Path, new: Path, output: Path) -> Path:
     """Write a delta from an older release of the same edition, atomically."""
     old, new, output = old.resolve(), new.resolve(), output.resolve()
     old_info, new_info = read_marker(old), read_marker(new)
+    old_revision, new_revision = read_revision(old), read_revision(new)
     if (old_info["edition"] != new_info["edition"]
-            or _version_key(old_info["version"]) >= _version_key(new_info["version"])):
+            or version_key(old_info["version"], old_revision) >= version_key(new_info["version"], new_revision)):
         raise ValueError("Updates need an older version of the same edition.")
     if any(output == tree or output.is_relative_to(tree) for tree in (old, new)):
         raise ValueError("Update output must be outside both release trees.")
@@ -59,14 +56,20 @@ def create_update(old: Path, new: Path, output: Path) -> Path:
         if before.get(name) != after.get(name)
     ]
     edition = "standard" if new_info["edition"] == "standard" else "nvidia-cuda"
+    new_label, old_label = new_info["version"], old_info["version"]
+    if new_label == old_label:
+        new_label += f"-r{new_revision}"
+        old_label += f"-r{old_revision}"
     filename = (
-        f"MangaScreenTranslator-{new_info['version']}-from-{old_info['version']}"
+        f"MangaScreenTranslator-{new_label}-from-{old_label}"
         f"-windows-x64-{edition}-update.zip"
     )
     manifest = {
         "base": old_info["version"],
         "target": new_info["version"],
         "edition": new_info["edition"],
+        "base_revision": old_revision,
+        "target_revision": new_revision,
         "files": entries,
     }
     output.mkdir(parents=True, exist_ok=True)

@@ -36,7 +36,7 @@ def is_private_file(relative: Path) -> bool:
         relative.suffix.lower() in {".gguf", ".part", ".key", ".sqlite3"}
         or name.endswith((".sqlite3-wal", ".sqlite3-shm"))
         or relative.as_posix() in {"config.json", "_internal/config.json"}
-        or any(part.lower() in {"ocr-models", "translation-models", "machine-translation-model"}
+        or any(part.lower() in {"ocr-models", "translation-models", "machine-translation-model", "dll-engines", "j2k", "hdtrans"}
                for part in relative.parts)
         or name == ".env" or name.startswith(".env.")
     )

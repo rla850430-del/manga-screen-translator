@@ -111,6 +111,9 @@ foreach ($package in @('torch', 'torchvision')) {
 $updaterCache = Join-Path $BuildDirectory 'updater'
 & $Python -m PyInstaller --noconfirm --windowed --onefile --noupx --name MangaScreenTranslatorUpdater --distpath $app --workpath $updaterCache --specpath $updaterCache (Join-Path $PSScriptRoot 'deployment/update_helper.py')
 if ($LASTEXITCODE -ne 0) { throw "Updater build failed ($LASTEXITCODE)" }
+$revisionLine = (Select-String -Path (Join-Path $PSScriptRoot 'app/updates.py') -Pattern '^APP_REVISION = ([0-9]+)$').Matches[0].Groups[1].Value
+& $Python -c 'import json,sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({"revision":int(sys.argv[2])}), encoding="utf-8")' (Join-Path $app '_internal/update-revision.json') $revisionLine
+if ($LASTEXITCODE -ne 0) { throw "Could not write update revision" }
 $versionLine = (Select-String -Path (Join-Path $PSScriptRoot 'app/updates.py') -Pattern '^APP_VERSION = "([^"]+)"$').Matches[0].Groups[1].Value
 & $Python -c 'import json,sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({"version":"v"+sys.argv[2],"edition":sys.argv[3]}), encoding="utf-8")' (Join-Path $app 'release-info.json') $versionLine $Edition
 if ($LASTEXITCODE -ne 0) { throw "Could not write release metadata" }

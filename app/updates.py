@@ -6,8 +6,14 @@ import re
 import sys
 from pathlib import Path
 
-APP_VERSION = "0.8.5"
+APP_VERSION = "0.8.6"
+APP_REVISION = 1
 REPOSITORY = "rla850430-del/manga-screen-translator"
+UPDATE_BRANCH = "update-feed"
+FEED_BASE = f"https://raw.githubusercontent.com/{REPOSITORY}/{UPDATE_BRANCH}"
+UPDATE_FEED_URL = FEED_BASE + "/manifest.json"
+REVISION_FILE = "_internal/update-revision.json"
+
 LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 WINDOWS_ASSETS = (
     ("standard", "windows-x64-standard.zip"),
@@ -54,6 +60,8 @@ def available_update(release: dict) -> tuple[str, dict[str, str]] | None:
 
 
 def incremental_asset(release: dict, tag: str, edition: str) -> tuple[str, str, int] | None:
+    if current_revision() != 1:
+        return None
     suffix = "standard" if edition == "standard" else "nvidia-cuda"
     name = f"MangaScreenTranslator-{tag}-from-v{APP_VERSION}-windows-x64-{suffix}-update.zip"
     for asset in release.get("assets", []):
@@ -64,3 +72,64 @@ def incremental_asset(release: dict, tag: str, edition: str) -> tuple[str, str, 
         if isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and isinstance(size, int) and 0 < size < 2_000_000_000:
             return f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}", digest[7:], size
     return None
+
+
+def current_revision() -> int:
+    if getattr(sys, "frozen", False):
+        try:
+            value = json.loads((Path(sys.executable).resolve().parent / REVISION_FILE).read_text(encoding="utf-8"))
+            revision = value["revision"]
+            if type(revision) is int and 1 <= revision <= 999999:
+                return revision
+        except (OSError, ValueError, KeyError, TypeError):
+            return 1
+    return APP_REVISION
+
+
+def version_label() -> str:
+    return f"v{APP_VERSION} (r{current_revision()})"
+
+
+def identity_key(identity: str) -> tuple[int, int, int, int]:
+    match = re.fullmatch(r"v([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:-r([0-9]{1,6}))?", identity)
+    if not match:
+        raise ValueError("Invalid update identity")
+    major, minor, patch, revision = match.groups()
+    return int(major), int(minor), int(patch), int(revision or 1)
+
+
+def repository_update(feed: dict, edition: str, revision: int | None = None):
+    """Select an exact-base, edition-compatible patch from the repository feed."""
+    if feed.get("schema") != 1 or not isinstance(feed.get("updates"), list):
+        raise ValueError("Invalid update feed")
+    if edition not in ("standard", "cuda"):
+        raise ValueError("Invalid edition")
+    base = f"v{APP_VERSION}-r{current_revision() if revision is None else revision}"
+    candidates = []
+    for entry in feed["updates"]:
+        if entry.get("base") != base or entry.get("edition") != edition:
+            continue
+        target = entry["target"]
+        if identity_key(target) <= identity_key(base):
+            continue
+        checksum, size, parts = entry["sha256"], entry["size"], entry["parts"]
+        if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise ValueError("Invalid update hash")
+        if type(size) is not int or not 0 < size < 2_000_000_000:
+            raise ValueError("Invalid update size")
+        if not isinstance(parts, list) or not 1 <= len(parts) <= 40:
+            raise ValueError("Invalid update parts")
+        # Paths are restricted to this repository's update branch. Names are
+        # content-addressed so previously published payloads stay immutable.
+        urls = []
+        for part in parts:
+            if not isinstance(part, str) or not re.fullmatch(r"packages/[0-9a-f]{64}\.part[0-9]{2}", part):
+                raise ValueError("Invalid update part path")
+            if not part.startswith(f"packages/{checksum}.part"):
+                raise ValueError("Invalid update part checksum prefix")
+            urls.append(f"{FEED_BASE}/{part}")
+        expected = [f"packages/{checksum}.part{i:02d}" for i in range(len(parts))]
+        if parts != expected:
+            raise ValueError("Update parts out of order")
+        candidates.append((target, (tuple(urls), checksum, size)))
+    return max(candidates, key=lambda item: identity_key(item[0]), default=None)

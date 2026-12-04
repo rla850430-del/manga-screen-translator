@@ -4,7 +4,7 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.8.5 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.5)
+- [Windows x64 v0.8.6 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.6)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
 - [개발자 가이드 및 OCR/번역 엔진 확장 방법](docs/DEVELOPMENT.md)
 
@@ -72,7 +72,7 @@ Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulk
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.5 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.5)
+- [Download v0.8.6 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.6)
 - [English user guide](docs/USER_GUIDE.en.md)
 - [Developer guide and OCR/translation extension points](docs/DEVELOPMENT.en.md)
 
@@ -133,3 +133,7 @@ See the [third-party notices](THIRD_PARTY_NOTICES.md) for detailed attribution a
 ## License
 
 GPL-3.0. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+### 업데이트
+
+v0.8.6부터 소규모 리비전 업데이트는 GitHub의 별도 update-feed 브랜치에서 변경 파일만 받을 수 있습니다. 기존 업데이트 확인 버튼을 사용하세요.

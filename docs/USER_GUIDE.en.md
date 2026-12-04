@@ -1,10 +1,10 @@
-# Live Screen Translator user guide (v0.8.5)
+# Live Screen Translator user guide (v0.8.6)
 
 [한국어 사용 설명서](USER_GUIDE.md) · [Latest Windows download](https://github.com/rla850430-del/manga-screen-translator/releases/latest) · [English README](../README.en.md)
 
 Live Screen Translator recognizes visible text using OCR (optical character recognition), translates it, and overlays the translation near its original position. It is intended for stable screen content such as manga, webtoons, PDFs, images and web documents. It does not modify the source file. Because recognition waits for the screen to settle, fast-changing video subtitles, continuously moving games and live chat are not ideal targets.
 
-This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.5 interface and features.
+This guide follows the [original developer introduction and community feedback](https://gall.dcinside.com/mgallery/board/view/?id=sff&no=1808507), updated to reflect the actual v0.8.6 interface and features.
 
 ## 1. Installation and first launch
 
@@ -175,7 +175,7 @@ The default restores the original text area using LaMa and composites translated
 - **Preserve original text color**: use the sampled source color.
 - **Translation text color**: choose a custom color which overrides source-color preservation. A contrasting outline helps readability. Reset to automatic to restore the previous color mode.
 
-### Horizontal output from vertical manga (v0.8.5)
+### Horizontal output from vertical manga (v0.8.6)
 
 Select the horizontal manga preset or enable forced horizontal translation. OCR retains the Japanese reading direction while the output becomes horizontal.
 
@@ -256,3 +256,7 @@ See [third-party notices](../THIRD_PARTY_NOTICES.md) and the [project README](..
 Select Japanese as source and Korean as target, then choose DLL translation. Download jakoTrans J2K (x86), or select a compatible x86 DLL. For a compatible x86 DLL, keep its required data folders alongside it.
 
 Advanced settings allow left-to-right or right-to-left vertical columns. The region outline is red during monitoring and cyan when stopped.
+
+## Repository-based updates
+
+Starting with v0.8.6, the existing update button can also install revisions of the same version (r1, r2, etc.). Only changed files are applied after exit, preserving settings and downloaded models.

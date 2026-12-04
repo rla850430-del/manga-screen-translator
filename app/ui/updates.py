@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QVBoxLa
 
 from app.ui.downloads import UpdateDownloadThread
 from app.updates import (
-    LATEST_RELEASE_API,
+    LATEST_RELEASE_API, UPDATE_FEED_URL, repository_update,
     REPOSITORY,
     available_update,
     installed_release,
@@ -29,7 +29,10 @@ class WindowUpdateMixin:
     def _check_for_updates(self, checked=False, *, manual=True) -> None:
         if self._update_reply is not None or self._update_job is not None:
             return
-        request = QNetworkRequest(QUrl(LATEST_RELEASE_API))
+        self._request_update_feed(manual, repository=installed_release() is not None)
+
+    def _request_update_feed(self, manual: bool, *, repository: bool) -> None:
+        request = QNetworkRequest(QUrl(UPDATE_FEED_URL if repository else LATEST_RELEASE_API))
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
         request.setRawHeader(b"User-Agent", b"MangaScreenTranslator")
         request.setTransferTimeout(10000)
@@ -37,7 +40,36 @@ class WindowUpdateMixin:
         self.btn_check_update.setText(self._tr("업데이트 확인 중…"))
         reply = self._update_network.get(request)
         self._update_reply = reply
-        reply.finished.connect(lambda: self._show_update_result(reply, manual))
+        reply.finished.connect(lambda: self._show_repository_result(reply, manual) if repository
+                               else self._show_update_result(reply, manual))
+
+    def _show_repository_result(self, reply: QNetworkReply, manual: bool) -> None:
+        self._update_reply = None
+        result = None
+        try:
+            if reply.error() == QNetworkReply.NetworkError.NoError:
+                installed = installed_release()
+                if installed:
+                    result = repository_update(json.loads(bytes(reply.readAll())), installed[1])
+        except (ValueError, AttributeError, KeyError, TypeError):
+            pass
+        finally:
+            reply.deleteLater()
+        if result is None:
+            self._request_update_feed(manual, repository=False)
+            return
+        tag, asset = result
+        self.btn_check_update.setEnabled(True)
+        self.btn_check_update.setText(self._tr("업데이트 확인"))
+        self.lbl_update_available.setText(self._tr("업데이트 있음: {version}").format(version=tag))
+        self.lbl_update_available.show()
+        if manual and QMessageBox.question(
+                self, self._tr("업데이트 확인"),
+                self._tr("새 버전 {version}을 다운로드할 수 있습니다.").format(version=tag)
+                + f"\n{self._tr('변경 파일만 업데이트')} ({asset[2] / 1e6:.1f} MB)\n"
+                + self._tr("업데이트 다운로드 후 프로그램을 종료하고 새 버전으로 다시 실행할까요?"),
+        ) == QMessageBox.StandardButton.Yes:
+            self._download_incremental(installed[0], tag, asset)
 
     def _show_update_result(self, reply: QNetworkReply, manual: bool=True) -> None:
         self._update_reply = None
