@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from app.config import MODELS_DIR
+from .acceleration import is_rocm_device
 
 
 class LamaInpainter:
@@ -65,7 +66,7 @@ class LamaInpainter:
             try:
                 roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
             except RuntimeError:
-                if self.device.type != "cuda" or not torch.version.hip:
+                if not is_rocm_device(self.device):
                     raise
                 logging.getLogger(__name__).exception("ROCm LaMa failed; switching to CPU")
                 self.__init__(self.model_path, "cpu")

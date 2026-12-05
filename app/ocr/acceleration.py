@@ -15,6 +15,17 @@ def directml_device_id() -> int | None:
         return None
 
 
+def is_rocm_device(device) -> bool:
+    """True for a torch "cuda" device backed by AMD ROCm/HIP rather than NVIDIA CUDA.
+
+    Accepts a device string or torch.device. ROCm adapters use this to retry
+    on CPU when an unsupported GPU kernel fails at run time.
+    """
+    import torch
+    kind = getattr(device, "type", device)
+    return kind == "cuda" and bool(torch.version.hip)
+
+
 def supports_advanced_rapid(source_language: str) -> bool:
     if any(lang in source_language for lang in ("한국어", "러시아어", "태국어", "아랍어")):
         return False

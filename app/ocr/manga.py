@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from .acceleration import is_rocm_device
 from .common import DetectedBlock, _clamp_box, _has_meaningful_text
 
 
@@ -33,7 +34,7 @@ class MangaOCREngine:
     def get_comic_timings(self) -> dict[str, float]:
         return {
             "ocr_manga_cuda": int(self.device == "cuda"),
-            "ocr_manga_rocm": int(self.device == "cuda" and bool(torch.version.hip)),
+            "ocr_manga_rocm": int(is_rocm_device(self.device)),
             "ocr_hayai_directml": int(self.device == "directml"),
             "ocr_hayai": 0,
         }
@@ -42,7 +43,7 @@ class MangaOCREngine:
         try:
             return self._recognize_blocks(bgr_img, blocks)
         except RuntimeError:
-            if self.device != "cuda" or not torch.version.hip:
+            if not is_rocm_device(self.device):
                 raise
             logging.getLogger(__name__).exception("ROCm Manga OCR failed; switching to CPU")
             self.__init__("cpu")

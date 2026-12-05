@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 
 from app.ocr_assets import OCRPreparationCancelled, ensure_ocr_assets, ensure_hayai_directml_assets
-from .acceleration import directml_device_id
+from .acceleration import directml_device_id, is_rocm_device
 from .common import _clamp_box, _has_meaningful_text
 from .manga import MangaOCREngine
 
@@ -96,7 +96,7 @@ class HayaiOCREngine:
     def get_comic_timings(self) -> dict[str, float]:
         return {
             "ocr_manga_cuda": int(self.device == "cuda"),
-            "ocr_manga_rocm": int(self.device == "cuda" and bool(torch.version.hip)),
+            "ocr_manga_rocm": int(is_rocm_device(self.device)),
             "ocr_hayai_directml": int(self.device == "directml"),
             "ocr_hayai": int(self.using_hayai),
         }

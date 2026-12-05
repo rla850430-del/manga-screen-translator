@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from app.config import MODELS_DIR, THIRD_PARTY_DIR
+from .acceleration import is_rocm_device
 from .common import DetectedBlock, _clamp_box, _sample_ink_color, _sort_reading_order
 
 
@@ -86,7 +87,7 @@ class ComicTextDetectorEngine:
                 keep_undetected_mask=refine_text_mask, refine_text_mask=refine_text_mask,
             )
         except RuntimeError:
-            if self.device != "cuda" or not torch.version.hip:
+            if not is_rocm_device(self.device):
                 raise
             logging.getLogger(__name__).exception("ROCm detector failed; switching to CPU")
             self.__init__(self.model_path, "cpu", self._input_size)
