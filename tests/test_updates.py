@@ -3,7 +3,6 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
 
 from app.updates import available_update, incremental_asset
 

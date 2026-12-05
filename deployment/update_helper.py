@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from zipfile import ZipFile
 
 MARKER = "release-info.json"

@@ -32,9 +32,9 @@ main.py
 | 경로 | 책임 |
 | --- | --- |
 | `app/config.py`, `app/languages.py` | 저장 설정, 언어/인식 모드 식별자 |
-| `app/capture.py` | Windows 창·영역 캡처, 물리 좌표/DPI, 화면 변화 차이 |
+| `app/capture.py` | Windows 창·영역 캡처, 물리 좌표/DPI, 화면 변화 차이(`FrameSignature`: 캡처당 한 번 만드는 축소 회색 이미지) |
 | `app/worker.py` | 감시 루프, 화면 변경·취소·대기, Qt 결과 신호 |
-| `app/pipeline.py` | Frame 처리 순서, 모델 재사용, OCR·번역·복원·합성 조정 |
+| `app/pipeline.py` | Frame 처리 순서, 모델 재사용, OCR·번역·복원·합성 조정. 단계: `_recognize_comic`/`_recognize_screen` → `_translate` → `_compose_text_overlay`/`_compose_restored_patch` |
 | `app/ocr/` | 교체 가능한 감지·OCR·복원 엔진 |
 | `app/translation/`, `app/translation_backends.py` | LLM 처리와 번역 백엔드 선택 |
 | `app/embedded_engine.py` | llama.cpp 서버 수명, GGUF 모델 다운로드 |

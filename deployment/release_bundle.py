@@ -10,7 +10,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .build_assets import STOCK_OCR_MODELS
-from .update_helper import EXE, MARKER, ROOT_FILES, read_marker, safe_path
+from .update_helper import EXE, ROOT_FILES, read_marker, safe_path
 
 APP_FOLDER = "MangaScreenTranslator"
 PORTABLE_LIMIT = 2_000_000_000  # Headroom below GitHub's per-asset 2 GiB limit.
