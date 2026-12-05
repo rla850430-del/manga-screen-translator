@@ -248,9 +248,8 @@ class WindowSettingsMixin:
                 if combo.itemData(index) != "cpu":
                     combo.model().item(index).setEnabled(supported)
             if not supported and combo.currentData() != "cpu":
-                blocker = QSignalBlocker(combo)
-                combo.setCurrentIndex(combo.findData("cpu"))
-                del blocker
+                with QSignalBlocker(combo):
+                    combo.setCurrentIndex(combo.findData("cpu"))
                 changed = changed or relevant
         if changed and warn:
             QMessageBox.warning(self, self._tr("알림"), self._tr("지원되는 GPU가 감지되지 않았습니다. CPU 모드로 전환합니다."))

@@ -300,14 +300,38 @@ class ScreenCapturer:
             self._sct = None
 
 
+DIFF_THUMBNAIL_SIZE = (256, 256)
+MAX_FRAME_DIFF = 255.0
+
+
+@dataclass(frozen=True, eq=False)
+class FrameSignature:
+    """Downscaled grayscale thumbnail used to compare frames cheaply.
+
+    The monitor compares each capture with several earlier frames. Computing
+    the thumbnail once per capture avoids resizing the same frame repeatedly.
+    """
+
+    shape: tuple[int, ...]
+    thumbnail: np.ndarray
+
+
+def frame_signature(frame: np.ndarray | None) -> FrameSignature | None:
+    if frame is None:
+        return None
+    small = cv2.resize(frame, DIFF_THUMBNAIL_SIZE, interpolation=cv2.INTER_AREA)
+    return FrameSignature(frame.shape, cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+
+
+def signature_diff(a: FrameSignature | None, b: FrameSignature | None) -> float:
+    """Mean absolute difference (0..255); different sizes count as a full change."""
+    if a is None or b is None or a.shape != b.shape:
+        return MAX_FRAME_DIFF
+    return float(np.mean(cv2.absdiff(a.thumbnail, b.thumbnail)))
+
+
 def compute_frame_diff(frame_a: np.ndarray | None, frame_b: np.ndarray | None) -> float:
     """Compute mean absolute difference (0..255) on downscaled grayscale thumbnails."""
-    if frame_a is None or frame_b is None:
-        return 255.0
-    if frame_a.shape != frame_b.shape:
-        return 255.0
-    small_a = cv2.resize(frame_a, (256, 256), interpolation=cv2.INTER_AREA)
-    small_b = cv2.resize(frame_b, (256, 256), interpolation=cv2.INTER_AREA)
-    gray_a = cv2.cvtColor(small_a, cv2.COLOR_BGR2GRAY)
-    gray_b = cv2.cvtColor(small_b, cv2.COLOR_BGR2GRAY)
-    return float(np.mean(cv2.absdiff(gray_a, gray_b)))
+    if frame_a is None or frame_b is None or frame_a.shape != frame_b.shape:
+        return MAX_FRAME_DIFF
+    return signature_diff(frame_signature(frame_a), frame_signature(frame_b))

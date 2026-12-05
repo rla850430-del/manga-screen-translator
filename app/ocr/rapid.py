@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .acceleration import directml_device_id
 from .common import (
     DetectedBlock, _clamp_box, _has_meaningful_text, _has_translatable_screen_text,
     _sample_ink_color, _sort_reading_order,
@@ -75,7 +76,6 @@ def _extract_stroke_mask_and_colors(
     cv2.fillPoly(poly_mask, [shifted], 255)
 
     # Sample border ring of crop to detect background luminance
-    ch, cw = gray.shape
     border_pixels = np.concatenate(
         [gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]]
     )
@@ -271,20 +271,12 @@ class RapidOCREngine:
 
     def prepare_gpu(self) -> None:
         """Prepare the relevant DirectML sessions while retaining CPU fallback."""
-        from onnxruntime import ExecutionMode, InferenceSession, SessionOptions, get_available_providers
-        from app.local_hardware import _dedicated_memory
+        from onnxruntime import ExecutionMode, InferenceSession, SessionOptions
 
-        if "DmlExecutionProvider" not in get_available_providers():
+        device_id = directml_device_id()
+        if device_id is None:
             return
         try:
-            adapters = [
-                (index, dedicated)
-                for index, (name, dedicated) in enumerate(_dedicated_memory())
-                if "basic render" not in name.lower()
-            ]
-            if not adapters:
-                return
-            device_id, _ = max(adapters, key=lambda adapter: adapter[1])
             recognizer = self._engine._load_rec_model().session
             sessions = [recognizer]
             if not self._comic_crops:

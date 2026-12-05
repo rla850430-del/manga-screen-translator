@@ -12,6 +12,7 @@ import torch
 
 from app.config import AppConfig
 from app.embedded_engine import VULKAN_BINARY, use_vram_saver
+from app.languages import DETECTION_MODES
 from app.local_hardware import hardware_profile
 from app.machine_translation import MachineTranslator
 from app.ocr.acceleration import directml_device_id, supports_advanced_rapid
@@ -45,6 +46,16 @@ from app.translation_backends import (
     update_translation_settings,
 )
 
+# Comic recognition is streamed in batches of this size so translation of
+# the first speech bubbles can start while the rest are still being read.
+COMIC_OCR_BATCH = 8
+# Extra pixels around each recognized block that LaMa may restore.
+RESTORE_BLOCK_MARGIN = 10
+COMIC_HORIZONTAL_MODE = DETECTION_MODES[1]
+
+Cancelled = Callable[[], bool]
+TranslationJob = Future[tuple[list[str], float]]
+
 
 def compact_translation_batches(texts: list[str], max_chars: int = 400, max_blocks: int = 4):
     """Keep page batches small enough for the compact context, preserving order."""
@@ -60,6 +71,10 @@ def compact_translation_batches(texts: list[str], max_chars: int = 400, max_bloc
         yield batch
 
 
+def _elapsed_ms(start: float) -> float:
+    return (time.perf_counter() - start) * 1000.0
+
+
 @dataclass
 class PipelineResult:
     patch: OverlayPatch | None
@@ -69,11 +84,53 @@ class PipelineResult:
     text_overlay: bool = False
 
 
+class _FrameJob:
+    """Per-frame state: timings, the shared OCR filter and background translations."""
+
+    def __init__(self, stack: ExitStack, cancelled: Cancelled) -> None:
+        self.started = time.perf_counter()
+        self.cancelled = cancelled
+        self.timings: dict[str, float] = {}
+        self.translations: list[TranslationJob] = []
+        self._stack = stack
+        self._pool: ThreadPoolExecutor | None = None
+
+    def submit_translation(self, translate: Callable[[list[DetectedBlock]], tuple[list[str], float]],
+                           blocks: list[DetectedBlock]) -> None:
+        if self._pool is None:
+            self._pool = self._stack.enter_context(
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation"))
+        self.translations.append(self._pool.submit(translate, blocks))
+
+    def collect_translations(self) -> tuple[list[str], float]:
+        lines: list[str] = []
+        elapsed = 0.0
+        for future in self.translations:
+            if self.cancelled():
+                break
+            texts, duration = future.result()
+            lines.extend(texts)
+            elapsed += duration
+        return lines, elapsed
+
+    def result(self, patch: OverlayPatch | None = None, blocks: list[RenderedBlock] | None = None, *,
+               text_overlay: bool = False) -> PipelineResult:
+        return PipelineResult(
+            patch=patch, blocks=blocks or [], timings_ms=self.timings, text_overlay=text_overlay,
+            processing_ms=_elapsed_ms(self.started),
+        )
+
+
 class TranslationPipeline:
     """Coordinate OCR, translation, restoration and rendering for a captured frame.
 
     Inject either factory to replace an engine without changing the worker or
     rendering logic. Model initialization remains lazy via ensure_loaded().
+
+    Frame flow (process_frame):
+      1. recognize: comic detector + block OCR, or whole-screen OCR
+      2. translate: in a background thread while restoration runs
+      3. compose: text-only overlay (fast mode), or LaMa restoration + rendered patch
     """
 
     def __init__(
@@ -93,13 +150,13 @@ class TranslationPipeline:
         )
         self._closed = threading.Event()
         self._ocr_progress = ocr_progress
-        cuda_available = torch.cuda.is_available()
         local_gpu = (hardware_profile(VULKAN_BINARY).gpu
                      if config.embedded_local and not (config.google_translation or config.machine_translation)
                      and config.embedded_compute != "cpu" else None)
         self.low_vram = use_vram_saver(config.embedded_memory_mode, local_gpu)
+        cuda_available = torch.cuda.is_available()
         self.device = "cuda" if config.use_gpu and cuda_available and not self.low_vram else "cpu"
-        self.ocr_device = "cuda" if config.ocr_compute != "cpu" and cuda_available and not self.low_vram else "cpu"
+        self.ocr_device = self._ocr_device_for(config, cuda_available)
         self.detector: ComicDetector | None = None
         self.manga_ocr: ComicRecognizer | None = None
         self.rapid_ocrs: dict[tuple[str, bool, bool, bool, str], ComicRecognizer | ScreenRecognizer] = {}
@@ -107,14 +164,27 @@ class TranslationPipeline:
         translator_factory = translation_factory if translation_factory is not None else create_translation_backend
         self.translator, self.embedded = translator_factory(config)
 
+    # ------------------------------------------------------------------ settings
+
+    def _ocr_device_for(self, config: AppConfig, cuda_available: bool | None = None) -> str:
+        if cuda_available is None:
+            cuda_available = torch.cuda.is_available()
+        return "cuda" if config.ocr_compute != "cpu" and cuda_available and not self.low_vram else "cpu"
+
+    def _ocr_prefers_gpu(self) -> bool:
+        return self.config.ocr_compute != "cpu" and not self.low_vram
+
     def _is_comic_mode(self) -> bool:
         return "만화" in self.config.detection_mode
 
     def _vertical_output(self, block: DetectedBlock) -> bool:
-        return not self.config.force_horizontal_translation and block.vertical and self.config.detection_mode != "만화/웹툰 (말풍선·가로쓰기)"
+        return (not self.config.force_horizontal_translation and block.vertical
+                and self.config.detection_mode != COMIC_HORIZONTAL_MODE)
 
     def _use_manga_ocr(self) -> bool:
         return "일본어" in self.config.source_language and self._is_comic_mode()
+
+    # ------------------------------------------------------------- model loading
 
     def _get_rapid_ocr(self, source_language: str) -> ComicRecognizer | ScreenRecognizer:
         """Compatibility alias for older test and integration callers."""
@@ -123,7 +193,7 @@ class TranslationPipeline:
     def _get_multilingual_ocr(self, source_language: str) -> ComicRecognizer | ScreenRecognizer:
         comic = self._is_comic_mode()
         fast = self.config.fast_general_ocr and not comic
-        gpu = self.config.ocr_compute != "cpu" and not self.low_vram
+        gpu = self._ocr_prefers_gpu()
         profile = self.config.ocr_profile
         key = (source_language, fast, comic, gpu, profile)
         if key not in self.rapid_ocrs:
@@ -133,14 +203,19 @@ class TranslationPipeline:
             )
         return self.rapid_ocrs[key]
 
+    def _comic_recognizer(self) -> ComicRecognizer:
+        if self._use_manga_ocr():
+            assert self.manga_ocr is not None
+            return self.manga_ocr
+        return cast(ComicRecognizer, self._get_multilingual_ocr(self.config.source_language))
+
     def ensure_loaded(self) -> None:
         if self._is_comic_mode() and self.detector is None:
             self.detector = self._ocr_factory.create_detector(self.ocr_device)
         if self._use_manga_ocr():
             if self.manga_ocr is None:
                 self.manga_ocr = self._ocr_factory.create_japanese_recognizer(
-                    self.config.ocr_profile, self.ocr_device,
-                    self.config.ocr_compute != "cpu" and not self.low_vram,
+                    self.config.ocr_profile, self.ocr_device, self._ocr_prefers_gpu(),
                     progress=self._ocr_progress, cancelled=self._closed.is_set,
                 )
         else:
@@ -151,7 +226,7 @@ class TranslationPipeline:
     def update_config(self, config: AppConfig) -> None:
         if (config.ocr_compute != self.config.ocr_compute
                 or config.ocr_profile != self.config.ocr_profile):
-            self.ocr_device = "cuda" if config.ocr_compute != "cpu" and torch.cuda.is_available() and not self.low_vram else "cpu"
+            self.ocr_device = self._ocr_device_for(config)
             self.detector = None
             self.manga_ocr = None
             self.rapid_ocrs.clear()
@@ -165,145 +240,176 @@ class TranslationPipeline:
         if self.embedded is not None:
             self.embedded.close()
 
+    # ------------------------------------------------------------ frame process
+
     def process_frame(
-        self, bgr_img: np.ndarray, cancelled: Callable[[], bool] = lambda: False,
+        self, bgr_img: np.ndarray, cancelled: Cancelled = lambda: False,
     ) -> PipelineResult | None:
         with ExitStack() as stack:
             return self._process_frame(bgr_img, cancelled, stack)
 
     def _process_frame(
-        self, bgr_img: np.ndarray, cancelled: Callable[[], bool], stack: ExitStack,
+        self, bgr_img: np.ndarray, cancelled: Cancelled, stack: ExitStack,
     ) -> PipelineResult | None:
-        started = time.perf_counter()
+        job = _FrameJob(stack, cancelled)
         if cancelled():
             return None
         self.ensure_loaded()
         if cancelled():
             return None
-        translations: list[Future[tuple[list[str], float]]] = []
-        pool: ThreadPoolExecutor | None = None
-
-        def translate(blocks: list[DetectedBlock]) -> tuple[list[str], float]:
-            if cancelled():
-                return [], 0.0
-            start = time.perf_counter()
-            if self.low_vram:
-                texts = []
-                for batch in compact_translation_batches([block.text for block in blocks]):
-                    if cancelled():
-                        return [], 0.0
-                    texts.extend(self.translator.translate_batch(batch))
-            else:
-                texts = self.translator.translate_batch([block.text for block in blocks])
-            return texts, (time.perf_counter() - start) * 1000
-
-        def collect_translations() -> tuple[list[str], float]:
-            lines = []
-            elapsed = 0.0
-            for future in translations:
-                if cancelled():
-                    break
-                texts, duration = future.result()
-                lines.extend(texts)
-                elapsed += duration
-            return lines, elapsed
-        timings: dict[str, float] = {}
 
         if self._is_comic_mode():
-            assert self.detector is not None
-            t0 = time.perf_counter()
-            mask, blocks = self.detector.detect(
-                bgr_img, source_language=self.config.source_language,
-                refine_text_mask=not self.config.fast_text_overlay,
-            )
-            timings["detect"] = (time.perf_counter() - t0) * 1000.0
-            if not blocks:
-                return PipelineResult(
-                    patch=None, blocks=[], timings_ms=timings,
-                    processing_ms=(time.perf_counter() - started) * 1000,
-                )
-
-            if cancelled():
-                return None
-            t1 = time.perf_counter()
-            block_filter = FrameOCRFilter(blocks)
-            if self._use_manga_ocr():
-                assert self.manga_ocr is not None
-                ocr = self.manga_ocr
-            else:
-                ocr = cast(ComicRecognizer, self._get_multilingual_ocr(self.config.source_language))
-            ocr.reset_comic_timings()
-
-            if len(blocks) <= 8:
-                blocks = block_filter.filter_recognized(ocr.recognize_blocks(bgr_img, blocks))
-            else:
-                pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation"))
-                recognized = []
-                for offset in range(0, len(blocks), 8):
-                    if cancelled():
-                        return None
-                    batch = block_filter.filter_recognized(ocr.recognize_blocks(bgr_img, blocks[offset:offset + 8]))
-                    if batch and not cancelled():
-                        recognized.extend(batch)
-                        translations.append(pool.submit(translate, batch))
-                blocks = recognized
-            timings["ocr"] = (time.perf_counter() - t1) * 1000.0
-            timings.update(ocr.get_comic_timings())
+            recognized = self._recognize_comic(bgr_img, job)
         else:
-            t0 = time.perf_counter()
-            rapid = cast(ScreenRecognizer, self._get_multilingual_ocr(self.config.source_language))
-            mask, blocks = rapid.detect_and_recognize_general(bgr_img)
-            block_filter = FrameOCRFilter(blocks)
-            blocks = block_filter.filter_recognized(blocks)
-            timings["detect_ocr"] = (time.perf_counter() - t0) * 1000.0
-            timings["ocr_directml"] = int(rapid.general_gpu_active)
-
+            recognized = self._recognize_screen(bgr_img, job)
+        if recognized is None:
+            return None
+        mask, blocks, block_filter = recognized
         if not blocks:
-            return PipelineResult(
-                patch=None, blocks=[], timings_ms=timings,
-                processing_ms=(time.perf_counter() - started) * 1000,
-            )
-
+            return job.result()
         if cancelled():
             return None
-        if self.config.fast_text_overlay:
-            translated_list, timings["translate"] = (
-                collect_translations() if translations else translate(blocks)
-            )
-            if cancelled():
-                return None
-            if isinstance(self.translator, MachineTranslator):
-                timings["machine_cuda"] = int(self.translator.active_device == "CUDA")
-            text_blocks = [
-                RenderedBlock(blk.xyxy, blk.text, tr, self._vertical_output(blk), blk.fg_rgb, blk.bg_rgb,
-                              preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
-                              widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
-                              vertical_rtl=self.config.vertical_rtl,
-                              preserve_color=self.config.preserve_source_color,
-                              custom_color=parse_text_color(self.config.custom_text_color))
-                for blk, tr in block_filter.filter_translated(blocks, translated_list)
-            ]
-            allocate_horizontal_bounds(text_blocks, bgr_img.shape[1], bgr_img.shape[0],
-                                       self.config.horizontal_expand_ratio, self.config.horizontal_expand_auto,
-                                       self.config.horizontal_text_alignment)
-            return PipelineResult(
-                patch=None, blocks=text_blocks, timings_ms=timings, text_overlay=True,
-                processing_ms=(time.perf_counter() - started) * 1000,
-            )
 
+        if self.config.fast_text_overlay:
+            return self._compose_text_overlay(bgr_img, blocks, block_filter, job)
+        return self._compose_restored_patch(bgr_img, mask, blocks, block_filter, job)
+
+    def _translate(self, blocks: list[DetectedBlock], cancelled: Cancelled) -> tuple[list[str], float]:
+        if cancelled():
+            return [], 0.0
+        start = time.perf_counter()
+        texts = [block.text for block in blocks]
+        if not self.low_vram:
+            return self.translator.translate_batch(texts), _elapsed_ms(start)
+        translated: list[str] = []
+        for batch in compact_translation_batches(texts):
+            if cancelled():
+                return [], 0.0
+            translated.extend(self.translator.translate_batch(batch))
+        return translated, _elapsed_ms(start)
+
+    def _recognize_comic(
+        self, bgr_img: np.ndarray, job: _FrameJob,
+    ) -> tuple[np.ndarray, list[DetectedBlock], FrameOCRFilter] | None:
+        assert self.detector is not None
+        t0 = time.perf_counter()
+        mask, blocks = self.detector.detect(
+            bgr_img, source_language=self.config.source_language,
+            refine_text_mask=not self.config.fast_text_overlay,
+        )
+        job.timings["detect"] = _elapsed_ms(t0)
+        block_filter = FrameOCRFilter(blocks)
+        if not blocks:
+            return mask, blocks, block_filter
+        if job.cancelled():
+            return None
+
+        t1 = time.perf_counter()
+        ocr = self._comic_recognizer()
+        ocr.reset_comic_timings()
+        if len(blocks) <= COMIC_OCR_BATCH:
+            blocks = block_filter.filter_recognized(ocr.recognize_blocks(bgr_img, blocks))
+        else:
+            # Translate each recognized batch while the next one is read.
+            recognized: list[DetectedBlock] = []
+            for offset in range(0, len(blocks), COMIC_OCR_BATCH):
+                if job.cancelled():
+                    return None
+                batch = block_filter.filter_recognized(
+                    ocr.recognize_blocks(bgr_img, blocks[offset:offset + COMIC_OCR_BATCH]))
+                if batch and not job.cancelled():
+                    recognized.extend(batch)
+                    job.submit_translation(lambda items: self._translate(items, job.cancelled), batch)
+            blocks = recognized
+        job.timings["ocr"] = _elapsed_ms(t1)
+        job.timings.update(ocr.get_comic_timings())
+        return mask, blocks, block_filter
+
+    def _recognize_screen(
+        self, bgr_img: np.ndarray, job: _FrameJob,
+    ) -> tuple[np.ndarray, list[DetectedBlock], FrameOCRFilter]:
+        t0 = time.perf_counter()
+        rapid = cast(ScreenRecognizer, self._get_multilingual_ocr(self.config.source_language))
+        mask, blocks = rapid.detect_and_recognize_general(bgr_img)
+        block_filter = FrameOCRFilter(blocks)
+        blocks = block_filter.filter_recognized(blocks)
+        job.timings["detect_ocr"] = _elapsed_ms(t0)
+        job.timings["ocr_directml"] = int(rapid.general_gpu_active)
+        return mask, blocks, block_filter
+
+    def _rendered_block(self, block: DetectedBlock, translated: str, *,
+                        custom_color: tuple[int, int, int] | None,
+                        source_mask: np.ndarray | None = None) -> RenderedBlock:
+        machine = isinstance(self.translator, MachineTranslator)
+        layout = None
+        if source_mask is not None:
+            layout = measure_source_layout(
+                source_mask, block.xyxy, block.lines, block.vertical,
+                prefer_left=not self._is_comic_mode(),
+            )
+        return RenderedBlock(
+            xyxy=block.xyxy,
+            source_text=block.text,
+            translated_text=translated,
+            vertical=self._vertical_output(block),
+            fg_rgb=block.fg_rgb,
+            bg_rgb=block.bg_rgb,
+            source_layout=layout,
+            preserve_source=machine and translated == block.text,
+            widen_horizontal=self.config.force_horizontal_translation and block.vertical,
+            vertical_rtl=self.config.vertical_rtl,
+            preserve_color=self.config.preserve_source_color,
+            custom_color=custom_color,
+        )
+
+    def _rendered_blocks(self, blocks: list[DetectedBlock], translations: list[str],
+                         block_filter: FrameOCRFilter, width: int, height: int,
+                         source_mask: np.ndarray | None = None) -> list[RenderedBlock]:
+        custom_color = parse_text_color(self.config.custom_text_color)
+        rendered = [
+            self._rendered_block(block, translated, custom_color=custom_color, source_mask=source_mask)
+            for block, translated in block_filter.filter_translated(blocks, translations)
+        ]
+        allocate_horizontal_bounds(rendered, width, height,
+                                   self.config.horizontal_expand_ratio, self.config.horizontal_expand_auto,
+                                   self.config.horizontal_text_alignment)
+        return rendered
+
+    def _record_translator_device(self, timings: dict[str, float]) -> None:
+        if isinstance(self.translator, MachineTranslator):
+            timings["machine_cuda"] = int(self.translator.active_device == "CUDA")
+
+    def _compose_text_overlay(
+        self, bgr_img: np.ndarray, blocks: list[DetectedBlock], block_filter: FrameOCRFilter, job: _FrameJob,
+    ) -> PipelineResult | None:
+        if job.translations:
+            translated, job.timings["translate"] = job.collect_translations()
+        else:
+            translated, job.timings["translate"] = self._translate(blocks, job.cancelled)
+        if job.cancelled():
+            return None
+        self._record_translator_device(job.timings)
+        h, w = bgr_img.shape[:2]
+        return job.result(blocks=self._rendered_blocks(blocks, translated, block_filter, w, h), text_overlay=True)
+
+    def _compose_restored_patch(
+        self, bgr_img: np.ndarray, mask: np.ndarray, blocks: list[DetectedBlock],
+        block_filter: FrameOCRFilter, job: _FrameJob,
+    ) -> PipelineResult | None:
         assert self.inpainter is not None
-        if pool is None:
-            pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="translation"))
-            translations.append(pool.submit(translate, blocks))
+        if not job.translations:
+            # Translate while LaMa restores the background.
+            job.submit_translation(lambda items: self._translate(items, job.cancelled), blocks)
         t3 = time.perf_counter()
         h, w = bgr_img.shape[:2]
         block_roi_mask = np.zeros((h, w), dtype=np.uint8)
+        margin = RESTORE_BLOCK_MARGIN
         for blk in blocks:
             x1, y1, x2, y2 = blk.xyxy
-            block_roi_mask[max(0, y1 - 10):min(h, y2 + 10), max(0, x1 - 10):min(w, x2 + 10)] = 255
+            block_roi_mask[max(0, y1 - margin):min(h, y2 + margin), max(0, x1 - margin):min(w, x2 + margin)] = 255
         filtered_mask = np.bitwise_and(mask, block_roi_mask)
 
-        if cancelled():
+        if job.cancelled():
             return None
         inpainted_bgr, eff_mask = self.inpainter.inpaint(
             bgr_img,
@@ -311,36 +417,13 @@ class TranslationPipeline:
             dilate_px=self.config.mask_dilate,
             roi_padding=self.config.inpaint_padding,
         )
-        timings["inpaint"] = (time.perf_counter() - t3) * 1000.0
-        translated_list, timings["translate"] = collect_translations()
+        job.timings["inpaint"] = _elapsed_ms(t3)
+        translated, job.timings["translate"] = job.collect_translations()
 
-        if cancelled():
+        if job.cancelled():
             return None
         t4 = time.perf_counter()
-        rendered_blocks = [
-            RenderedBlock(
-                xyxy=blk.xyxy,
-                source_text=blk.text,
-                translated_text=tr,
-                vertical=self._vertical_output(blk),
-                fg_rgb=blk.fg_rgb,
-                bg_rgb=blk.bg_rgb,
-                preserve_source=isinstance(self.translator, MachineTranslator) and tr == blk.text,
-                widen_horizontal=self.config.force_horizontal_translation and blk.vertical,
-                vertical_rtl=self.config.vertical_rtl,
-                preserve_color=self.config.preserve_source_color,
-                custom_color=parse_text_color(self.config.custom_text_color),
-                source_layout=measure_source_layout(
-                    filtered_mask, blk.xyxy, blk.lines, blk.vertical,
-                    prefer_left=not self._is_comic_mode(),
-                ),
-            )
-            for blk, tr in block_filter.filter_translated(blocks, translated_list)
-        ]
-
-        allocate_horizontal_bounds(rendered_blocks, w, h,
-                                   self.config.horizontal_expand_ratio, self.config.horizontal_expand_auto,
-                                   self.config.horizontal_text_alignment)
+        rendered_blocks = self._rendered_blocks(blocks, translated, block_filter, w, h, source_mask=filtered_mask)
         patch = build_overlay_patch(
             inpainted_bgr=inpainted_bgr,
             text_mask=eff_mask,
@@ -353,11 +436,6 @@ class TranslationPipeline:
             allow_overflow=self.config.allow_font_overflow,
             overlay_font_path=self.config.overlay_font_path,
         )
-        timings["render"] = (time.perf_counter() - t4) * 1000.0
-        if isinstance(self.translator, MachineTranslator):
-            timings["machine_cuda"] = int(self.translator.active_device == "CUDA")
-
-        return PipelineResult(
-            patch=patch, blocks=rendered_blocks, timings_ms=timings,
-            processing_ms=(time.perf_counter() - started) * 1000,
-        )
+        job.timings["render"] = _elapsed_ms(t4)
+        self._record_translator_device(job.timings)
+        return job.result(patch=patch, blocks=rendered_blocks)

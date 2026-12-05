@@ -33,9 +33,9 @@ main.py
 | Module | Responsibility |
 | --- | --- |
 | `app/config.py`, `app/languages.py` | Settings, stable language and recognition identifiers |
-| `app/capture.py` | Windows capture, physical coordinates, DPI and change detection |
+| `app/capture.py` | Windows capture, physical coordinates, DPI and change detection (`FrameSignature`: one grayscale thumbnail per capture) |
 | `app/worker.py` | Monitoring loop, cancellation, waiting, result signals |
-| `app/pipeline.py` | Frame processing, engine reuse, OCR/translation/restoration orchestration |
+| `app/pipeline.py` | Frame processing, engine reuse, OCR/translation/restoration orchestration. Stages: `_recognize_comic`/`_recognize_screen` → `_translate` → `_compose_text_overlay`/`_compose_restored_patch` |
 | `app/ocr/` | Replaceable detection, recognition and restoration adapters |
 | `app/translation/`, `app/translation_backends.py` | LLM requests/responses and backend selection |
 | `app/embedded_engine.py` | llama.cpp runtime and GGUF models |

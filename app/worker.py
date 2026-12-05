@@ -8,7 +8,10 @@ from dataclasses import replace
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
-from app.capture import Rect, ScreenCapturer, compute_frame_diff, get_window_rect, is_foreground_window
+from app.capture import (
+    FrameSignature, Rect, ScreenCapturer, frame_signature, get_window_rect, is_foreground_window,
+    signature_diff,
+)
 from app.config import AppConfig
 from app.localization import localize
 from app.pipeline import PipelineResult, TranslationPipeline
@@ -34,7 +37,8 @@ class MonitorWorker(QThread):
         self._invalidate_requested = False
         self._overlay_enabled = config.show_overlay or config.background_translation
         self._frame_cancel = threading.Event()
-        self._overlay_reference: tuple[threading.Event, np.ndarray] | None = None
+        # Signature of the composited overlay frame, so the overlay itself is not seen as a change.
+        self._overlay_reference: tuple[threading.Event, FrameSignature] | None = None
 
         self._mode: str = "region"  # "window" | "region"
         self._target_hwnd: int | None = None
@@ -100,9 +104,10 @@ class MonitorWorker(QThread):
             self._wake.set()
 
     def set_overlay_reference(self, frame_event: threading.Event, frame: np.ndarray) -> None:
+        signature = frame_signature(frame)
         with self._lock:
             if frame_event is self._frame_cancel and not frame_event.is_set():
-                self._overlay_reference = (frame_event, frame)
+                self._overlay_reference = (frame_event, signature)
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -132,8 +137,9 @@ class MonitorWorker(QThread):
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="screen-analysis")
         pending: Future[PipelineResult | None] | None = None
         obsolete = self._frame_cancel
-        last_seen_frame: np.ndarray | None = None
+        last_seen: FrameSignature | None = None
         reference_frame: np.ndarray | None = None
+        reference: FrameSignature | None = None
         last_rect: Rect | None = None
         last_target = None
         waiting_for_window = False
@@ -144,12 +150,12 @@ class MonitorWorker(QThread):
         prepared = False
 
         def invalidate() -> None:
-            nonlocal reference_frame
+            nonlocal reference_frame, reference
             obsolete.set()
             with self._lock:
                 self._overlay_reference = None
             if reference_frame is not None:
-                reference_frame = None
+                reference_frame = reference = None
                 self.frame_invalidated.emit()
 
         try:
@@ -161,7 +167,7 @@ class MonitorWorker(QThread):
                     invalidate()
                     if pending is not None and pending.done():
                         pending = None
-                    last_seen_frame = None
+                    last_seen = None
                     refresh = False
                     dirty = True
                     self._wake.wait(0.2)
@@ -193,7 +199,7 @@ class MonitorWorker(QThread):
                 if target != last_target:
                     invalidate()
                     last_rect = None
-                    last_seen_frame = None
+                    last_seen = None
                     last_target = target
 
                 if hwnd:
@@ -209,7 +215,7 @@ class MonitorWorker(QThread):
                     if last_rect is not None:
                         self.rect_updated.emit(None)
                         last_rect = None
-                    last_seen_frame = None
+                    last_seen = None
                     self._wake.wait(0.15)
                     continue
 
@@ -217,7 +223,7 @@ class MonitorWorker(QThread):
                     invalidate()
                     self.rect_updated.emit(rect)
                     last_rect = rect
-                    last_seen_frame = None
+                    last_seen = None
                     dirty = True
                     last_change_ts = time.monotonic()
                     if not cfg.automatic_translation and not refresh:
@@ -235,7 +241,7 @@ class MonitorWorker(QThread):
                     if hwnd:
                         self.rect_updated.emit(None)
                         last_rect = None
-                        last_seen_frame = None
+                        last_seen = None
                     self.error_occurred.emit(self._tr("화면 캡처 오류: ") + str(exc))
                     self._wake.wait(0.5)
                     continue
@@ -245,19 +251,20 @@ class MonitorWorker(QThread):
                     self._wake.wait(0.05)
                     continue
 
-                changed = reference_frame is not None and compute_frame_diff(frame, reference_frame) >= cfg.diff_threshold
+                signature = frame_signature(frame)
+                changed = reference is not None and signature_diff(signature, reference) >= cfg.diff_threshold
                 if changed and not hwnd:
                     with self._lock:
                         overlay_reference = self._overlay_reference
                     if (overlay_reference is not None and overlay_reference[0] is obsolete
-                            and compute_frame_diff(frame, overlay_reference[1]) < cfg.diff_threshold):
+                            and signature_diff(signature, overlay_reference[1]) < cfg.diff_threshold):
                         # Treat the matched composite as the original frame for change detection.
-                        frame = reference_frame
+                        frame, signature = reference_frame, reference
                         changed = False
-                if compute_frame_diff(frame, last_seen_frame) >= cfg.diff_threshold:
+                if signature_diff(signature, last_seen) >= cfg.diff_threshold:
                     dirty = True
                     last_change_ts = time.monotonic()
-                last_seen_frame = frame
+                last_seen = signature
                 if changed:
                     invalidate()
                     dirty = True
@@ -295,7 +302,7 @@ class MonitorWorker(QThread):
                             self._pipeline.update_config(cfg)
                             pipeline_config = cfg
                         refresh = dirty = False
-                        reference_frame = frame
+                        reference_frame, reference = frame, signature
                         with self._lock:
                             if not self._overlay_enabled or self._force_refresh or self._invalidate_requested:
                                 continue
