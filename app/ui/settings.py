@@ -31,7 +31,7 @@ from app.local_hardware import hardware_profile
 from app.localization import retranslate_ui_text
 from app.machine_translation import language_pair
 from app.ui.presets import builtin_presets
-from app.updates import version_label
+from app.updates import installed_edition, version_label
 
 
 class WindowSettingsMixin:
@@ -99,6 +99,7 @@ class WindowSettingsMixin:
                 if widget.toolTip():
                     widget.setToolTip(tr(widget.toolTip(), widget is self.lbl_status))
             self.lbl_version.setText(self._version_text())
+            self.lbl_version.setToolTip(self._version_tooltip())
             self.lbl_update_available.setText(tr(self.lbl_update_available.text()))
             self.btn_advanced.setText(self._tr("기본 모드") if self.config.advanced_mode else self._tr("고급 모드"))
             self._update_overlay_font_label()
@@ -128,6 +129,14 @@ class WindowSettingsMixin:
         if not getattr(sys, "frozen", False):
             version += " · " + self._tr("로컬 테스트")
         return version
+
+    def _version_tooltip(self) -> str:
+        # Since v0.8.7 every edition updates from its own repository; say where, without a popup.
+        edition = installed_edition()
+        if edition is None:
+            return ""
+        return self._tr("{edition} 판의 업데이트는 전용 저장소 {repository}에서 확인합니다.").format(
+            edition=edition.label, repository=edition.repository)
 
     def _builtin_presets(self) -> dict[str, tuple[str, dict[str, object]]]:
         return {key: (self._tr(label), settings)

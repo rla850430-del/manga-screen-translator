@@ -124,6 +124,7 @@ class WindowLayoutMixin:
     def _build_header(self, header_layout: QVBoxLayout) -> None:
         update_row = QHBoxLayout()
         self.lbl_version = QLabel(self._version_text())
+        self.lbl_version.setToolTip(self._version_tooltip())
         update_row.addWidget(self.lbl_version)
         self.lbl_update_available = QLabel()
         self.lbl_update_available.setStyleSheet("color: #7ee787; font-weight: bold;")

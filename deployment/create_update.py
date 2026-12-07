@@ -40,7 +40,21 @@ def files(root: Path) -> dict[str, str]:
     return result
 
 
-def create_update(old: Path, new: Path, output: Path) -> Path:
+LEGACY_SUFFIX = {"standard": "standard", "cuda": "nvidia-cuda"}
+
+
+def legacy_update_name(target: str, base: str, edition: str) -> str:
+    """The name v0.8.2-v0.8.6 apps look for in the source repository's latest release.
+
+    Those apps never learned the per-edition names, so a patch attached under this name is
+    their one-click route to the first per-edition release.
+    """
+    if edition not in LEGACY_SUFFIX:
+        raise ValueError(f"No legacy update name for edition: {edition}")
+    return f"MangaScreenTranslator-{target}-from-{base}-windows-x64-{LEGACY_SUFFIX[edition]}-update.zip"
+
+
+def create_update(old: Path, new: Path, output: Path, *, legacy_name: bool = False) -> Path:
     """Write a delta from an older release of the same edition, atomically."""
     old, new, output = old.resolve(), new.resolve(), output.resolve()
     old_info, new_info = read_marker(old), read_marker(new)
@@ -63,7 +77,12 @@ def create_update(old: Path, new: Path, output: Path) -> Path:
     if new_label == old_label:
         new_label += f"-r{new_revision}"
         old_label += f"-r{old_revision}"
-    filename = lookup(new_info["edition"], product).update_name(new_label, old_label)
+    if legacy_name:
+        if product != DEFAULT_PRODUCT or new_label != new_info["version"]:
+            raise ValueError("Legacy names exist only for main-app updates between versions.")
+        filename = legacy_update_name(new_label, old_label, new_info["edition"])
+    else:
+        filename = lookup(new_info["edition"], product).update_name(new_label, old_label)
     manifest = {
         "base": old_info["version"],
         "target": new_info["version"],
@@ -97,8 +116,10 @@ def main() -> None:
     parser.add_argument("old", type=Path)
     parser.add_argument("new", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--legacy-name", action="store_true",
+                        help="Name the patch as pre-0.8.7 apps expect (for the source repository's latest release)")
     args = parser.parse_args()
-    print(create_update(args.old, args.new, args.output))
+    print(create_update(args.old, args.new, args.output, legacy_name=args.legacy_name))
 
 
 if __name__ == "__main__":

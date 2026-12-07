@@ -48,6 +48,7 @@ MESSAGES = {
     'Alt+Num*(번역문 복사)': 'Alt+Num* (copy translation)',
     '단축키 {shortcut}을 등록할 수 없습니다.': 'Could not register the {shortcut} shortcut.',
     '현재 버전 {version}': 'Current version {version}',
+    '{edition} 판의 업데이트는 전용 저장소 {repository}에서 확인합니다.': 'Updates for the {edition} edition come from its own repository, {repository}.',
     '업데이트 확인': 'Check for updates',
     '업데이트 확인 중…': 'Checking for updates…',
     '업데이트 정보를 가져오지 못했습니다.': 'Could not retrieve update information.',

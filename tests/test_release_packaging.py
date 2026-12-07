@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from deployment.create_update import create_update
 from deployment.package_release import compile_installer, package_release
 from deployment.release_bundle import (
     APP_FOLDER, REQUIRED_FILES, PortableSizeError, package_portable,
@@ -184,6 +185,23 @@ class ReleasePackagingTests(unittest.TestCase):
             with patch("deployment.package_release.subprocess.run", side_effect=fake_compiler):
                 assets = compile_installer(stage, root / "output", iscc)
             self.assertEqual([path.name for path in assets], [f"{base}.exe", f"{base}-1.bin"])
+
+    def test_legacy_patch_name_matches_what_pre_split_apps_look_for(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            old = stage_release(make_build(root / "b1", "cuda", "v0.8.5"), root / "old")
+            new_build = make_build(root / "b2", "cuda", "v0.8.7")
+            write_file(new_build, "MangaScreenTranslator.exe", b"new")
+            new = stage_release(new_build, root / "new")
+            patch_path = create_update(old, new, root / "out", legacy_name=True)
+            # v0.8.2-v0.8.6 apps: f"MangaScreenTranslator-{tag}-from-v{APP_VERSION}-windows-x64-{suffix}-update.zip"
+            self.assertEqual(patch_path.name, "MangaScreenTranslator-v0.8.7-from-v0.8.5-windows-x64-nvidia-cuda-update.zip")
+            with ZipFile(patch_path) as archive:
+                self.assertNotIn("product", json.loads(archive.read("manifest.json")))
+            rocm_old = stage_release(make_build(root / "b3", "rocm", "v0.8.6"), root / "rocm-old")
+            rocm_new = stage_release(make_build(root / "b4", "rocm", "v0.8.7"), root / "rocm-new")
+            with self.assertRaises(ValueError):
+                create_update(rocm_old, rocm_new, root / "out", legacy_name=True)
 
 
 if __name__ == "__main__":
