@@ -161,17 +161,18 @@ PyInstaller 6.22.3, Python 3.12.1 이상 3.12 계열을 사용합니다.
 .\build-windows.ps1 -Python .\.venv\Scripts\python.exe -Edition standard
 ```
 
-CUDA 환경에서는 `-Edition cuda`를 지정합니다. 빌드 결과 `dist/MangaScreenTranslator/release-info.json`은 버전과 배포판을 나타냅니다.
+CUDA 환경에서는 `-Edition cuda`, AMD ROCm 환경에서는 `-Edition rocm`을 지정합니다. 빌드 결과 `dist/MangaScreenTranslator/release-info.json`은 버전과 배포판을 나타냅니다.
 
 인노셋업 컴파일러를 사용한 전체 패키지 예시:
 
 ```powershell
-.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.6-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.7-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
 - `--stage`는 새로 만들 별도 폴더입니다. 정규화와 검증을 거친 동일 배포 트리에서 포터블 ZIP과 설치형을 생성합니다.
 - `--previous-build <경로>`로 이전 공개 버전의 동일 배포판 트리를 지정하면 변경 파일만 포함한 증분 ZIP도 생성합니다.
-- CUDA 포터블은 GitHub 파일 크기 제한에 맞춰 분할하며, 반복 가능한 `--previous-zip <경로>`를 사용해 이전 ZIP의 크기 정보를 활용할 수 있습니다. 설치형도 분할될 수 있습니다.
+- 판마다 배포 저장소가 따로 있습니다(`app/editions.py`). Standard는 이 저장소, NVIDIA는 `manga-screen-translator-nvidia`, AMD ROCm은 `manga-screen-translator-amd-rocm`입니다. 파일 이름은 판 이름으로 시작합니다(예: `MangaScreenTranslator-NVIDIA-v0.8.7-windows-x64-setup.exe`).
+- GPU 판은 GitHub 파일 크기 제한에 맞춰 나눕니다(설치형 `setup.exe` + `setup-N.bin`, 포터블 `portable-partN.zip`, 필요한 만큼). 반복 가능한 `--previous-zip <경로>`로 이전 ZIP의 크기 정보를 활용할 수 있습니다.
 - 실제 공개한 **배포 트리**를 다음 증분 패키지 생성까지 보존해야 합니다. 변경된 DLL이 있더라도 현재 설치에 맞는 이전 파일 해시가 검증되어야 적용할 수 있습니다.
 - 개인 설정, API 키 및 추가 다운로드 모델을 배포물에 넣지 않습니다. 빌드에 포함되는 필수 감지/복원 모델과 실행 라이브러리는 별도 관리합니다.
 - 버전, 설치자, README/사용 설명서와 GitHub 릴리스의 아티팩트 해시, 실제 설치·실행·증분 적용을 확인한 뒤 공개합니다.
@@ -182,11 +183,11 @@ CUDA 환경에서는 `-Edition cuda`를 지정합니다. 빌드 결과 `dist/Man
 
 ## 저장소 기반 리비전 업데이트 (v0.8.6+)
 
-초기 버전은 r1이며, 소규모 수정 때 `app/updates.py`의 `APP_REVISION`을 증가시킵니다. 소스 커밋 후 기존 환경에서 Standard/CUDA의 PyInstaller 빌드를 실행합니다. 전체 설치판이나 ZIP, 새 GitHub Release는 필요하지 않습니다. 다음 명령으로 별도 `update-feed` 브랜치 체크아웃에 증분 패치를 준비합니다.
+초기 버전은 r1이며, 소규모 수정 때 `app/updates.py`의 `APP_REVISION`을 증가시킵니다. 소스 커밋 후 판마다 기존 환경에서 PyInstaller 빌드를 실행합니다. 전체 설치판이나 ZIP, 새 GitHub Release는 필요하지 않습니다. 업데이트 피드도 판마다 따로이며, 해당 배포 저장소의 `update-feed` 브랜치입니다. 판 하나씩, 그 브랜치의 별도 체크아웃에 증분 패치를 준비합니다.
 
 ```powershell
-git clone --branch update-feed --single-branch https://github.com/rla850430-del/manga-screen-translator.git feed-checkout
-.\publish-repository-update.ps1 -Python .\.venv\Scripts\python.exe -FeedCheckout .\feed-checkout -StandardPrevious <이전 Standard stage> -CudaPrevious <이전 CUDA stage> -StandardBuild <새 Standard dist> -CudaBuild <새 CUDA dist> -StageRoot .\release-stage\v0.8.6-r2
+git clone --branch update-feed --single-branch https://github.com/rla850430-del/manga-screen-translator-nvidia.git feed-nvidia
+.\publish-repository-update.ps1 -Edition cuda -Python .\.venv\Scripts\python.exe -FeedCheckout .\feed-nvidia -Previous <이전 NVIDIA stage> -Build <새 NVIDIA dist> -StageRoot .\release-stage\v0.8.7-r2-cuda
 ```
 
-검증 후 feed 체크아웃에서 커밋하고 `git push origin update-feed`를 실행합니다(또는 스크립트에 `-Publish` 사용). 저장소의 manifest는 설치 버전/리비전 및 배포판에 맞는 패치만 고릅니다. 패치는 최대 50MiB 단위로 분할하고 SHA-256으로 재조립 검증합니다. 동일한 바이너리 패치는 콘텐츠 해시로 중복 저장하지 않습니다. 서로 다른 에디션의 바이너리는 별도 패치를 제공합니다. 이전 canonical stage를 보관하고, 신규 패치가 실제 기준본에 적용되는지 테스트하세요. 기존 경로는 보존하며 잘못된 기준본에 적용하거나 다운그레이드하지 않습니다.
+스크립트는 다른 판 저장소의 체크아웃이면 멈춥니다. `-LegacyFeed`는 다른 판도 이 저장소의 피드에 올리게 허용하는데, 분리 이전 앱(v0.8.6 이하, 이 저장소의 피드를 읽음)을 v0.8.7로 옮기는 패치 한 번에만 씁니다. 검증 후 feed 체크아웃에서 커밋하고 `git push origin update-feed`를 실행합니다(또는 스크립트에 `-Publish` 사용). 저장소의 manifest는 설치 버전/리비전 및 배포판에 맞는 패치만 고릅니다. 패치는 최대 50MiB 단위로 분할하고 SHA-256으로 재조립 검증합니다. 동일한 바이너리 패치는 콘텐츠 해시로 중복 저장하지 않습니다. 서로 다른 에디션의 바이너리는 별도 패치를 제공합니다. 이전 canonical stage를 보관하고, 신규 패치가 실제 기준본에 적용되는지 테스트하세요. 기존 경로는 보존하며 잘못된 기준본에 적용하거나 다운그레이드하지 않습니다.

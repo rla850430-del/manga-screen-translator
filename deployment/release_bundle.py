@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import filecmp
+import math
 import os
 import shutil
 import tempfile
@@ -9,11 +10,14 @@ import zlib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from app.editions import lookup
+
 from .build_assets import STOCK_OCR_MODELS
 from .update_helper import EXE, ROOT_FILES, read_marker, safe_path
 
 APP_FOLDER = "MangaScreenTranslator"
 PORTABLE_LIMIT = 2_000_000_000  # Headroom below GitHub's per-asset 2 GiB limit.
+PORTABLE_TARGET = 1_800_000_000  # Planned part size; estimates leave room below the limit.
 COMPRESSION_LEVEL = 3
 
 REQUIRED_FILES = ROOT_FILES | {
@@ -91,7 +95,8 @@ def validate_tree(root: Path, *, version: str | None = None, edition: str | None
     missing_runtime = REQUIRED_RUNTIME_NAMES - runtime_names
     if missing_runtime:
         raise ValueError(f"Missing release runtime: {', '.join(sorted(missing_runtime))}")
-    if ("torch_cuda.dll" in runtime_names) != (marker["edition"] == "cuda"):
+    if (("torch_cuda.dll" in runtime_names) != (marker["edition"] == "cuda")
+            or ("torch_hip.dll" in runtime_names) != (marker["edition"] == "rocm")):
         raise ValueError("Release contains the wrong PyTorch variant")
     if require_canonical and marker["edition"] == "cuda":
         filtered = release_files(root, omit_cuda_duplicates=True)
@@ -169,11 +174,16 @@ def _entry_sizes(files: dict[str, Path], previous_zips: list[Path]) -> dict[str,
 
 
 def split_portable(files: dict[str, Path], edition: str, previous_zips: list[Path]) -> list[list[str]]:
+    """Standard ships one ZIP; GPU editions are balanced across two or more parts.
+
+    Every part extracts into the same folder; the first one carries the executable.
+    """
     if edition == "standard":
         return [sorted(files)]
     sizes = _entry_sizes(files, previous_zips)
-    groups = [[EXE], []]
-    totals = [sizes[EXE], 0]
+    count = max(2, math.ceil(sum(sizes.values()) / PORTABLE_TARGET))
+    groups = [[EXE]] + [[] for _ in range(count - 1)]
+    totals = [sizes[EXE]] + [0] * (count - 1)
     for name in sorted((name for name in files if name != EXE), key=lambda item: (-sizes[item], item)):
         index = totals.index(min(totals))
         groups[index].append(name)
@@ -189,18 +199,21 @@ class PortableSizeError(ValueError):
 def package_portable(root: Path, output: Path, *, version: str | None = None,
                      edition: str | None = None, previous_zips: list[Path] | None = None,
                      omit_cuda_duplicates: bool = False) -> list[Path]:
-    """Write validated ZIPs atomically; use compressed sizes to balance CUDA."""
+    """Write validated ZIPs atomically; use compressed sizes to balance GPU parts."""
     marker = read_marker(root)
     files = validate_tree(root, version=version, edition=edition,
                           omit_cuda_duplicates=omit_cuda_duplicates)
     version, edition = marker["version"], marker["edition"]
     previous_zips = previous_zips or []
-    suffixes = ["standard"] if edition == "standard" else ["nvidia-cuda-part1", "nvidia-cuda-part2"]
+    info = lookup(edition, marker.get("product", "main"))
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    targets = [output / f"MangaScreenTranslator-{version}-windows-x64-{suffix}.zip" for suffix in suffixes]
 
     def write(groups: list[list[str]]) -> list[Path]:
+        targets = [output / name for name in info.portable_names(version, len(groups))]
+        stale = set(output.glob(info.portable_prefix(version) + "*.zip")) - set(targets)
+        if stale:
+            raise ValueError("Stale portable parts in output directory; use a clean release output")
         with tempfile.TemporaryDirectory(prefix=".mst-portable-", dir=output) as temporary:
             pending = []
             found = set()
@@ -228,7 +241,7 @@ def package_portable(root: Path, output: Path, *, version: str | None = None,
     try:
         return write(split_portable(files, edition, previous_zips))
     except PortableSizeError:
-        if not previous_zips or edition != "cuda":
+        if not previous_zips or edition == "standard":
             raise
         # Old archive estimates can become inaccurate after dependency changes.
         return write(split_portable(files, edition, []))

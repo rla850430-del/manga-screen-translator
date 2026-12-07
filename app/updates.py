@@ -12,8 +12,8 @@ from pathlib import Path
 
 from app.editions import DEFAULT_PRODUCT, Edition, EDITIONS, lookup
 
-APP_VERSION = "0.8.6"
-APP_REVISION = 2
+APP_VERSION = "0.8.7"
+APP_REVISION = 1
 REVISION_FILE = "_internal/update-revision.json"
 MARKER_FILE = "release-info.json"
 UPDATER_EXE = "MangaScreenTranslatorUpdater.exe"

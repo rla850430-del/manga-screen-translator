@@ -47,14 +47,23 @@ class Edition:
     # Published file names. The edition comes first so people can tell the files apart,
     # and so pre-0.8.7 apps (which look for "...-v0.8.6-windows-x64-standard..." names)
     # never offer another edition's installer by mistake.
+    def setup_basename(self, tag: str) -> str:
+        return f"{self.asset_prefix}-{tag}-windows-x64-setup"
+
     def setup_name(self, tag: str) -> str:
-        return f"{self.asset_prefix}-{tag}-windows-x64-setup.exe"
+        return self.setup_basename(tag) + ".exe"
 
     def setup_data_prefix(self, tag: str) -> str:
         return f"{self.asset_prefix}-{tag}-windows-x64-setup-"  # + "<n>.bin"
 
     def portable_prefix(self, tag: str) -> str:
         return f"{self.asset_prefix}-{tag}-windows-x64-portable"  # + ".zip" or "-part<n>.zip"
+
+    def portable_names(self, tag: str, count: int) -> list[str]:
+        prefix = self.portable_prefix(tag)
+        if count == 1:
+            return [prefix + ".zip"]
+        return [f"{prefix}-part{index}.zip" for index in range(1, count + 1)]
 
     def update_name(self, tag: str, base_version: str) -> str:
         return f"{self.asset_prefix}-{tag}-windows-x64-update-from-{base_version}.zip"

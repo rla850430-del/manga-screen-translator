@@ -4,22 +4,34 @@
 #ifndef Version
   #error "Pass /DVersion=<version> matching the release-info.json marker."
 #endif
+#ifndef OutputBase
+  #error "Pass /DOutputBase=<file name>; deployment/package_release.py takes it from app/editions.py."
+#endif
+; AppId and the install folder identify an existing installation: never rename them.
 #if Edition == "cuda"
+  ; Kept as before: a new name would leave the old desktop shortcut behind.
   #define EditionName "NVIDIA CUDA"
   #define EditionSuffix "nvidia-cuda"
   #define AppId "MangaScreenTranslator-CUDA"
+  #define Repository "manga-screen-translator-nvidia"
+#elif Edition == "rocm"
+  #define EditionName "AMD ROCm"
+  #define EditionSuffix "amd-rocm"
+  #define AppId "MangaScreenTranslator-ROCm"
+  #define Repository "manga-screen-translator-amd-rocm"
 #else
   #define EditionName "Standard"
   #define EditionSuffix "standard"
   #define AppId "MangaScreenTranslator-Standard"
+  #define Repository "manga-screen-translator"
 #endif
 [Setup]
 AppId={#AppId}
-AppUpdatesURL=https://github.com/rla850430-del/manga-screen-translator/releases/latest
+AppUpdatesURL=https://github.com/rla850430-del/{#Repository}/releases/latest
 AppName=Manga Screen Translator ({#EditionName})
 AppVersion={#Version}
 AppPublisher=Manga Screen Translator
-AppPublisherURL=https://github.com/rla850430-del/manga-screen-translator
+AppPublisherURL=https://github.com/rla850430-del/{#Repository}
 DefaultDirName={localappdata}\Programs\MangaScreenTranslator-{#EditionSuffix}
 DefaultGroupName=Manga Screen Translator ({#EditionName})
 PrivilegesRequired=lowest
@@ -27,7 +39,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 DisableDirPage=no
-OutputBaseFilename=MangaScreenTranslator-v{#Version}-windows-x64-{#EditionSuffix}-setup
+OutputBaseFilename={#OutputBase}
 OutputDir={#OutputDir}
 SetupIconFile={#IconFile}
 UninstallDisplayIcon={app}\MangaScreenTranslator.exe
@@ -38,7 +50,7 @@ LanguageDetectionMethod=none
 CloseApplications=yes
 RestartApplications=no
 CloseApplicationsFilter=*.exe,*.dll,*.pyd
-#if Edition == "cuda"
+#if Edition != "standard"
 DiskSpanning=yes
 DiskSliceSize=1800000000
 SlicesPerDisk=1

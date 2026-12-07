@@ -2,7 +2,8 @@
 
 Run from the source tree:
     python -m deployment.repository_feed FEED_CHECKOUT OLD_STAGE NEW_STAGE
-Use one invocation per edition, then commit and push the feed checkout.
+Each edition has its own feed (the update-feed branch of its distribution repository);
+publish-repository-update.ps1 checks that the checkout belongs to the right one.
 """
 from __future__ import annotations
 
@@ -22,6 +23,11 @@ def identity(root: Path) -> str:
     return f"{read_marker(root)['version']}-r{read_revision(root)}"
 
 
+def route(entry: dict) -> tuple:
+    """One published route per base, target, edition and product (main when absent)."""
+    return entry["base"], entry["target"], entry["edition"], entry.get("product", "main")
+
+
 def add_patch(feed_root: Path, old: Path, new: Path) -> dict:
     """Build a verified delta and add it to the feed; retain older base routes."""
     feed_root, old, new = feed_root.resolve(), old.resolve(), new.resolve()
@@ -37,11 +43,14 @@ def add_patch(feed_root: Path, old: Path, new: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="mst-feed-") as temp:
         patch = create_update(old, new, Path(temp))
         sha = digest(patch)
+        marker = read_marker(new)
         entry = {
             "base": identity(old), "target": identity(new),
-            "edition": read_marker(new)["edition"],
+            "edition": marker["edition"],
             "sha256": sha, "size": patch.stat().st_size, "parts": [],
         }
+        if marker.get("product", "main") != "main":
+            entry["product"] = marker["product"]
         with patch.open("rb") as stream:
             index = 0
             while chunk := stream.read(PART_SIZE):
@@ -57,8 +66,7 @@ def add_patch(feed_root: Path, old: Path, new: Path) -> dict:
                     pending_path.replace(dest)
                 entry["parts"].append("packages/" + name)
                 index += 1
-        key = ("base", "target", "edition")
-        existing = [item for item in feed["updates"] if all(item[k] == entry[k] for k in key)]
+        existing = [item for item in feed["updates"] if route(item) == route(entry)]
         if existing and existing != [entry]:
             raise ValueError("A published update route is immutable. Increment the target revision.")
         if not existing:

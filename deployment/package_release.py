@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from app.editions import lookup
+
 from .create_update import create_update
 from .release_bundle import package_portable, stage_release, validate_tree
 from .update_helper import read_marker
@@ -26,8 +28,7 @@ def compile_installer(stage: Path, output: Path, iscc: Path) -> list[Path]:
     validate_tree(stage, require_canonical=True)
     marker = read_marker(stage)
     version, edition = marker["version"], marker["edition"]
-    suffix = "standard" if edition == "standard" else "nvidia-cuda"
-    basename = f"MangaScreenTranslator-{version}-windows-x64-{suffix}-setup"
+    basename = lookup(edition, marker.get("product", "main")).setup_basename(version)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".mst-installer-", dir=output) as temporary:
@@ -37,6 +38,7 @@ def compile_installer(stage: Path, output: Path, iscc: Path) -> list[Path]:
             f"/DVersion={version[1:]}",
             f"/DAppSource={stage.resolve()}",
             f"/DOutputDir={temporary}",
+            f"/DOutputBase={basename}",
             f"/DIconFile={ROOT / 'assets/app-icon.ico'}",
             str(ROOT / "deployment/installer.iss"),
         ], check=True)
@@ -44,7 +46,8 @@ def compile_installer(stage: Path, output: Path, iscc: Path) -> list[Path]:
         exe = results / f"{basename}.exe"
         data = sorted(results.glob(f"{basename}-*.bin"))
         paths = [exe, *data]
-        if not exe.is_file() or (edition == "cuda" and not data) or (edition == "standard" and data):
+        # GPU editions exceed one GitHub asset, so Inno Setup spans them into .bin files.
+        if not exe.is_file() or bool(data) != (edition != "standard"):
             raise ValueError("Unexpected installer output")
         if any(not 0 < path.stat().st_size < INSTALLER_LIMIT for path in paths):
             raise ValueError("Installer asset exceeds the size limit or is empty")

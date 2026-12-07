@@ -6,12 +6,13 @@ from unittest.mock import patch
 
 from app.updates import repository_update
 from deployment.create_update import create_update
-from deployment.repository_feed import add_patch
+from deployment.repository_feed import add_patch, route
 from deployment.update_helper import apply_update, digest, read_revision
 from test_release_packaging import make_build, write_file
 
 
 class RepositoryUpdateTests(unittest.TestCase):
+    @patch("app.updates.APP_VERSION", "0.8.6")
     def test_same_version_revision_and_content_addressed_feed(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -55,6 +56,7 @@ class RepositoryUpdateTests(unittest.TestCase):
             entry["product"] = "lite"  # another product's patch is never applied to the main app
             self.assertIsNone(repository_update(feed, "rocm", 1))
 
+    @patch("app.updates.APP_VERSION", "0.8.6")
     def test_rejects_malformed_and_external_part_paths(self):
         sha = "a" * 64
         entry = dict(base="v0.8.6-r1", target="v0.8.6-r2", edition="standard",
@@ -64,6 +66,11 @@ class RepositoryUpdateTests(unittest.TestCase):
         entry["parts"] = [f"packages/{sha}.part01", f"packages/{sha}.part00"]
         with self.assertRaises(ValueError):
             repository_update({"schema": 1, "updates": [entry]}, "standard", 1)
+
+    def test_feed_routes_of_different_products_do_not_collide(self):
+        main = dict(base="v0.8.7-r1", target="v0.8.7-r2", edition="standard")
+        self.assertEqual(route(main), route({**main, "product": "main"}))
+        self.assertNotEqual(route(main), route({**main, "product": "lite"}))
 
     def test_revision_patch_refuses_modified_base(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +30,8 @@ def make_build(root: Path, edition: str = "standard", version: str = "v1.0.0") -
     write_file(root, "release-info.json", json.dumps({"version": version, "edition": edition}).encode())
     for name in ("DirectML.dll", "_sqlite3.pyd", "win32job.pyd"):
         write_file(root, f"_internal/{name}")
+    if edition == "rocm":
+        write_file(root, "_internal/torch/lib/torch_hip.dll", b"rocm")
     if edition == "cuda":
         write_file(root, "_internal/torch/lib/torch_cuda.dll", b"cuda")
         write_file(root, "_internal/torch_cuda.dll", b"cuda")
@@ -68,7 +71,10 @@ class ReleasePackagingTests(unittest.TestCase):
             root = Path(work)
             stage = stage_release(make_build(root / "build", "cuda"), root / "stage")
             paths = package_portable(stage, root / "outputs")
-            self.assertEqual(len(paths), 2)
+            self.assertEqual([path.name for path in paths], [
+                "MangaScreenTranslator-NVIDIA-v1.0.0-windows-x64-portable-part1.zip",
+                "MangaScreenTranslator-NVIDIA-v1.0.0-windows-x64-portable-part2.zip",
+            ])
             names = set()
             for index, path in enumerate(paths):
                 with ZipFile(path) as archive:
@@ -85,7 +91,7 @@ class ReleasePackagingTests(unittest.TestCase):
             root = Path(work)
             build = make_build(root / "build")
             output = root / "outputs"
-            name = f"{APP_FOLDER}-v1.0.0-windows-x64-standard.zip"
+            name = "MangaScreenTranslator-Standard-v1.0.0-windows-x64-portable.zip"
             existing = write_file(output, name, b"existing output")
             with patch("deployment.release_bundle.PORTABLE_LIMIT", 128):
                 with self.assertRaises(PortableSizeError):
@@ -122,9 +128,10 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertIn("/DEdition=cuda", command)
                 self.assertIn("/DVersion=1.0.0", command)
                 self.assertIn(f"/DAppSource={stage}", command)
+                self.assertIn("/DOutputBase=MangaScreenTranslator-NVIDIA-v1.0.0-windows-x64-setup", command)
                 output_arg = next(arg for arg in command if arg.startswith("/DOutputDir="))
                 output = Path(output_arg.split("=", 1)[1])
-                base = f"{APP_FOLDER}-v1.0.0-windows-x64-nvidia-cuda-setup"
+                base = "MangaScreenTranslator-NVIDIA-v1.0.0-windows-x64-setup"
                 for name in (f"{base}.exe", f"{base}-1.bin", f"{base}-2.bin"):
                     write_file(output, name)
 
@@ -132,6 +139,51 @@ class ReleasePackagingTests(unittest.TestCase):
                 assets = compile_installer(stage, root / "output", iscc)
             self.assertEqual(len(assets), 3)
             self.assertTrue(all(path.is_file() for path in assets))
+
+    def test_rocm_portable_splits_into_as_many_parts_as_needed(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            build = make_build(root / "build", "rocm")
+            for index in range(6):
+                write_file(build, f"_internal/rocm/lib{index}.dll", os.urandom(16_384))  # incompressible
+            stage = stage_release(build, root / "stage")
+            with patch("deployment.release_bundle.PORTABLE_TARGET", 20_000):
+                paths = package_portable(stage, root / "outputs")
+            self.assertGreaterEqual(len(paths), 3)
+            self.assertEqual([path.name for path in paths], [
+                f"MangaScreenTranslator-AMD-ROCm-v1.0.0-windows-x64-portable-part{index}.zip"
+                for index in range(1, len(paths) + 1)
+            ])
+            names = set()
+            for path in paths:
+                with ZipFile(path) as archive:
+                    names.update(archive.namelist())
+            self.assertEqual(names, {f"{APP_FOLDER}/{name}" for name in validate_tree(stage)})
+
+    def test_wrong_pytorch_variant_is_refused_for_rocm(self):
+        with tempfile.TemporaryDirectory() as work:
+            build = make_build(Path(work) / "build", "rocm")
+            (build / "_internal/torch/lib/torch_hip.dll").unlink()
+            with self.assertRaisesRegex(ValueError, "wrong PyTorch variant"):
+                validate_tree(build)
+
+    def test_rocm_installer_is_spanned_and_named_for_its_edition(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            stage = stage_release(make_build(root / "build", "rocm"), root / "stage")
+            iscc = write_file(root, "ISCC.exe")
+            base = "MangaScreenTranslator-AMD-ROCm-v1.0.0-windows-x64-setup"
+
+            def fake_compiler(command, *, check):
+                self.assertIn("/DEdition=rocm", command)
+                self.assertIn(f"/DOutputBase={base}", command)
+                output = Path(next(arg for arg in command if arg.startswith("/DOutputDir=")).split("=", 1)[1])
+                for name in (f"{base}.exe", f"{base}-1.bin"):
+                    write_file(output, name)
+
+            with patch("deployment.package_release.subprocess.run", side_effect=fake_compiler):
+                assets = compile_installer(stage, root / "output", iscc)
+            self.assertEqual([path.name for path in assets], [f"{base}.exe", f"{base}-1.bin"])
 
 
 if __name__ == "__main__":

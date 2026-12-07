@@ -163,17 +163,18 @@ Use Python 3.12.1+ within the 3.12 series and PyInstaller 6.22.3.
 .\build-windows.ps1 -Python .\.venv\Scripts\python.exe -Edition standard
 ```
 
-For a CUDA environment explicitly pass `-Edition cuda`. The build generates `dist/MangaScreenTranslator/release-info.json` with its version and edition. The shared pinned model checksums are defined under `deployment/`.
+For a CUDA or AMD ROCm environment pass `-Edition cuda` or `-Edition rocm`. The build generates `dist/MangaScreenTranslator/release-info.json` with its version and edition. The shared pinned model checksums are defined under `deployment/`.
 
 Full Windows packaging, including an installer (adjust compiler path):
 
 ```powershell
-.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.6-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+.\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.7-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
 - `--stage` must be a new, separate directory; one verified, normalized tree is used by the portable and installer packages.
 - Add `--previous-build <path>` to generate an incremental ZIP against an actual previously published tree of the same edition.
-- CUDA assets are split below the GitHub asset-size limit. Repeat `--previous-zip <path>` to reuse earlier compressed-size information.
+- Each edition is published from its own repository (`app/editions.py`): Standard from this repository, NVIDIA from `manga-screen-translator-nvidia`, AMD ROCm from `manga-screen-translator-amd-rocm`. File names start with the edition, e.g. `MangaScreenTranslator-NVIDIA-v0.8.7-windows-x64-setup.exe`.
+- GPU editions are split below the GitHub asset-size limit (installer `setup.exe` + `setup-N.bin`, portable `portable-partN.zip`, as many parts as needed). Repeat `--previous-zip <path>` to reuse earlier compressed-size information.
 - Retain the actual published **canonical trees** for future incremental updates. Base-file hashes must match; do not force a patch on modified files or a different edition.
 - Exclude settings, credentials and separately downloaded model weights. Build scripts include the required detection/restoration weights and runtime dependencies.
 - Verify binaries, ZIP integrity, real installation/launch and incremental application. Ensure the release version, asset hashes and documentation are consistent before publication.
@@ -184,11 +185,11 @@ The project is GPL-3.0. Retain original notices and licenses under `third_party/
 
 ## Repository-based revision updates (v0.8.6+)
 
-The initial revision is r1. For small changes, increase `APP_REVISION` in `app/updates.py`, commit the source, and run the normal PyInstaller builds for Standard and CUDA. No new installer, portable archive or GitHub Release is required. Prepare incremental patches in a separate checkout of the `update-feed` branch:
+The initial revision is r1. For small changes, increase `APP_REVISION` in `app/updates.py`, commit the source, and run the normal PyInstaller build for each edition. No new installer, portable archive or GitHub Release is required. Each edition has its own feed: the `update-feed` branch of its distribution repository. Prepare one edition at a time in a separate checkout of that branch:
 
 ```powershell
-git clone --branch update-feed --single-branch https://github.com/rla850430-del/manga-screen-translator.git feed-checkout
-.\publish-repository-update.ps1 -Python .\.venv\Scripts\python.exe -FeedCheckout .\feed-checkout -StandardPrevious <old Standard stage> -CudaPrevious <old CUDA stage> -StandardBuild <new Standard dist> -CudaBuild <new CUDA dist> -StageRoot .\release-stage\v0.8.6-r2
+git clone --branch update-feed --single-branch https://github.com/rla850430-del/manga-screen-translator-nvidia.git feed-nvidia
+.\publish-repository-update.ps1 -Edition cuda -Python .\.venv\Scripts\python.exe -FeedCheckout .\feed-nvidia -Previous <old NVIDIA stage> -Build <new NVIDIA dist> -StageRoot .\release-stage\v0.8.7-r2-cuda
 ```
 
-Review and verify the staged feed changes, then commit and push the feed branch (or use `-Publish`). The manifest selects exact base revisions and editions. Patches are split into 50 MiB chunks and verified by SHA-256 after joining. Identical patch payloads are content-addressed; differing edition binaries receive separate patches. Retain previous canonical stages to generate and test patches. Historical routes remain available and downgrades or mismatched bases are rejected.
+The script refuses a checkout of another edition's repository. `-LegacyFeed` allows this repository's feed for another edition; use it only for the one patch that moves apps released before the split (v0.8.6 and older, which read this repository's feed) to v0.8.7. Review and verify the staged feed changes, then commit and push the feed branch (or use `-Publish`). The manifest selects exact base revisions and editions. Patches are split into 50 MiB chunks and verified by SHA-256 after joining. Identical patch payloads are content-addressed; differing edition binaries receive separate patches. Retain previous canonical stages to generate and test patches. Historical routes remain available and downgrades or mismatched bases are rejected.
