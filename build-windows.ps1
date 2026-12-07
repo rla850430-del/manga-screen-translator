@@ -111,7 +111,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScri
 New-Item -ItemType Directory -Path (Join-Path $app 'docs') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/USER_GUIDE.md'), (Join-Path $PSScriptRoot 'docs/USER_GUIDE.en.md') -Destination (Join-Path $app 'docs')
 if ($Edition -eq "rocm") {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/AMD_ROCM_TEST.md') -Destination (Join-Path $app 'docs')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/AMD_ROCM.md') -Destination (Join-Path $app 'docs')
 }
 # Manga OCR opens an example image at startup. Ship a synthetic warm-up image.
 $example = Join-Path $app '_internal/manga_ocr/assets/example.jpg'
