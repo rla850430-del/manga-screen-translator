@@ -11,17 +11,18 @@
 #if Edition == "cuda"
   ; Kept as before: a new name would leave the old desktop shortcut behind.
   #define EditionName "NVIDIA CUDA"
-  #define EditionSuffix "nvidia-cuda"
+  #define InstallFolder "MangaScreenTranslator-nvidia-cuda"
   #define AppId "MangaScreenTranslator-CUDA"
   #define Repository "manga-screen-translator-nvidia"
 #elif Edition == "rocm"
   #define EditionName "AMD ROCm"
-  #define EditionSuffix "amd-rocm"
+  ; Short: the ROCm runtime has 174-character paths and Windows stops at 260.
+  #define InstallFolder "MST-AMD-ROCm"
   #define AppId "MangaScreenTranslator-ROCm"
   #define Repository "manga-screen-translator-amd-rocm"
 #else
   #define EditionName "Standard"
-  #define EditionSuffix "standard"
+  #define InstallFolder "MangaScreenTranslator-standard"
   #define AppId "MangaScreenTranslator-Standard"
   #define Repository "manga-screen-translator"
 #endif
@@ -32,7 +33,7 @@ AppName=Manga Screen Translator ({#EditionName})
 AppVersion={#Version}
 AppPublisher=Manga Screen Translator
 AppPublisherURL=https://github.com/rla850430-del/{#Repository}
-DefaultDirName={localappdata}\Programs\MangaScreenTranslator-{#EditionSuffix}
+DefaultDirName={localappdata}\Programs\{#InstallFolder}
 DefaultGroupName=Manga Screen Translator ({#EditionName})
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
