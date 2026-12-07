@@ -4,7 +4,10 @@
 
 Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원문 위치에 표시하는 데스크톱 앱입니다.
 
-- [Windows x64 v0.8.6 다운로드](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.6)
+- Windows x64 다운로드 (v0.8.7부터 배포판마다 저장소가 다릅니다)
+  - [Standard (기본판)](https://github.com/rla850430-del/manga-screen-translator/releases/latest)
+  - [NVIDIA판](https://github.com/rla850430-del/manga-screen-translator-nvidia/releases/latest)
+  - [AMD ROCm판](https://github.com/rla850430-del/manga-screen-translator-amd-rocm/releases/latest)
 - [한국어 사용 설명서](docs/USER_GUIDE.md)
 - [개발자 가이드 및 OCR/번역 엔진 확장 방법](docs/DEVELOPMENT.md)
 
@@ -14,18 +17,19 @@ Windows 창이나 화면 영역에서 글자를 인식하고, 번역문을 원�
 
 ## 설치형 및 포터블
 
-- **설치형 (권장)**: Standard는 setup.exe 하나, CUDA는 setup.exe와 모든 setup-N.bin 파일을 같은 폴더에 내려받아 EXE를 실행하세요.
-- **포터블**: 기존 ZIP 방식도 제공됩니다. CUDA ZIP은 두 파일을 같은 위치에 풉니다.
+- **설치형 (권장)**: Standard는 setup.exe 하나, NVIDIA판과 AMD ROCm판은 setup.exe와 모든 setup-N.bin 파일을 같은 폴더에 내려받아 EXE를 실행하세요.
+- **포터블**: ZIP 방식도 제공됩니다. 여러 part로 나뉜 ZIP은 모두 같은 위치에 풉니다. AMD ROCm판은 `C:\MST`처럼 짧은 경로에 푸세요.
 - 앱 실행 시 새 버전을 확인해 버전 옆에 알림을 표시합니다. 호환되는 증분 업데이트가 출시되면 변경 파일만 적용할 수 있고, 없으면 전체 설치판 또는 ZIP을 안내합니다.
 
 ## Windows 배포판 선택
 
 | 배포판 | 권장 환경 | OCR 실행 방식 |
 | --- | --- | --- |
-| **기본판** | AMD 사용자 권장. NVIDIA·Intel PC에서도 사용 가능 | 지원 GPU에서 일본어 만화와 일반 화면의 OCR은 DirectML로 가속할 수 있습니다. CPU는 기존 OCR 경로를 사용합니다. |
-| **NVIDIA CUDA판** | 일본어 만화 OCR을 NVIDIA GPU로 가속하려는 사용자 | 호환 NVIDIA 드라이버가 필요합니다. 배포판에 CUDA 런타임이 포함됩니다. |
+| **Standard (기본판)** | 어느 PC나. ROCm을 지원하지 않는 AMD·Intel GPU 사용자 권장 | 지원 GPU에서 일본어 만화와 일반 화면의 OCR은 DirectML로 가속할 수 있습니다. CPU는 기존 OCR 경로를 사용합니다. |
+| **NVIDIA판** | 일본어 만화 OCR을 NVIDIA GPU로 가속하려는 사용자 | 호환 NVIDIA 드라이버가 필요합니다. 배포판에 CUDA 런타임이 포함됩니다. |
+| **AMD ROCm판** | AMD Radeon RX 6000(RDNA 2) 이후 GPU 사용자 | 일본어 만화 OCR, 글자 감지, 배경 복원, GGUF 번역을 ROCm으로 가속합니다. [AMD ROCm판 안내](docs/AMD_ROCM.md) |
 
-기본판은 ZIP 하나를 풉니다. NVIDIA CUDA판은 `part1`과 `part2` ZIP을 모두 받아 같은 위치에 풀고, 합쳐진 폴더에서 실행합니다.
+각 배포판은 자기 저장소에서 업데이트를 받습니다. 앱의 버전 표시에 마우스를 올리면 어느 저장소에서 확인하는지 보입니다.
 
 ## Windows에서 실행
 
@@ -72,7 +76,10 @@ Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulk
 
 A Windows desktop app that recognizes text in a selected window or screen region and overlays the translation in place.
 
-- [Download v0.8.6 for Windows x64](https://github.com/rla850430-del/manga-screen-translator/releases/tag/v0.8.6)
+- Download for Windows x64 (each edition has its own repository from v0.8.7)
+  - [Standard](https://github.com/rla850430-del/manga-screen-translator/releases/latest)
+  - [NVIDIA](https://github.com/rla850430-del/manga-screen-translator-nvidia/releases/latest)
+  - [AMD ROCm](https://github.com/rla850430-del/manga-screen-translator-amd-rocm/releases/latest)
 - [English user guide](docs/USER_GUIDE.en.md)
 - [Developer guide and OCR/translation extension points](docs/DEVELOPMENT.en.md)
 
@@ -82,16 +89,17 @@ Choose a preset, target, translation engine and model in Basic mode. Advanced mo
 
 ## Installer and portable packages
 
-Use the single Standard setup EXE, or download the CUDA setup EXE and all matching setup-N.bin data files into one folder. Portable ZIPs remain available. On launch, the app quietly checks for a newer release; compatible incremental updates can be applied on request.
+Use the single Standard setup EXE, or download the NVIDIA or AMD ROCm setup EXE and all matching setup-N.bin data files into one folder. Portable ZIPs remain available; extract every part into the same folder, and keep the AMD ROCm folder short (for example `C:\MST`). On launch, the app quietly checks for a newer release; compatible incremental updates can be applied on request.
 
 ## Choose a Windows edition
 
 | Edition | Hardware | OCR acceleration |
 | --- | --- | --- |
-| **Standard** | Recommended for AMD. Also works on NVIDIA and Intel PCs. | DirectML can accelerate Japanese comic and general-screen OCR on supported GPUs. CPU uses the legacy OCR path. |
-| **NVIDIA CUDA** | For NVIDIA users who want GPU acceleration for Japanese comic OCR. | Requires a compatible NVIDIA driver. The package includes the CUDA runtime. |
+| **Standard** | Any PC. Recommended for AMD and Intel GPUs without ROCm support. | DirectML can accelerate Japanese comic and general-screen OCR on supported GPUs. CPU uses the legacy OCR path. |
+| **NVIDIA** | For NVIDIA users who want GPU acceleration for Japanese comic OCR. | Requires a compatible NVIDIA driver. The package includes the CUDA runtime. |
+| **AMD ROCm** | AMD Radeon RX 6000 (RDNA 2) and newer GPUs. | Japanese comic OCR, text detection, background restoration and GGUF translation run on ROCm. See the [AMD ROCm guide](docs/AMD_ROCM.md). |
 
-Extract the Standard ZIP to a folder. For the NVIDIA CUDA edition, extract both ZIPs into the same location. Run `MangaScreenTranslator.exe` from the extracted folder.
+Each edition updates from its own repository. Hover over the version label in the app to see which one it checks.
 
 ## Set up translation
 
