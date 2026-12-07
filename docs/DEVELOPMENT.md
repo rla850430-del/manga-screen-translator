@@ -169,7 +169,7 @@ CUDA 환경에서는 `-Edition cuda`, AMD ROCm 환경에서는 `-Edition rocm`�
 .\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.7-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
-- `--stage`는 새로 만들 별도 폴더입니다. 정규화와 검증을 거친 동일 배포 트리에서 포터블 ZIP과 설치형을 생성합니다.
+- `--stage`는 새로 만들 별도 폴더입니다. AMD ROCm은 내부 파일 경로가 최대 174자라서, 인노셋업이 경로 길이 제한(260자)에 걸리지 않도록 짧은 경로(예: `D:\rel\rocm`)를 쓰세요. 정규화와 검증을 거친 동일 배포 트리에서 포터블 ZIP과 설치형을 생성합니다.
 - `--previous-build <경로>`로 이전 공개 버전의 동일 배포판 트리를 지정하면 변경 파일만 포함한 증분 ZIP도 생성합니다.
 - 판마다 배포 저장소가 따로 있습니다(`app/editions.py`). Standard는 이 저장소, NVIDIA는 `manga-screen-translator-nvidia`, AMD ROCm은 `manga-screen-translator-amd-rocm`입니다. 파일 이름은 판 이름으로 시작합니다(예: `MangaScreenTranslator-NVIDIA-v0.8.7-windows-x64-setup.exe`).
 - GPU 판은 GitHub 파일 크기 제한에 맞춰 나눕니다(설치형 `setup.exe` + `setup-N.bin`, 포터블 `portable-partN.zip`, 필요한 만큼). 반복 가능한 `--previous-zip <경로>`로 이전 ZIP의 크기 정보를 활용할 수 있습니다.

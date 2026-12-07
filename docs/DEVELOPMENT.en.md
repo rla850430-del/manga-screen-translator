@@ -171,7 +171,7 @@ Full Windows packaging, including an installer (adjust compiler path):
 .\.venv\Scripts\python.exe -m deployment.package_release .\dist\MangaScreenTranslator .\artifacts --stage .\release-stage\v0.8.7-standard --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
-- `--stage` must be a new, separate directory; one verified, normalized tree is used by the portable and installer packages.
+- `--stage` must be a new, separate directory (keep it short for AMD ROCm: its internal paths reach 174 characters and Inno Setup cannot read paths over 260); one verified, normalized tree is used by the portable and installer packages.
 - Add `--previous-build <path>` to generate an incremental ZIP against an actual previously published tree of the same edition.
 - Each edition is published from its own repository (`app/editions.py`): Standard from this repository, NVIDIA from `manga-screen-translator-nvidia`, AMD ROCm from `manga-screen-translator-amd-rocm`. File names start with the edition, e.g. `MangaScreenTranslator-NVIDIA-v0.8.7-windows-x64-setup.exe`.
 - GPU editions are split below the GitHub asset-size limit (installer `setup.exe` + `setup-N.bin`, portable `portable-partN.zip`, as many parts as needed). Repeat `--previous-zip <path>` to reuse earlier compressed-size information.

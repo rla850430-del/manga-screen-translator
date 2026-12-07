@@ -36,7 +36,9 @@ def compile_installer(stage: Path, output: Path, iscc: Path) -> list[Path]:
             str(iscc.resolve()),
             f"/DEdition={edition}",
             f"/DVersion={version[1:]}",
-            f"/DAppSource={stage.resolve()}",
+            # absolute(), not resolve(): keep a short alias (subst drive) the caller chose.
+            # ISCC cannot read files past 260 characters, and ROCm adds 174-character paths.
+            f"/DAppSource={stage.absolute()}",
             f"/DOutputDir={temporary}",
             f"/DOutputBase={basename}",
             f"/DIconFile={ROOT / 'assets/app-icon.ico'}",
