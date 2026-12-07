@@ -101,7 +101,7 @@ class ReleasePackagingTests(unittest.TestCase):
             stage = root / "after"
             assets = package_release(after, root / "output", stage, previous_build=before)
             self.assertEqual(len(assets), 2)
-            patch_path = next(path for path in assets if path.name.endswith("-update.zip"))
+            patch_path = next(path for path in assets if "-update-from-" in path.name)
             # Copying here avoids modifying the retained canonical baseline.
             installed = root / "installed"
             for name, source in validate_tree(before).items():

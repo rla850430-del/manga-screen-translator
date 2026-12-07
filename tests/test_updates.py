@@ -21,12 +21,53 @@ class UpdateTests(unittest.TestCase):
     @patch("app.updates.APP_REVISION", 1)
     def test_matching_asset_and_notice(self):
         tag="v0.8.4"
-        p=f"MangaScreenTranslator-{tag}-from-v0.8.3-windows-x64-standard-update.zip"
+        p=f"MangaScreenTranslator-Standard-{tag}-windows-x64-update-from-v0.8.3.zip"
         release={"tag_name":tag,"assets":[{"name":p,"state":"uploaded","digest":"sha256:"+"a"*64,"size":100},
-                {"name":f"MangaScreenTranslator-{tag}-windows-x64-nvidia-cuda-setup-1.bin","state":"uploaded"}]}
-        self.assertIn("cuda_data_1", available_update(release)[1])
+                {"name":f"MangaScreenTranslator-NVIDIA-{tag}-windows-x64-setup-1.bin","state":"uploaded"}]}
+        self.assertIn("setup_data_01", available_update(release,"cuda")[1])
         self.assertEqual(incremental_asset(release,tag,"standard")[1],"a"*64)
         self.assertIsNone(incremental_asset(release,tag,"cuda"))
+
+    @patch("app.updates.APP_VERSION", "0.8.6")
+    def test_each_edition_sees_only_its_own_files_and_repository(self):
+        tag="v0.8.7"
+        names=[f"MangaScreenTranslator-{e}-{tag}-windows-x64-{kind}"
+               for e in ("Standard","NVIDIA","AMD-ROCm")
+               for kind in ("setup.exe","setup-1.bin","setup-2.bin","portable.zip","portable-part2.zip")]
+        release={"tag_name":tag,"assets":[{"name":n,"state":"uploaded"} for n in names]}
+        for edition,marker in (("standard","Standard"),("cuda","NVIDIA"),("rocm","AMD-ROCm")):
+            urls=available_update(release,edition)[1]
+            self.assertEqual(set(urls),{"setup","setup_data_01","setup_data_02","portable_01","portable_02"})
+            self.assertTrue(all(f"/MangaScreenTranslator-{marker}-" in u for u in urls.values()))
+        self.assertIn("/manga-screen-translator/releases/",available_update(release,"standard")[1]["setup"])
+        self.assertIn("/manga-screen-translator-nvidia/releases/",available_update(release,"cuda")[1]["setup"])
+        self.assertIn("/manga-screen-translator-amd-rocm/releases/",available_update(release,"rocm")[1]["setup"])
+        with self.assertRaises(ValueError):
+            available_update(release,"vulkan")
+
+    @patch("app.updates.APP_VERSION", "0.8.5")
+    def test_pre_split_names_are_not_offered(self):
+        # Pre-0.8.7 apps look for "...-v0.8.7-windows-x64-standard-setup.exe"; the split
+        # releases must not match that, so an old CUDA app never offers the Standard installer.
+        from app.editions import lookup
+        tag="v0.8.7"
+        name=lookup("standard").setup_name(tag)
+        self.assertNotEqual(name,f"MangaScreenTranslator-{tag}-windows-x64-standard-setup.exe")
+        legacy={"tag_name":tag,"assets":[{"name":f"MangaScreenTranslator-{tag}-windows-x64-standard-setup.exe","state":"uploaded"}]}
+        self.assertEqual(available_update(legacy,"standard"),(tag,{}))
+
+    def test_helper_accepts_rocm_and_keeps_edition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); old=root/"old"; new=root/"new"; other=root/"other"
+            self.make_bundle(old,"v0.8.7","rocm");self.make_bundle(new,"v0.8.8","rocm")
+            self.make_bundle(other,"v0.8.8","cuda")
+            (old/"_internal/a.dll").write_bytes(b"old");(new/"_internal/a.dll").write_bytes(b"new")
+            (other/"_internal/a.dll").write_bytes(b"new")
+            with self.assertRaises(ValueError):
+                create_update(old,other,root/"bad")  # never across editions
+            package=create_update(old,new,root/"out")
+            apply_update(old,package,digest(package),"v0.8.8")
+            self.assertEqual(json.loads((old/"release-info.json").read_text()),{"version":"v0.8.8","edition":"rocm"})
 
     def test_patch_replaces_adds_deletes_and_preserves_user_data(self):
         with tempfile.TemporaryDirectory() as tmp:

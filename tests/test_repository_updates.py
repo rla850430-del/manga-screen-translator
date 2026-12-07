@@ -42,6 +42,19 @@ class RepositoryUpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apply_update(old, package, entry["sha256"], entry["target"])
 
+    def test_feed_urls_follow_edition_repository_and_product(self):
+        sha = "b" * 64
+        entry = dict(base="v0.8.6-r1", target="v0.8.6-r2", edition="rocm",
+                     sha256=sha, size=100, parts=[f"packages/{sha}.part00"])
+        feed = {"schema": 1, "updates": [entry]}
+        with patch("app.updates.APP_VERSION", "0.8.6"):
+            urls = repository_update(feed, "rocm", 1)[1][0]
+            self.assertTrue(urls[0].startswith(
+                "https://raw.githubusercontent.com/rla850430-del/manga-screen-translator-amd-rocm/update-feed/"))
+            self.assertIsNone(repository_update(feed, "cuda", 1))
+            entry["product"] = "lite"  # another product's patch is never applied to the main app
+            self.assertIsNone(repository_update(feed, "rocm", 1))
+
     def test_rejects_malformed_and_external_part_paths(self):
         sha = "a" * 64
         entry = dict(base="v0.8.6-r1", target="v0.8.6-r2", edition="standard",

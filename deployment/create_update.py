@@ -12,6 +12,7 @@ if __package__ in (None, ""):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.editions import DEFAULT_PRODUCT, lookup
 from deployment.release_bundle import COMPRESSION_LEVEL, PORTABLE_LIMIT, is_private_file
 from deployment.update_helper import digest, read_marker, read_revision, version_key, safe_path
 
@@ -55,15 +56,14 @@ def create_update(old: Path, new: Path, output: Path) -> Path:
         for name in sorted(set(before) | set(after))
         if before.get(name) != after.get(name)
     ]
-    edition = "standard" if new_info["edition"] == "standard" else "nvidia-cuda"
+    product = new_info.get("product", DEFAULT_PRODUCT)
+    if product != old_info.get("product", DEFAULT_PRODUCT):
+        raise ValueError("Updates need an older version of the same product.")
     new_label, old_label = new_info["version"], old_info["version"]
     if new_label == old_label:
         new_label += f"-r{new_revision}"
         old_label += f"-r{old_revision}"
-    filename = (
-        f"MangaScreenTranslator-{new_label}-from-{old_label}"
-        f"-windows-x64-{edition}-update.zip"
-    )
+    filename = lookup(new_info["edition"], product).update_name(new_label, old_label)
     manifest = {
         "base": old_info["version"],
         "target": new_info["version"],
@@ -72,6 +72,8 @@ def create_update(old: Path, new: Path, output: Path) -> Path:
         "target_revision": new_revision,
         "files": entries,
     }
+    if product != DEFAULT_PRODUCT:
+        manifest["product"] = product  # main-app manifests stay readable by pre-0.8.7 helpers
     output.mkdir(parents=True, exist_ok=True)
     path = output / filename
     with tempfile.TemporaryDirectory(prefix=".mst-delta-", dir=output) as temporary:

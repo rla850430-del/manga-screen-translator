@@ -38,10 +38,17 @@ def safe_path(root: Path, value: str) -> Path:
     return result
 
 
+# Kept in step with app/editions.py. This helper runs as its own small executable, so it
+# does not import the app package. The helper that applies an update is the one already
+# installed, so older helpers (standard/cuda only, no "product") must keep accepting the
+# markers that new builds of those editions write: main-app markers stay {"version", "edition"}.
+EDITIONS = {"main": ("standard", "cuda", "rocm")}
+
+
 def read_marker(root: Path) -> dict:
     value = json.loads((root / MARKER).read_text(encoding="utf-8"))
     if (not VERSION.fullmatch(value.get("version", ""))
-            or value.get("edition") not in ("standard", "cuda")):
+            or value.get("edition") not in EDITIONS.get(value.get("product", "main"), ())):
         raise ValueError("Invalid installed release information.")
     return value
 
@@ -77,6 +84,7 @@ def apply_update(root: Path, archive: Path, expected_sha: str, target_version: s
             if type(target_revision) is not int or not 1 <= target_revision <= 999999:
                 raise ValueError("Invalid target revision.")
         if (manifest.get("base") != old["version"] or manifest.get("edition") != old["edition"]
+                or manifest.get("product", "main") != old.get("product", "main")
                 or manifest.get("target") != target_version or not VERSION.fullmatch(target_version)
                 or manifest.get("base_revision", 1) != read_revision(root)
                 or manifest.get("target_revision", 1) != target_revision
@@ -116,7 +124,8 @@ def apply_update(root: Path, archive: Path, expected_sha: str, target_version: s
                         raise ValueError(f"Invalid update file: {name}")
             updated = read_marker(stage) if MARKER in names else old
             updated_revision = read_revision(stage) if REVISION_FILE in names else read_revision(root)
-            if updated != {"version": target_version, "edition": old["edition"]} or updated_revision != target_revision:
+            # Only the version may change; the edition (and product) must stay the same.
+            if updated != {**old, "version": target_version} or updated_revision != target_revision:
                 raise ValueError("Invalid updated release information.")
             # Verify everything before changing files. Move backups onto the same drive.
             changed = []

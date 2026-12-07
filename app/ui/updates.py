@@ -15,29 +15,29 @@ from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QVBoxLa
 
 from app.ui.downloads import UpdateDownloadThread
 from app.updates import (
-    LATEST_RELEASE_API, UPDATE_FEED_URL, repository_update,
-    REPOSITORY,
+    repository_update,
     available_update,
     installed_release,
     incremental_asset,
+    update_edition,
 )
 
 
 class WindowUpdateMixin:
-    """Coordinate a release check, download and restart handoff."""
+    """Coordinate a release check, download and restart handoff.
+
+    Every edition (Standard / NVIDIA / AMD ROCm) asks only its own repository, so the
+    dialog never offers another edition's files.
+    """
 
     def _check_for_updates(self, checked=False, *, manual=True) -> None:
-        from app.embedded_engine import ROCM_BINARY
-        if ROCM_BINARY.is_file():
-            if manual:
-                QMessageBox.information(self, "AMD ROCm Test", "Experimental test build: automatic updates are disabled.")
-            return
         if self._update_reply is not None or self._update_job is not None:
             return
         self._request_update_feed(manual, repository=installed_release() is not None)
 
     def _request_update_feed(self, manual: bool, *, repository: bool) -> None:
-        request = QNetworkRequest(QUrl(UPDATE_FEED_URL if repository else LATEST_RELEASE_API))
+        edition = update_edition()
+        request = QNetworkRequest(QUrl(edition.feed_url if repository else edition.latest_release_api))
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
         request.setRawHeader(b"User-Agent", b"MangaScreenTranslator")
         request.setTransferTimeout(10000)
@@ -84,7 +84,8 @@ class WindowUpdateMixin:
             if reply.error() != QNetworkReply.NetworkError.NoError:
                 raise ValueError("Release request failed.")
             release = json.loads(bytes(reply.readAll()))
-            update = available_update(release)
+            edition = update_edition()
+            update = available_update(release, edition.edition)
         except (ValueError, AttributeError, KeyError, TypeError):
             if manual:
                 QMessageBox.warning(self, self._tr("업데이트 확인"), self._tr("업데이트 정보를 가져오지 못했습니다."))
@@ -104,37 +105,34 @@ class WindowUpdateMixin:
         dialog = QDialog(self)
         dialog.setWindowTitle(self._tr("업데이트 확인"))
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(self._tr("새 버전 {version}을 다운로드할 수 있습니다.").format(version=tag)))
+        layout.addWidget(QLabel(self._tr("새 버전 {version}을 다운로드할 수 있습니다.").format(version=tag)
+                                + f" ({edition.label})"))
         installed = installed_release()
         incremental = incremental_asset(release, tag, installed[1]) if installed else None
         if incremental:
             button = QPushButton(self._tr("변경 파일만 업데이트") + f" ({incremental[2] / 1e6:.1f} MB)")
             button.clicked.connect(dialog.accept)
             layout.addWidget(button)
-        buttons = [
-            ("standard_setup", self._tr("Windows 기본판 설치 파일")),
-            ("cuda_setup", self._tr("NVIDIA CUDA 설치 파일")),
-            ("standard", self._tr("Windows 기본판 포터블 ZIP")),
-            ("cuda1", self._tr("NVIDIA CUDA판 Part 1 다운로드")),
-            ("cuda2", self._tr("NVIDIA CUDA판 Part 2 다운로드")),
-        ]
-        for key in sorted(downloads):
-            if key.startswith("cuda_data_"):
-                buttons.insert(2, (key, self._tr("CUDA 설치 데이터") + " " + key.rsplit("_",1)[1]))
+        data = sorted(key for key in downloads if key.startswith("setup_data_"))
+        portable = sorted(key for key in downloads if key.startswith("portable_"))
+        buttons = [("setup", self._tr("설치 파일"))]
+        buttons += [(key, self._tr("설치 데이터") + f" {int(key.rsplit('_', 1)[1])}") for key in data]
+        buttons += [(key, self._tr("포터블 ZIP") + (f" {int(key.rsplit('_', 1)[1])}" if len(portable) > 1 else ""))
+                    for key in portable]
         for key, title in buttons:
             if key in downloads:
                 button = QPushButton(title)
                 button.clicked.connect(lambda _checked=False, url=downloads[key]: QDesktopServices.openUrl(QUrl(url)))
                 layout.addWidget(button)
-        if "cuda_setup" in downloads:
-            note = QLabel(self._tr("CUDA 설치 파일과 모든 데이터 파일을 같은 폴더에 받은 후 EXE를 실행하세요."))
+        if "setup" in downloads and data:
+            note = QLabel(self._tr("설치 파일과 모든 설치 데이터를 같은 폴더에 받은 후 EXE를 실행하세요."))
             note.setWordWrap(True)
             layout.addWidget(note)
-        if "cuda1" in downloads and "cuda2" in downloads:
-            layout.addWidget(QLabel(self._tr("CUDA판은 두 파일을 받아 같은 폴더에 압축을 푸세요.")))
+        if len(portable) > 1:
+            layout.addWidget(QLabel(self._tr("포터블 ZIP은 모든 파일을 받아 같은 폴더에 압축을 푸세요.")))
         release_page = QPushButton(self._tr("릴리스 페이지 열기"))
         release_page.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{REPOSITORY}/releases/tag/{tag}"))
+            lambda: QDesktopServices.openUrl(QUrl(edition.release_page(tag)))
         )
         layout.addWidget(release_page)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
