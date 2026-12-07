@@ -11,10 +11,10 @@ $ErrorActionPreference = "Stop"
 $Python = (Resolve-Path -LiteralPath $Python).Path
 & $Python -c 'import sys; sys.exit(0 if (3, 12, 1) <= sys.version_info[:3] < (3, 13) else 1)'
 if ($LASTEXITCODE -ne 0) { throw "The Windows build requires Python 3.12.1 or newer within 3.12." }
-& $Python -c 'import sys, torch; sys.exit(0 if bool(torch.version.cuda) == (sys.argv[1] == "cuda") and bool(torch.version.hip) == (sys.argv[1] == "rocm") else 1)' $Edition
+& $Python -c 'import sys, torch; sys.exit(0 if bool(torch.version.cuda) == (sys.argv[1] == ''cuda'') and bool(torch.version.hip) == (sys.argv[1] == ''rocm'') else 1)' $Edition
 if ($LASTEXITCODE -ne 0) { throw "Wrong PyTorch variant for -Edition $Edition. Prepare a matching environment with setup.bat." }
 
-$onnxRuntime = & $Python -c 'import onnxruntime as ort; from pathlib import Path; assert "DmlExecutionProvider" in ort.get_available_providers(); print(Path(ort.__file__).parent)'
+$onnxRuntime = & $Python -c 'import onnxruntime as ort; from pathlib import Path; assert ''DmlExecutionProvider'' in ort.get_available_providers(); print(Path(ort.__file__).parent)'
 if ($LASTEXITCODE -ne 0) { throw "Install onnxruntime-directml before building." }
 
 # Shared pins are also used by setup-source.py. Prepare baseline OCR files in
@@ -29,7 +29,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Could not prepare stock OCR models." }
     $ocrModelNames = & $Python -c 'from deployment.build_assets import STOCK_OCR_MODELS; print(chr(10).join(STOCK_OCR_MODELS))'
     if ($LASTEXITCODE -ne 0) { throw "Could not read stock OCR filenames." }
-    $ocrModelSource = & $Python -c 'from pathlib import Path; import rapidocr; print(Path(rapidocr.__file__).resolve().parent / "models")'
+    $ocrModelSource = & $Python -c 'from pathlib import Path; import rapidocr; print(Path(rapidocr.__file__).resolve().parent / ''models'')'
     if ($LASTEXITCODE -ne 0) { throw "Could not locate stock OCR models." }
 }
 finally { Pop-Location }
@@ -115,7 +115,7 @@ if ($Edition -eq "rocm") {
 }
 # Manga OCR opens an example image at startup. Ship a synthetic warm-up image.
 $example = Join-Path $app '_internal/manga_ocr/assets/example.jpg'
-& $Python -c 'import sys; from PIL import Image, ImageDraw; im = Image.new("RGB", (160, 64), "white"); ImageDraw.Draw(im).text((12, 24), "OCR warm up", fill="black"); im.save(sys.argv[1])' $example
+& $Python -c 'import sys; from PIL import Image, ImageDraw; im = Image.new(''RGB'', (160, 64), ''white''); ImageDraw.Draw(im).text((12, 24), ''OCR warm up'', fill=''black''); im.save(sys.argv[1])' $example
 if ($LASTEXITCODE -ne 0) { throw "Could not prepare the OCR warm-up image" }
 & (Join-Path $PSScriptRoot "copy-licenses.ps1") -Python $Python -AppDirectory $app
 
@@ -126,7 +126,7 @@ foreach ($name in @('LICENSE', 'ThirdPartyNotices.txt')) {
 }
 
 foreach ($package in @('torch', 'torchvision')) {
-    $packageLicenses = & $Python -c 'import sys; from importlib.metadata import distribution; d=distribution(sys.argv[1]); print(chr(10).join(str(d.locate_file(p)) for p in d.files if p.name in ("LICENSE","NOTICE") and ".dist-info/" in str(p)))' $package
+    $packageLicenses = & $Python -c 'import sys; from importlib.metadata import distribution; d=distribution(sys.argv[1]); print(chr(10).join(str(d.locate_file(p)) for p in d.files if p.name in (''LICENSE'',''NOTICE'') and ''.dist-info/'' in str(p)))' $package
     $target = Join-Path $app "licenses/$package"
     New-Item -ItemType Directory -Path $target -Force | Out-Null
     foreach ($license in $packageLicenses) { Copy-Item -LiteralPath $license -Destination $target }
@@ -137,10 +137,10 @@ $updaterCache = Join-Path $BuildDirectory 'updater'
 & $Python -m PyInstaller --noconfirm --windowed --onefile --noupx --name MangaScreenTranslatorUpdater --distpath $app --workpath $updaterCache --specpath $updaterCache (Join-Path $PSScriptRoot 'deployment/update_helper.py')
 if ($LASTEXITCODE -ne 0) { throw "Updater build failed ($LASTEXITCODE)" }
 $revisionLine = (Select-String -Path (Join-Path $PSScriptRoot 'app/updates.py') -Pattern '^APP_REVISION = ([0-9]+)$').Matches[0].Groups[1].Value
-& $Python -c 'import json,sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({"revision":int(sys.argv[2])}), encoding="utf-8")' (Join-Path $app '_internal/update-revision.json') $revisionLine
+& $Python -c 'import json,sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({''revision'':int(sys.argv[2])}), encoding=''utf-8'')' (Join-Path $app '_internal/update-revision.json') $revisionLine
 if ($LASTEXITCODE -ne 0) { throw "Could not write update revision" }
 $versionLine = (Select-String -Path (Join-Path $PSScriptRoot 'app/updates.py') -Pattern '^APP_VERSION = "([^"]+)"$').Matches[0].Groups[1].Value
-& $Python -c 'import json,sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({"version":"v"+sys.argv[2],"edition":sys.argv[3]}), encoding="utf-8")' (Join-Path $app 'release-info.json') $versionLine $Edition
+& $Python -c 'import json,sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({''version'':''v''+sys.argv[2],''edition'':sys.argv[3]}), encoding=''utf-8'')' (Join-Path $app 'release-info.json') $versionLine $Edition
 if ($LASTEXITCODE -ne 0) { throw "Could not write release metadata" }
 
 if ($Edition -eq "rocm") {
