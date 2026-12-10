@@ -258,17 +258,18 @@ class TranslationPipeline:
         if cancelled():
             return None
 
-        if self._is_comic_mode():
+        comic_mode = self._is_comic_mode()
+        if comic_mode:
             recognized = self._recognize_comic(bgr_img, job)
         else:
             recognized = self._recognize_screen(bgr_img, job)
         if recognized is None:
             return None
         mask, blocks, block_filter = recognized
+        if (comic_mode or blocks) and cancelled():
+            return None
         if not blocks:
             return job.result()
-        if cancelled():
-            return None
 
         if self.config.fast_text_overlay:
             return self._compose_text_overlay(bgr_img, blocks, block_filter, job)
@@ -323,7 +324,9 @@ class TranslationPipeline:
                     continue
                 batch = block_filter.filter_recognized(pending)
                 pending.clear()
-                if batch and not job.cancelled():
+                if job.cancelled():
+                    return None
+                if batch:
                     recognized.extend(batch)
                     job.submit_translation(lambda items: self._translate(items, job.cancelled), batch)
             blocks = recognized

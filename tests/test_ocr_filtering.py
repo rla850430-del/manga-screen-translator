@@ -1,5 +1,6 @@
 """Frame-local false-positive and duplicate suppression regression tests."""
 import unittest
+from threading import Event
 from unittest.mock import Mock
 
 import numpy as np
@@ -8,7 +9,7 @@ from app.config import AppConfig, DETECTION_MODES, SOURCE_LANGUAGES
 from app.ocr.common import DetectedBlock
 from app.ocr.factory import OCRFactory
 from app.ocr.filtering import FrameOCRFilter, estimate_glyph_size
-from app.pipeline import TranslationPipeline
+from app.pipeline import COMIC_OCR_BATCH, TranslationPipeline
 
 
 def polygon(box):
@@ -207,6 +208,54 @@ class FilteringTests(unittest.TestCase):
 
 
 class PipelineFilteringTests(unittest.TestCase):
+    def test_comic_cancellation_during_final_batch_of_one_group(self):
+        self._check_comic_group(cancel_during_final_batch=True)
+
+    def test_comic_one_group_returns_results_after_final_batch(self):
+        self._check_comic_group(cancel_during_final_batch=False)
+
+    def _check_comic_group(self, *, cancel_during_final_batch):
+        frame = np.full((40 * COMIC_OCR_BATCH, 160, 3), 255, dtype=np.uint8)
+        mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        blocks = [block((10, 40 * i, 130, 40 * i + 20), f"synthetic entry {i}")
+                  for i in range(COMIC_OCR_BATCH)]
+        blocks.append(block(blocks[0].xyxy, blocks[0].text))
+        self.assertEqual(FrameOCRFilter(blocks).recognition_group_ends(blocks, COMIC_OCR_BATCH),
+                         [len(blocks)])
+
+        cancelled = Event()
+
+        def recognize(_frame, batch):
+            if cancel_during_final_batch and batch[-1] is blocks[-1]:
+                cancelled.set()
+            return batch
+
+        detector = Mock()
+        detector.detect.return_value = (mask, blocks)
+        recognizer = Mock()
+        recognizer.recognize_blocks.side_effect = recognize
+        recognizer.get_comic_timings.return_value = {}
+        translator = Mock()
+        translator.translate_batch.side_effect = lambda texts: [f"translated {text}" for text in texts]
+        pipeline = TranslationPipeline(
+            AppConfig(embedded_local=False, source_language=SOURCE_LANGUAGES[1],
+                      detection_mode=DETECTION_MODES[0], ocr_compute="cpu", fast_text_overlay=True),
+            ocr_factory=OCRFactory(detector=lambda **kw: detector, manga=lambda **kw: recognizer),
+            translation_factory=lambda _: (translator, None),
+        )
+        self.addCleanup(pipeline.close)
+
+        result = pipeline.process_frame(frame, cancelled.is_set)
+
+        self.assertEqual(recognizer.recognize_blocks.call_count, 2)
+        if cancel_during_final_batch:
+            self.assertIsNone(result)
+            translator.translate_batch.assert_not_called()
+        else:
+            expected = [item.text for item in blocks[:-1]]
+            self.assertEqual([item.source_text for item in result.blocks], expected)
+            translator.translate_batch.assert_called_once_with(expected)
+
     def test_comic_and_general_pipeline_filter_before_and_after_translation(self):
         frame = np.full((480, 640, 3), 255, dtype=np.uint8)
         mask = np.zeros(frame.shape[:2], dtype=np.uint8)
