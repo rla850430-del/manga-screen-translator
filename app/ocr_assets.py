@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 import tempfile
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +28,16 @@ HAYAI_ONNX_FILES = {
 HAYAI_DML_PATCHES = {
     "hayai_prefill_fp16.onnx": (134, "f9b32992d69c90da15adf71c5320fef71cb685cc4b6e99370f5543fcd6cf6d8a"),
     "hayai_decode_fp16.onnx": (108, "804889d1a76b55a9ed26f14a5ca4115358988fff1c12cfe616227d7c10a85c38"),
+}
+# DirectML fp16 decoding repeated text on many boxes, so DirectML runs the patched graphs
+# widened to fp32 (same weights, fp32 arithmetic). Bump the version when the derivation changes.
+HAYAI_DML_VERSION = "fp32-v1"
+HAYAI_DML_LEGACY_FOLDERS = ("hayai-directml-fp16",)
+HAYAI_DML_FP32 = {
+    "hayai_prefill_fp16.onnx": ("hayai_prefill.onnx", 605565999,
+                                "15b13095a3438b057808dcbafef1f6f5f55c7e2be52706a4bd36ea75751cccdf"),
+    "hayai_decode_fp16.onnx": ("hayai_decode.onnx", 248759115,
+                               "e5ed984db7ce3fd650e0df0ee9443b3d9c8030b0826bfb5c1456f21b7a6fe198"),
 }
 HAYAI_FILES = {
     "config.json": (540, "e5cf0e59b888ef29155edb40b28f42184b1e22523fca3b38ba62261e743cb91b"),
@@ -102,7 +113,7 @@ def ensure_ocr_assets(
     return folder
 
 
-def _patch_hayai_directml(source: Path, target: Path, expected_changes: int) -> None:
+def _patch_hayai_directml(model, expected_changes: int) -> None:
     """Work around DirectML Reshape(allowzero=1, shape contains -1).
 
     A shape containing -1 may not contain a literal zero according to ONNX,
@@ -112,7 +123,6 @@ def _patch_hayai_directml(source: Path, target: Path, expected_changes: int) -> 
     import onnx
     from onnx import numpy_helper
 
-    model = onnx.load(str(source), load_external_data=False)
     initializers = {
         value.name: numpy_helper.to_array(value)
         for value in model.graph.initializer
@@ -137,48 +147,100 @@ def _patch_hayai_directml(source: Path, target: Path, expected_changes: int) -> 
                     changed += 1
     if changed != expected_changes:
         raise RuntimeError(f"Unexpected Hayai ONNX graph: {changed} reshape changes")
-    onnx.save(model, str(target))
+
+
+def _widen_hayai_fp32(graph) -> None:
+    """Turn every fp16 weight, type and Cast in the graph (and subgraphs) into fp32."""
+    import numpy as np
+    import onnx
+    from onnx import TensorProto, numpy_helper
+
+    def widen_tensor(tensor):
+        if tensor.data_type == TensorProto.FLOAT16:
+            tensor.CopyFrom(numpy_helper.from_array(numpy_helper.to_array(tensor).astype(np.float32), tensor.name))
+
+    for tensor in graph.initializer:
+        widen_tensor(tensor)
+    for value in [*graph.input, *graph.output, *graph.value_info]:
+        if value.type.HasField("tensor_type") and value.type.tensor_type.elem_type == TensorProto.FLOAT16:
+            value.type.tensor_type.elem_type = TensorProto.FLOAT
+    for node in graph.node:
+        for attribute in node.attribute:
+            if node.op_type == "Cast" and attribute.name == "to" and attribute.i == TensorProto.FLOAT16:
+                attribute.i = TensorProto.FLOAT
+            if attribute.type == onnx.AttributeProto.TENSOR:
+                widen_tensor(attribute.t)
+            if attribute.type == onnx.AttributeProto.GRAPH:
+                _widen_hayai_fp32(attribute.g)
+            for subgraph in attribute.graphs:
+                _widen_hayai_fp32(subgraph)
 
 
 def ensure_hayai_directml_assets(progress=lambda percent: None, cancelled=lambda: False) -> Path:
-    """Download pinned upstream ONNX data and cache only the compatible derived graphs."""
-    folder = OCR_MODEL_DIR / "hayai-directml-fp16"
+    """Prepare the versioned fp32 DirectML graphs from pinned upstream data.
+
+    An earlier fp16 cache is reused when it verifies, so existing installs convert without
+    downloading the large graphs again. It is kept, because an older app version may share
+    the settings folder. Each finished file stays, so a retry continues with the rest.
+    """
+    folder = OCR_MODEL_DIR / f"hayai-directml-{HAYAI_DML_VERSION}"
+    legacy = [OCR_MODEL_DIR / name for name in HAYAI_DML_LEGACY_FOLDERS]
     folder.mkdir(parents=True, exist_ok=True)
     pending = []
     for name, (size, digest) in HAYAI_ONNX_FILES.items():
-        patched = HAYAI_DML_PATCHES.get(name)
-        final = {"bytes": size, "sha256": patched[1] if patched else digest}
-        if not _ready(folder / name, final):
+        if cancelled():
+            raise OCRPreparationCancelled()
+        derived = HAYAI_DML_FP32.get(name)
+        target = derived[0] if derived else name
+        final = {"bytes": derived[1], "sha256": derived[2]} if derived else {"bytes": size, "sha256": digest}
+        if not _ready(folder / target, final):
             original = {"url": f"{HAYAI_ONNX_BASE_URL}/{name}", "bytes": size, "sha256": digest}
-            pending.append((name, original, final, patched))
-    total = sum(original["bytes"] for _, original, _, _ in pending)
+            pending.append((name, target, original, final))
+    total = sum(original["bytes"] for _, _, original, _ in pending)
     completed = 0
-    for name, original, final, patched in pending:
+    for name, target, original, final in pending:
         if cancelled():
             raise OCRPreparationCancelled()
         size = original["bytes"]
-        report = lambda value: progress((completed * 100 + size * value) // max(1, total))
-        if patched:
-            with tempfile.TemporaryDirectory(dir=folder) as temp:
-                temp = Path(temp)
-                downloaded = temp / "upstream.onnx"
-                result = temp / "compatible.onnx"
-                download_verified_model_file(original, downloaded, report, cancelled)
+        # 100% is sent only after the last file is in place; patching and conversion follow a download.
+        report = lambda value: progress(min(99, (completed * 100 + size * value) // max(1, total)))
+        patched = HAYAI_DML_PATCHES.get(name)
+        previous = {"bytes": size, "sha256": patched[1] if patched else original["sha256"]}
+        cached = next((old / name for old in legacy if _ready(old / name, previous)), None)
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            result = Path(temp) / "result"
+            if name in HAYAI_DML_FP32:
+                import onnx
+
+                if cached is not None:
+                    model = onnx.load(str(cached), load_external_data=False)
+                else:
+                    downloaded = Path(temp) / "upstream.onnx"
+                    download_verified_model_file(original, downloaded, report, cancelled)
+                    if cancelled():
+                        raise OCRPreparationCancelled()
+                    model = onnx.load(str(downloaded), load_external_data=False)
+                    _patch_hayai_directml(model, patched[0])
+                    downloaded.unlink()
                 if cancelled():
                     raise OCRPreparationCancelled()
-                _patch_hayai_directml(downloaded, result, patched[0])
+                _widen_hayai_fp32(model.graph)
                 if cancelled():
                     raise OCRPreparationCancelled()
-                if not _ready(result, final):
-                    raise RuntimeError(f"Hayai DirectML model integrity check failed: {name}")
-                result.replace(folder / name)
-        else:
-            download_verified_model_file(original, folder / name, report, cancelled)
-        if cancelled():
-            raise OCRPreparationCancelled()
-        if not _ready(folder / name, final):
-            raise RuntimeError(f"Hayai DirectML asset integrity check failed: {name}")
+                onnx.save(model, str(result))
+                del model
+            elif cached is not None:
+                shutil.copyfile(cached, result)
+            else:
+                download_verified_model_file(original, result, report, cancelled)
+            if cancelled():
+                raise OCRPreparationCancelled()
+            if not _ready(result, final):
+                raise RuntimeError(f"Hayai DirectML asset integrity check failed: {target}")
+            result.replace(folder / target)
         completed += size
+        progress(min(99, completed * 100 // max(1, total)))
     if cancelled():
         raise OCRPreparationCancelled()
+    progress(100)
     return folder

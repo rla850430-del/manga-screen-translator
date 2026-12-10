@@ -92,6 +92,58 @@ class OCRUpgradeTests(unittest.TestCase):
             with self.assertRaises(OCRPreparationCancelled):
                 ensure_ocr_assets("test", cancelled=lambda: True)
 
+    def test_directml_hayai_converts_old_fp16_cache_to_fp32_without_download(self):
+        import numpy as np
+        import onnx
+        from onnx import TensorProto, helper, numpy_helper
+        from app import ocr_assets
+
+        weight = numpy_helper.from_array(np.array([1.5, -2.25], dtype=np.float16), "w")
+        graph = helper.make_graph(
+            [helper.make_node("Cast", ["x"], ["x16"], to=TensorProto.FLOAT16),
+             helper.make_node("Add", ["x16", "w"], ["y"])],
+            "tiny", [helper.make_tensor_value_info("x", TensorProto.FLOAT, [2])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT16, [2])], [weight],
+        )
+        old_bytes = helper.make_model(graph).SerializeToString()
+        expected = onnx.load_from_string(old_bytes)
+        ocr_assets._widen_hayai_fp32(expected.graph)
+        new_bytes = expected.SerializeToString()
+        tokenizer = b"{}"
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("app.ocr_assets.OCR_MODEL_DIR", Path(tmp)), \
+                patch("app.ocr_assets.HAYAI_ONNX_FILES", {
+                    "tokenizer.json": (2, sha(tokenizer)), "hayai_prefill_fp16.onnx": (len(old_bytes), "upstream")}), \
+                patch("app.ocr_assets.HAYAI_DML_PATCHES", {"hayai_prefill_fp16.onnx": (0, sha(old_bytes))}), \
+                patch("app.ocr_assets.download_verified_model_file") as download:
+            old = Path(tmp) / "hayai-directml-fp16"
+            old.mkdir()
+            (old / "hayai_prefill_fp16.onnx").write_bytes(old_bytes)
+            (old / "tokenizer.json").write_bytes(tokenizer)
+            # A conversion whose result does not match the pinned hash is refused; finished files stay.
+            with patch("app.ocr_assets.HAYAI_DML_FP32", {
+                    "hayai_prefill_fp16.onnx": ("hayai_prefill.onnx", len(new_bytes), "0" * 64)}), \
+                    self.assertRaises(RuntimeError):
+                ocr_assets.ensure_hayai_directml_assets()
+            folder = Path(tmp) / "hayai-directml-fp32-v1"
+            self.assertTrue((folder / "tokenizer.json").exists())
+            self.assertFalse((folder / "hayai_prefill.onnx").exists())
+            progress = Mock()
+            with patch("app.ocr_assets.HAYAI_DML_FP32", {
+                    "hayai_prefill_fp16.onnx": ("hayai_prefill.onnx", len(new_bytes), sha(new_bytes))}), \
+                    patch("app.ocr_assets.shutil.copyfile") as copy:
+                self.assertEqual(ocr_assets.ensure_hayai_directml_assets(progress), folder)
+                copy.assert_not_called()
+            download.assert_not_called()
+            progress.assert_called_with(100)
+            self.assertTrue((old / "hayai_prefill_fp16.onnx").exists())
+            converted = onnx.load(str(folder / "hayai_prefill.onnx"))
+            self.assertEqual(converted.graph.initializer[0].data_type, TensorProto.FLOAT)
+            self.assertEqual(converted.graph.node[0].attribute[0].i, TensorProto.FLOAT)
+            self.assertEqual(converted.graph.output[0].type.tensor_type.elem_type, TensorProto.FLOAT)
+            self.assertEqual((folder / "tokenizer.json").read_bytes(), tokenizer)
+
 
 if __name__ == "__main__":
     unittest.main()

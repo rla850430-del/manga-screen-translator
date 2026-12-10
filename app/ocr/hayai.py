@@ -34,7 +34,7 @@ class HayaiOCREngine:
                     raise RuntimeError("DirectML GPU unavailable")
                 folder = ensure_hayai_directml_assets(progress, cancelled)
                 self._model = HayaiONNXPipeline(
-                    folder, precision="fp16",
+                    folder, precision="fp32",
                     providers=[("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"],
                     num_threads=4,
                 )
