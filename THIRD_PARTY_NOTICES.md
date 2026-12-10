@@ -20,4 +20,5 @@
 
 - The optional Windows installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) by Jordan Russell and Martijn Laan. The installed application retains its own license and third-party notices.
 
-- [jakoTrans J2KEngine](https://gitgud.io/grommit/j2k) by honda34 (@grommit), MIT. The optional x86 DLL is distributed as a separate release download with the upstream permission and license notice in `licenses/J2KEngine.txt`.
+- [jakoTrans J2KEngine](https://gitgud.io/grommit/j2k) by honda34 (@grommit). Its code is MIT; the jakoTrans model weights embedded in the DLL are for **non-commercial use only**, according to the upstream README. The optional x86 DLL is distributed as a separate release download with the upstream permission and license notice in `licenses/J2KEngine.txt`. It is an independent translation engine that offers the same `J2KEngine.dll` interface as ezTrans and hdTrans; it does not contain hdTrans code.
+- [hdTrans](https://github.com/sokcuri/hdTrans) by Sokcuri is AGPL-3.0-only from v0.9.0 (2026-11-05; MPL-2.0 before). This application does not include hdTrans. It can load an hdTrans `J2KEngine.dll` that the user installs, in a separate host process (`J2KHost.exe`). The license text is in `licenses/hdTrans.txt`.

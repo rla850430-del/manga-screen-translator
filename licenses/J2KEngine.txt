@@ -19,3 +19,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+Model weights
+
+The upstream README (https://gitgud.io/grommit/j2k, checked 2026-12-10) states that the MIT
+license above covers the code, and that the jakoTrans model weights embedded in
+J2KEngine.dll are licensed separately:
+
+    Model weights: Non-commercial use only.
+    (Trained from internet materials not audited for clean commercial use.)
