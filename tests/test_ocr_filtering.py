@@ -68,6 +68,143 @@ class FilteringTests(unittest.TestCase):
         self.assertEqual(cleanup.filter_translated([a, duplicate, elsewhere], ["same", "same", "same"]),
                          [(a, "same"), (elsewhere, "same")])
 
+    def test_contained_fragments_are_removed_even_with_an_ocr_error(self):
+        paragraph = block((0, 0, 400, 120),
+                          "The robot counted seven boxes and marked the door as open.", lines=[])
+        first = block((10, 10, 170, 30), "robot counted sewen boxes")
+        last = block((10, 60, 170, 80), "marked the door as open.")
+        blocks = [first, last, paragraph]
+        self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [paragraph])
+
+    def test_independent_caption_and_partial_reading_are_preserved(self):
+        paragraph = block((0, 0, 400, 120), "The rover recorded a signal from the tower.", lines=[])
+        caption = block((10, 10, 170, 30), "View from the north ridge")
+        partial = block((10, 100, 170, 125), "After midnight the rover recorded a signal")
+        blocks = [caption, paragraph, partial]
+        self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), blocks)
+
+    def test_short_interjections_survive_source_and_translation_filtering(self):
+        first = block((0, 0, 40, 20), "Whoa!")
+        second = block((4, 2, 44, 22), "Whoa!")
+        blocks = [first, second]
+        cleanup = FrameOCRFilter(blocks)
+        self.assertEqual(cleanup.filter_recognized(blocks), blocks)
+        self.assertEqual(cleanup.filter_translated(blocks, ["Look out!", "Look out!"]),
+                         [(first, "Look out!"), (second, "Look out!")])
+
+    def test_more_complete_reading_can_win_from_the_smaller_box(self):
+        small = block((10, 10, 180, 35), "A courier delivered a replacement battery.")
+        large = block((0, 0, 280, 95), "A courier delivered a replacement batry.", lines=[])
+        for blocks in ([large, small], [small, large]):
+            self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [small])
+
+    def test_contained_longer_reading_wins_without_a_length_ratio_limit(self):
+        for small_text, large_text in (
+            ("The station opens at noon.", "The station opens at noon"),
+            ("荷物を受付に届けた", "荷物を受付に届け"),
+            ("荷物を受付に届けて署名した", "荷物を受付に届け"),
+        ):
+            with self.subTest(small_text=small_text):
+                small = block((10, 10, 180, 35), small_text, lines=[])
+                large = block((0, 0, 280, 95), large_text, lines=[])
+                for blocks in ([large, small], [small, large]):
+                    self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [small])
+
+    def test_different_numbers_are_preserved_even_when_other_text_matches(self):
+        for small_text, large_text in (
+            ("第3倉庫の扉を開く", "第1倉庫の扉を開くよう伝えた"),
+            ("Section 1", "Section 2: The road ahead"),
+            ("Section 1", "Section 10: The road ahead"),
+            ("600円の切符を買う", "1,600円の切符を買う予定です"),
+            ("7gの塩を量る", "0.7gの塩を量る手順です"),
+            ("Section 3", "Section 3.4: The morning shift"),
+            ("気温は8℃まで上がる", "気温は−8℃まで上がる見込み"),
+            ("第五工場の入口を開ける", "第二工場の入口を開けるよう頼んだ"),
+            ("5 km to the station", "2–5 km to the station on foot"),
+            ("Room 9 opens at noon", "Room +9 opens at noon tomorrow"),
+            ("第〇三室の照明を消す", "第三室の照明を消すよう頼んだ"),
+        ):
+            with self.subTest(small_text=small_text):
+                small = block((10, 10, 180, 35), small_text, lines=[])
+                large = block((0, 0, 280, 95), large_text, lines=[])
+                blocks = [small, large]
+                self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), blocks)
+
+    def test_damaged_quoted_field_can_be_resolved_from_surrounding_text(self):
+        small = block((12, 0, 180, 54), "明朝『24番』の資料を受付に届けて確認する", lines=[])
+        large = block((0, 8, 280, 95), "明朝27番』の資料を受付に届けて確認す", lines=[])
+        blocks = [large, small]
+        self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [small])
+
+    def test_balanced_brackets_win_against_an_equal_length_damaged_reading(self):
+        small = block((10, 10, 180, 54), "明日『37号』の荷物を事務室まで運んで確認する", lines=[])
+        large = block((0, 0, 280, 95), small.text.replace("『", "["), lines=[])
+        for blocks in ([large, small], [small, large]):
+            self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [small])
+
+    def test_short_sound_word_and_nameplate_inside_longer_text_survive(self):
+        for small_text, large_text in (
+            ("ワクワク", "旅行のことを考えるとワクワクして眠れない"),
+            ("Honestly", "I honestly forgot that we were meeting"),
+            ("局長", "局長は明日の便で帰るらしい"),
+            ("局長！", "局長は明日の便で帰るらしい"),
+        ):
+            with self.subTest(small_text=small_text):
+                small = block((10, 10, 50, 35), small_text, lines=[])
+                large = block((0, 0, 280, 95), large_text, lines=[])
+                blocks = [small, large]
+                self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), blocks)
+
+    def test_short_ending_fragment_with_matching_punctuation_is_removed(self):
+        small = block((192, 68, 250, 90), "到着！", lines=[])
+        large = block((0, 0, 280, 95), "長い旅を終えてようやく駅に到着！", lines=[])
+        blocks = [small, large]
+        self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [large])
+
+    def test_short_tail_requires_layout_agreement_and_no_clause_boundary(self):
+        for box, text, expected in (
+            ((15, 55, 35, 90), "受付を済ませたら全員で出発", 1),
+            ((155, 55, 175, 90), "受付を済ませたら全員で出発", 2),
+            ((15, 55, 35, 90), "手続きを済ませてからだぞ、隊長", 2),
+        ):
+            with self.subTest(box=box, text=text):
+                small = block(box, text[-2:], lines=[], vertical=True)
+                large = block((0, 0, 200, 100), text, lines=[], vertical=True)
+                blocks = [small, large]
+                self.assertEqual(len(FrameOCRFilter(blocks).filter_recognized(blocks)), expected)
+
+    def test_latin_words_keep_contractions_hyphens_and_word_boundaries(self):
+        for small_text, large_text in (
+            ("Isn't", "It isn’t worth doing today."),
+            ("at once", "That once happened ages ago."),
+            ("re-check", "Please re-check the entrance."),
+            ("take notes", "Retake notes only if the page is missing."),
+            ("leave early", "They leave-earlier on Fridays."),
+        ):
+            with self.subTest(small_text=small_text):
+                small = block((10, 10, 90, 35), small_text, lines=[])
+                large = block((0, 0, 280, 95), large_text, lines=[])
+                blocks = [small, large]
+                self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), blocks)
+
+    def test_contained_blank_and_identical_short_readings_are_removed(self):
+        large = block((0, 0, 200, 80), "Hey!", lines=[])
+        short = block((10, 10, 40, 30), "Hey!", lines=[])
+        blank = block((50, 10, 75, 30), " \t ", lines=[])
+        blocks = [short, blank, large]
+        self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [large])
+
+    def test_recognition_groups_require_a_positive_batch_size(self):
+        for batch_size in (0, -1):
+            with self.assertRaises(ValueError):
+                FrameOCRFilter([]).recognition_group_ends([], batch_size)
+
+    def test_identical_contained_readings_keep_the_larger_box(self):
+        small = block((10, 10, 145, 35), "The launch is delayed.")
+        large = block((0, 0, 180, 45), small.text, lines=[])
+        for blocks in ([small, large], [large, small]):
+            self.assertEqual(FrameOCRFilter(blocks).filter_recognized(blocks), [large])
+
 
 class PipelineFilteringTests(unittest.TestCase):
     def test_comic_and_general_pipeline_filter_before_and_after_translation(self):
@@ -75,10 +212,12 @@ class PipelineFilteringTests(unittest.TestCase):
         mask = np.zeros(frame.shape[:2], dtype=np.uint8)
         common = block((10, 10, 120, 30), "first original")
         fillers = [block((10, 50 + i * 35, 120, 70 + i * 35), f"original {i}") for i in range(7)]
-        duplicate = block((12, 11, 122, 31), "first original")  # next comic OCR batch
+        fragment = block((15, 19, 100, 29), "first passage")
+        duplicate = block((12, 11, 122, 31), "first original")
         alternate_reading = block((11, 12, 121, 32), "second original")
         false_bar = block((370, 10, 390, 310), "一", vertical=True)
-        blocks = [common, *fillers, duplicate, alternate_reading, false_bar]
+        paragraph = block((5, 5, 160, 35), "Read the first passage aloud.")  # next comic OCR batch
+        blocks = [fragment, *fillers, paragraph, common, duplicate, alternate_reading, false_bar]
         translator = Mock()
         translator.translate_batch.side_effect = lambda texts: ["same" if text.endswith(" original") else text for text in texts]
         detector = Mock()
@@ -105,10 +244,12 @@ class PipelineFilteringTests(unittest.TestCase):
                     )
                     try:
                         result = pipeline.process_frame(frame)
-                        self.assertEqual(len(result.blocks), 8)
-                        self.assertEqual([b.source_text for b in result.blocks], [common.text, *[b.text for b in fillers]])
+                        self.assertEqual([b.source_text for b in result.blocks],
+                                         [*[b.text for b in fillers], paragraph.text, common.text])
                         sent = [text for call in translator.translate_batch.call_args_list for text in call.args[0]]
                         self.assertEqual(sent.count(common.text), 1)
+                        self.assertIn(paragraph.text, sent)
+                        self.assertNotIn(fragment.text, sent)
                         self.assertNotIn(false_bar.text, sent)
                         self.assertIn(alternate_reading.text, sent)
                     finally:

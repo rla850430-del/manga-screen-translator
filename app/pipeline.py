@@ -310,13 +310,19 @@ class TranslationPipeline:
         if len(blocks) <= COMIC_OCR_BATCH:
             blocks = block_filter.filter_recognized(ocr.recognize_blocks(bgr_img, blocks))
         else:
-            # Translate each recognized batch while the next one is read.
+            # Keep overlapping candidates together, even across OCR batches.
             recognized: list[DetectedBlock] = []
+            pending: list[DetectedBlock] = []
+            group_ends = set(block_filter.recognition_group_ends(blocks, COMIC_OCR_BATCH))
             for offset in range(0, len(blocks), COMIC_OCR_BATCH):
                 if job.cancelled():
                     return None
-                batch = block_filter.filter_recognized(
-                    ocr.recognize_blocks(bgr_img, blocks[offset:offset + COMIC_OCR_BATCH]))
+                end = min(offset + COMIC_OCR_BATCH, len(blocks))
+                pending.extend(ocr.recognize_blocks(bgr_img, blocks[offset:end]))
+                if end not in group_ends:
+                    continue
+                batch = block_filter.filter_recognized(pending)
+                pending.clear()
                 if batch and not job.cancelled():
                     recognized.extend(batch)
                     job.submit_translation(lambda items: self._translate(items, job.cancelled), batch)
