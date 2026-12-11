@@ -8,7 +8,7 @@ import numpy as np
 from app.config import AppConfig, DETECTION_MODES, SOURCE_LANGUAGES
 from app.ocr.common import DetectedBlock
 from app.ocr.factory import OCRFactory
-from app.ocr.filtering import FrameOCRFilter, estimate_glyph_size
+from app.ocr.filtering import FrameOCRFilter, estimate_glyph_size, suppress_document_furigana
 from app.pipeline import COMIC_OCR_BATCH, TranslationPipeline
 
 
@@ -303,6 +303,142 @@ class PipelineFilteringTests(unittest.TestCase):
                         self.assertIn(alternate_reading.text, sent)
                     finally:
                         pipeline.close()
+
+
+class DocumentFuriganaTests(unittest.TestCase):
+    def _recognized_texts(self, detection_mode):
+        body = block(
+            (20, 60, 360, 113), "春の小川で白い石を拾う。 風が吹いている。",
+            lines=[polygon((20, 60, 360, 90)), polygon((20, 83, 360, 113))],
+        )
+        lower_body = block(
+            (20, 120, 360, 188), "遠くの森から鳥の声が聞こえる。",
+            lines=[polygon((20, 120, 360, 149)), polygon((20, 159, 360, 188))],
+        )
+        blocks = [
+            body,
+            lower_body,
+            block((15, 81, 55, 94), "おがわ"),
+            block((92, 81, 137, 96), "SHIRO"),
+            block((20, 12, 80, 27), "Menu"),
+            block((45, 124, 110, 151), "地図"),
+            block((240, 130, 303, 149), "Note"),
+            block((70, 110, 110, 124), "ことり"),
+            block((92, 43, 137, 56), "しろい"),
+            block((135, 151, 250, 165), "きょうかいせんじょう"),
+            block((20, 25, 75, 39), "メニュー"),
+            block((146, 130, 210, 144), "カナABCDEF"),
+            block((170, 49, 216, 70), "おおきな"),
+            block((220, 70, 260, 91), "大文字"),
+            block((180, 10, 230, 31), "えらぶ"),
+            block((20, 194, 360, 212), "この画像の無断転載は禁止です。"),
+        ]
+        frame = np.zeros((220, 400, 3), dtype=np.uint8)
+        detected = (np.zeros(frame.shape[:2], dtype=np.uint8), blocks)
+        detector = Mock()
+        detector.detect.return_value = detected
+        recognizer = Mock(general_gpu_active=False)
+        recognizer.detect_and_recognize_general.return_value = detected
+        recognizer.recognize_blocks.return_value = blocks
+        recognizer.get_comic_timings.return_value = {}
+        factory = OCRFactory(detector=Mock(return_value=detector), rapid=Mock(return_value=recognizer))
+        translator = Mock()
+        translator.translate_batch.side_effect = lambda texts: [f"translated: {text}" for text in texts]
+        pipeline = TranslationPipeline(
+            AppConfig(
+                embedded_local=False, source_language=SOURCE_LANGUAGES[2], detection_mode=detection_mode,
+                ocr_compute="cpu", fast_text_overlay=True,
+            ),
+            ocr_factory=factory,
+            translation_factory=lambda _: (translator, None),
+        )
+        self.addCleanup(pipeline.close)
+        result = pipeline.process_frame(frame)
+        return [item.source_text for item in result.blocks]
+
+    def test_document_suppresses_nested_furigana(self):
+        texts = self._recognized_texts(DETECTION_MODES[2])
+        self.assertTrue(any(text.startswith("春の小川") for text in texts))
+        self.assertNotIn("おがわ", texts)
+        self.assertNotIn("SHIRO", texts)
+
+    def test_document_preserves_small_outside_menu(self):
+        texts = self._recognized_texts(DETECTION_MODES[2])
+        self.assertIn("Menu", texts)
+        self.assertIn("メニュー", texts)
+        self.assertIn("この画像の無断転載は禁止です。", texts)
+
+    def test_document_suppresses_furigana_between_body_boxes(self):
+        self.assertNotIn("ことり", self._recognized_texts(DETECTION_MODES[2]))
+
+    def test_document_suppresses_furigana_above_body_box(self):
+        self.assertNotIn("しろい", self._recognized_texts(DETECTION_MODES[2]))
+
+    def test_document_suppresses_long_kana_reading(self):
+        texts = self._recognized_texts(DETECTION_MODES[2])
+        self.assertNotIn("きょうかいせんじょう", texts)
+        self.assertIn("カナABCDEF", texts)
+
+    def test_document_preserves_nested_text_near_body_line_height(self):
+        texts = self._recognized_texts(DETECTION_MODES[2])
+        self.assertIn("地図", texts)
+        self.assertIn("Note", texts)
+
+    def test_document_suppresses_kana_at_seventy_percent_of_adjacent_body_line_height(self):
+        self.assertNotIn("おおきな", self._recognized_texts(DETECTION_MODES[2]))
+
+    def test_document_preserves_non_kana_at_seventy_percent_of_body_line_height(self):
+        self.assertIn("大文字", self._recognized_texts(DETECTION_MODES[2]))
+
+    def test_document_preserves_distant_kana_at_seventy_percent_of_body_line_height(self):
+        self.assertIn("えらぶ", self._recognized_texts(DETECTION_MODES[2]))
+
+    def test_comic_preserves_nested_furigana(self):
+        texts = self._recognized_texts(DETECTION_MODES[1])
+        self.assertIn("おがわ", texts)
+        self.assertIn("SHIRO", texts)
+
+    def test_preserves_kana_above_body_with_a_gap(self):
+        body = block((20, 60, 360, 90), "春の小川で白い石を拾いました。")
+        speaker = block((30, 37, 75, 53), "アロナ")
+        self.assertEqual(suppress_document_furigana([body, speaker]), [body, speaker])
+
+    def test_preserves_kana_beside_and_below_body(self):
+        body = block((20, 60, 360, 90), "春の小川で白い石を拾いました。")
+        beside = block((363, 65, 414, 80), "スキル")
+        below = block((30, 92, 80, 107), "つづく")
+        blocks = [body, beside, below]
+        self.assertEqual(suppress_document_furigana(blocks), blocks)
+
+    def test_clipped_twelve_character_kana_block_cannot_suppress_itself(self):
+        clipped = block((20, 0, 180, 10), "あいうえおかきくけこさし",
+                        lines=[polygon((20, -20, 180, 10))])
+        self.assertEqual(suppress_document_furigana([clipped]), [clipped])
+
+    def test_preserves_nested_non_kana_in_english_and_korean_body_text(self):
+        for text, label in (("This is a long English sentence.", "Note"),
+                            ("이 문장은 한국어로만 작성한 예시입니다.", "참고")):
+            with self.subTest(text=text):
+                body = block((20, 60, 360, 90), text)
+                fragment = block((30, 62, 70, 72), label)
+                self.assertEqual(suppress_document_furigana([body, fragment]), [body, fragment])
+
+    def test_body_without_lines_cannot_suppress_fragments(self):
+        body = block((20, 60, 360, 90), "春の小川で白い石を拾いました。", lines=[])
+        fragment = block((30, 62, 70, 72), "おがわ")
+        self.assertEqual(suppress_document_furigana([body, fragment]), [body, fragment])
+
+    def test_preserves_zero_area_fragment(self):
+        body = block((20, 60, 360, 90), "春の小川で白い石を拾いました。")
+        fragment = block((30, 62, 30, 62), "おがわ")
+        self.assertEqual(suppress_document_furigana([body, fragment]), [body, fragment])
+
+    def test_vertical_blocks_are_neither_bodies_nor_fragments(self):
+        for vertical_body in (True, False):
+            with self.subTest(vertical_body=vertical_body):
+                body = block((20, 60, 360, 90), "春の小川で白い石を拾いました。", vertical=vertical_body)
+                fragment = block((30, 62, 70, 72), "おがわ", vertical=not vertical_body)
+                self.assertEqual(suppress_document_furigana([body, fragment]), [body, fragment])
 
 
 if __name__ == "__main__":

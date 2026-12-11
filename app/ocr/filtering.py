@@ -121,6 +121,59 @@ def _nearly_contains(a: DetectedBlock, b: DetectedBlock, smaller: int, policy: O
     return smaller > 0 and _overlap(a, b) >= smaller * policy.contained_overlap
 
 
+_KANA_READING = re.compile(r"[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff]{1,12}")
+_KANA_OR_HAN = re.compile(r"[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+
+
+def _at_body_top(fragment: DetectedBlock, body: DetectedBlock, line_height: float) -> bool:
+    left, top, right, bottom = fragment.xyxy
+    body_left, body_top, body_right, _ = body.xyxy
+    horizontal_overlap = min(right, body_right) - max(left, body_left)
+    return (
+        top < body_top
+        and bottom >= body_top - 0.15 * line_height
+        and horizontal_overlap >= 0.85 * (right - left)
+    )
+
+
+def suppress_document_furigana(blocks: list[DetectedBlock]) -> list[DetectedBlock]:
+    """Drop tiny readings inside or immediately above horizontal body text."""
+    body_blocks = []
+    fragments = []
+    for index, block in enumerate(blocks):
+        if block.vertical:
+            continue
+        count = _visible_char_count(block.text)
+        reading = "".join(unicodedata.normalize("NFKC", block.text).split())
+        kana_only = _KANA_READING.fullmatch(reading) is not None
+        if 1 <= count <= 5 or kana_only:
+            fragments.append((index, block, kana_only))
+        if count >= 12:
+            # Screen OCR retains the original line polygons when it groups a
+            # paragraph. Their median thickness measures the body glyphs.
+            lines = _line_dimensions(block)
+            if lines:
+                body_blocks.append((block, median(short for short, _ in lines),
+                                    bool(_KANA_OR_HAN.search(reading))))
+
+    suppressed = set()
+    for index, fragment, kana_only in fragments:
+        height = fragment.xyxy[3] - fragment.xyxy[1]
+        area = _area(fragment)
+        max_height_ratio = 0.80 if kana_only else 0.60
+        if area > 0 and any(
+            fragment is not body
+            and (kana_only or has_kana_or_han)
+            and height < max_height_ratio * line_height and (
+                _overlap(fragment, body) >= 0.85 * area
+                or (kana_only and _at_body_top(fragment, body, line_height))
+            )
+            for body, line_height, has_kana_or_han in body_blocks
+        ):
+            suppressed.add(index)
+    return [block for index, block in enumerate(blocks) if index not in suppressed]
+
+
 def _short(tokens: tuple[str, ...]) -> bool:
     words = [token for token in tokens if any(char.isalnum() for char in token)]
     significant = "".join(char for token in words for char in token if char.isalnum())

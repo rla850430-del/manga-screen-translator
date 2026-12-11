@@ -19,7 +19,7 @@ from app.ocr.acceleration import directml_device_id, supports_advanced_rapid
 from app.ocr.comic_detector import ComicTextDetectorEngine
 from app.ocr.common import DetectedBlock
 from app.ocr.factory import OCRFactory
-from app.ocr.filtering import FrameOCRFilter
+from app.ocr.filtering import FrameOCRFilter, suppress_document_furigana
 from app.ocr.hayai import HayaiOCREngine
 from app.ocr.interfaces import (
     BackgroundRestorer,
@@ -391,7 +391,7 @@ class TranslationPipeline:
         rapid = cast(ScreenRecognizer, self._get_multilingual_ocr(self.config.source_language, comic_mode=False))
         mask, blocks = rapid.detect_and_recognize_general(bgr_img)
         block_filter = FrameOCRFilter(blocks)
-        blocks = block_filter.filter_recognized(blocks)
+        blocks = suppress_document_furigana(block_filter.filter_recognized(blocks))
         job.timings["detect_ocr"] = _elapsed_ms(t0)
         job.timings["ocr_directml"] = int(rapid.general_gpu_active)
         return mask, blocks, block_filter
