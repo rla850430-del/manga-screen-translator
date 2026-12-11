@@ -124,8 +124,11 @@ TARGET_LANGUAGES = [
     "Zulu",
 ]
 
+AUTO_DETECTION_MODE = "자동 (만화·문서)"
+
 DETECTION_MODES = [
     "만화/웹툰 (말풍선·세로쓰기)",
     "만화/웹툰 (말풍선·가로쓰기)",
     "일반 화면/게임/문서 (범용)",
+    AUTO_DETECTION_MODE,
 ]

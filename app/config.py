@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 # Re-export persisted identifiers for compatibility with existing app modules.
-from app.languages import SOURCE_LANGUAGES, TARGET_LANGUAGES, DETECTION_MODES
+from app.languages import AUTO_DETECTION_MODE, SOURCE_LANGUAGES, TARGET_LANGUAGES, DETECTION_MODES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -88,6 +88,8 @@ class AppConfig:
                 filtered = {k: v for k, v in data.items() if k in valid_keys}
                 if filtered.get("ui_language") not in ("ko", "en", "zh"):
                     filtered["ui_language"] = "ko"
+                if "detection_mode" in filtered and filtered["detection_mode"] not in DETECTION_MODES:
+                    filtered["detection_mode"] = cls.detection_mode
                 address = str(filtered.get("ollama_url") or "")
                 hostname = urlsplit(address).hostname or ""
                 local_selected = (bool(address) and hostname != "ollama.com" and not hostname.endswith(".ollama.com")

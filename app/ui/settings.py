@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import AppConfig
-from app.languages import SOURCE_LANGUAGES
+from app.languages import AUTO_DETECTION_MODE, SOURCE_LANGUAGES
 from app.embedded_engine import translation_hardware_profile, model_manifest
 from app.local_hardware import hardware_profile
 from app.localization import retranslate_ui_text
@@ -264,7 +264,8 @@ class WindowSettingsMixin:
             QMessageBox.warning(self, self._tr("알림"), self._tr("지원되는 GPU가 감지되지 않았습니다. CPU 모드로 전환합니다."))
 
     def _on_language_or_mode_changed(self, source_lang: str) -> None:
-        if self._tr("일본어") in source_lang:
+        if (self._tr("일본어") in source_lang
+                and self.combo_detection_mode.currentData() != AUTO_DETECTION_MODE):
             self.combo_detection_mode.setCurrentIndex(0)
         self._on_live_setting_changed()
 

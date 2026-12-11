@@ -195,6 +195,7 @@ MESSAGES = {
     '아랍어 (Arabic)': 'Arabic',
     '만화/웹툰 (말풍선·세로쓰기)': 'Manga / Webtoon (bubbles and vertical text)',
     '일반 화면/게임/문서 (범용)': 'General screen / games / documents',
+    '자동 (만화·문서)': 'Auto (manga / documents)',
     '한국어': 'Korean',
     '영어': 'English',
     '일본어': 'Japanese',

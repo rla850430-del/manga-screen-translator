@@ -12,7 +12,7 @@ import torch
 
 from app.config import AppConfig
 from app.embedded_engine import translation_hardware_profile, use_vram_saver
-from app.languages import DETECTION_MODES
+from app.languages import AUTO_DETECTION_MODE, DETECTION_MODES
 from app.local_hardware import hardware_profile
 from app.machine_translation import MachineTranslator
 from app.ocr.acceleration import directml_device_id, supports_advanced_rapid
@@ -29,6 +29,7 @@ from app.ocr.interfaces import (
     ScreenRecognizer,
 )
 from app.ocr.manga import MangaOCREngine
+from app.ocr.mode_selector import ModeChoice, choose_document_mode
 from app.ocr.preferred_rapid import PreferredRapidOCR
 from app.ocr.rapid import RapidOCREngine
 from app.ocr.restoration import LamaInpainter
@@ -51,7 +52,9 @@ from app.translation_backends import (
 COMIC_OCR_BATCH = 8
 # Extra pixels around each recognized block that LaMa may restore.
 RESTORE_BLOCK_MARGIN = 10
+COMIC_VERTICAL_MODE = DETECTION_MODES[0]
 COMIC_HORIZONTAL_MODE = DETECTION_MODES[1]
+DOCUMENT_MODE = DETECTION_MODES[2]
 
 Cancelled = Callable[[], bool]
 TranslationJob = Future[tuple[list[str], float]]
@@ -82,14 +85,23 @@ class PipelineResult:
     timings_ms: dict[str, float]
     processing_ms: float = 0.0
     text_overlay: bool = False
+    selected_mode: str = ""
+    mode_choice: ModeChoice | None = None
 
 
 class _FrameJob:
-    """Per-frame state: timings, the shared OCR filter and background translations."""
+    """Per-frame state: timings, effective mode, and background translations."""
 
-    def __init__(self, stack: ExitStack, cancelled: Cancelled) -> None:
+    def __init__(
+        self, stack: ExitStack, cancelled: Cancelled, *,
+        detection_mode: str = "", comic_mode: bool = True,
+        mode_choice: ModeChoice | None = None,
+    ) -> None:
         self.started = time.perf_counter()
         self.cancelled = cancelled
+        self.detection_mode = detection_mode
+        self.comic_mode = comic_mode
+        self.mode_choice = mode_choice
         self.timings: dict[str, float] = {}
         self.translations: list[TranslationJob] = []
         self._stack = stack
@@ -118,6 +130,8 @@ class _FrameJob:
         return PipelineResult(
             patch=patch, blocks=blocks or [], timings_ms=self.timings, text_overlay=text_overlay,
             processing_ms=_elapsed_ms(self.started),
+            selected_mode=self.detection_mode,
+            mode_choice=self.mode_choice,
         )
 
 
@@ -174,24 +188,47 @@ class TranslationPipeline:
     def _ocr_prefers_gpu(self) -> bool:
         return self.config.ocr_compute != "cpu" and not self.low_vram
 
-    def _is_comic_mode(self) -> bool:
-        return "만화" in self.config.detection_mode
+    def _is_auto_mode(self) -> bool:
+        return self.config.detection_mode == AUTO_DETECTION_MODE
 
-    def _vertical_output(self, block: DetectedBlock) -> bool:
+    def _is_comic_mode(self, detection_mode: str | None = None) -> bool:
+        mode = self.config.detection_mode if detection_mode is None else detection_mode
+        return mode != AUTO_DETECTION_MODE and "만화" in mode
+
+    def _vertical_output(self, block: DetectedBlock, detection_mode: str | None = None) -> bool:
+        mode = self.config.detection_mode if detection_mode is None else detection_mode
         return (not self.config.force_horizontal_translation and block.vertical
-                and self.config.detection_mode != COMIC_HORIZONTAL_MODE)
+                and mode != COMIC_HORIZONTAL_MODE)
 
-    def _use_manga_ocr(self) -> bool:
-        return "일본어" in self.config.source_language and self._is_comic_mode()
+    def _use_manga_ocr(self, *, comic_mode: bool | None = None) -> bool:
+        comic = self._is_comic_mode() if comic_mode is None else comic_mode
+        return "일본어" in self.config.source_language and comic
+
+    def _resolve_frame_mode(
+        self, bgr_img: np.ndarray,
+    ) -> tuple[str, bool, ModeChoice | None, float | None]:
+        if not self._is_auto_mode():
+            mode = self.config.detection_mode
+            return mode, self._is_comic_mode(mode), None, None
+        t0 = time.perf_counter()
+        choice = choose_document_mode(bgr_img)
+        elapsed = _elapsed_ms(t0)
+        if choice.document:
+            return DOCUMENT_MODE, False, choice, elapsed
+        return COMIC_VERTICAL_MODE, True, choice, elapsed
 
     # ------------------------------------------------------------- model loading
 
-    def _get_rapid_ocr(self, source_language: str) -> ComicRecognizer | ScreenRecognizer:
+    def _get_rapid_ocr(
+        self, source_language: str, *, comic_mode: bool | None = None,
+    ) -> ComicRecognizer | ScreenRecognizer:
         """Compatibility alias for older test and integration callers."""
-        return self._get_multilingual_ocr(source_language)
+        return self._get_multilingual_ocr(source_language, comic_mode=comic_mode)
 
-    def _get_multilingual_ocr(self, source_language: str) -> ComicRecognizer | ScreenRecognizer:
-        comic = self._is_comic_mode()
+    def _get_multilingual_ocr(
+        self, source_language: str, *, comic_mode: bool | None = None,
+    ) -> ComicRecognizer | ScreenRecognizer:
+        comic = self._is_comic_mode() if comic_mode is None else comic_mode
         fast = self.config.fast_general_ocr and not comic
         gpu = self._ocr_prefers_gpu()
         profile = self.config.ocr_profile
@@ -204,22 +241,27 @@ class TranslationPipeline:
         return self.rapid_ocrs[key]
 
     def _comic_recognizer(self) -> ComicRecognizer:
-        if self._use_manga_ocr():
+        if self._use_manga_ocr(comic_mode=True):
             assert self.manga_ocr is not None
             return self.manga_ocr
-        return cast(ComicRecognizer, self._get_multilingual_ocr(self.config.source_language))
+        return cast(ComicRecognizer, self._get_multilingual_ocr(self.config.source_language, comic_mode=True))
 
-    def ensure_loaded(self) -> None:
-        if self._is_comic_mode() and self.detector is None:
-            self.detector = self._ocr_factory.create_detector(self.ocr_device)
-        if self._use_manga_ocr():
-            if self.manga_ocr is None:
-                self.manga_ocr = self._ocr_factory.create_japanese_recognizer(
-                    self.config.ocr_profile, self.ocr_device, self._ocr_prefers_gpu(),
-                    progress=self._ocr_progress, cancelled=self._closed.is_set,
-                )
-        else:
-            self._get_multilingual_ocr(self.config.source_language)
+    def ensure_loaded(self, *, comic_mode: bool | None = None) -> None:
+        if comic_mode is None and not self._is_auto_mode():
+            comic_mode = self._is_comic_mode()
+        if comic_mode is True:
+            if self.detector is None:
+                self.detector = self._ocr_factory.create_detector(self.ocr_device)
+            if self._use_manga_ocr(comic_mode=True):
+                if self.manga_ocr is None:
+                    self.manga_ocr = self._ocr_factory.create_japanese_recognizer(
+                        self.config.ocr_profile, self.ocr_device, self._ocr_prefers_gpu(),
+                        progress=self._ocr_progress, cancelled=self._closed.is_set,
+                    )
+            else:
+                self._get_multilingual_ocr(self.config.source_language, comic_mode=True)
+        elif comic_mode is False:
+            self._get_multilingual_ocr(self.config.source_language, comic_mode=False)
         if not self.config.fast_text_overlay and self.inpainter is None:
             self.inpainter = self._ocr_factory.create_restorer(self.device)
 
@@ -254,11 +296,19 @@ class TranslationPipeline:
         job = _FrameJob(stack, cancelled)
         if cancelled():
             return None
-        self.ensure_loaded()
+        effective_mode, comic_mode, mode_choice, mode_select_ms = self._resolve_frame_mode(bgr_img)
+        job.detection_mode = effective_mode
+        job.comic_mode = comic_mode
+        job.mode_choice = mode_choice
+        if mode_select_ms is not None and mode_choice is not None:
+            job.timings["mode_select"] = mode_select_ms
+            job.timings["mode_auto_document"] = int(mode_choice.document)
+        if cancelled():
+            return None
+        self.ensure_loaded(comic_mode=comic_mode)
         if cancelled():
             return None
 
-        comic_mode = self._is_comic_mode()
         if comic_mode:
             recognized = self._recognize_comic(bgr_img, job)
         else:
@@ -338,7 +388,7 @@ class TranslationPipeline:
         self, bgr_img: np.ndarray, job: _FrameJob,
     ) -> tuple[np.ndarray, list[DetectedBlock], FrameOCRFilter]:
         t0 = time.perf_counter()
-        rapid = cast(ScreenRecognizer, self._get_multilingual_ocr(self.config.source_language))
+        rapid = cast(ScreenRecognizer, self._get_multilingual_ocr(self.config.source_language, comic_mode=False))
         mask, blocks = rapid.detect_and_recognize_general(bgr_img)
         block_filter = FrameOCRFilter(blocks)
         blocks = block_filter.filter_recognized(blocks)
@@ -348,19 +398,22 @@ class TranslationPipeline:
 
     def _rendered_block(self, block: DetectedBlock, translated: str, *,
                         custom_color: tuple[int, int, int] | None,
-                        source_mask: np.ndarray | None = None) -> RenderedBlock:
+                        source_mask: np.ndarray | None = None,
+                        detection_mode: str | None = None,
+                        comic_mode: bool | None = None) -> RenderedBlock:
         machine = isinstance(self.translator, MachineTranslator)
+        effective_comic = self._is_comic_mode(detection_mode) if comic_mode is None else comic_mode
         layout = None
         if source_mask is not None:
             layout = measure_source_layout(
                 source_mask, block.xyxy, block.lines, block.vertical,
-                prefer_left=not self._is_comic_mode(),
+                prefer_left=not effective_comic,
             )
         return RenderedBlock(
             xyxy=block.xyxy,
             source_text=block.text,
             translated_text=translated,
-            vertical=self._vertical_output(block),
+            vertical=self._vertical_output(block, detection_mode=detection_mode),
             fg_rgb=block.fg_rgb,
             bg_rgb=block.bg_rgb,
             source_layout=layout,
@@ -373,10 +426,15 @@ class TranslationPipeline:
 
     def _rendered_blocks(self, blocks: list[DetectedBlock], translations: list[str],
                          block_filter: FrameOCRFilter, width: int, height: int,
-                         source_mask: np.ndarray | None = None) -> list[RenderedBlock]:
+                         source_mask: np.ndarray | None = None, *,
+                         detection_mode: str | None = None,
+                         comic_mode: bool | None = None) -> list[RenderedBlock]:
         custom_color = parse_text_color(self.config.custom_text_color)
         rendered = [
-            self._rendered_block(block, translated, custom_color=custom_color, source_mask=source_mask)
+            self._rendered_block(
+                block, translated, custom_color=custom_color, source_mask=source_mask,
+                detection_mode=detection_mode, comic_mode=comic_mode,
+            )
             for block, translated in block_filter.filter_translated(blocks, translations)
         ]
         allocate_horizontal_bounds(rendered, width, height,
@@ -404,7 +462,13 @@ class TranslationPipeline:
             return None
         self._record_translator_device(job.timings)
         h, w = bgr_img.shape[:2]
-        return job.result(blocks=self._rendered_blocks(blocks, translated, block_filter, w, h), text_overlay=True)
+        return job.result(
+            blocks=self._rendered_blocks(
+                blocks, translated, block_filter, w, h,
+                detection_mode=job.detection_mode, comic_mode=job.comic_mode,
+            ),
+            text_overlay=True,
+        )
 
     def _compose_restored_patch(
         self, bgr_img: np.ndarray, mask: np.ndarray, blocks: list[DetectedBlock],
@@ -437,7 +501,10 @@ class TranslationPipeline:
         if job.cancelled():
             return None
         t4 = time.perf_counter()
-        rendered_blocks = self._rendered_blocks(blocks, translated, block_filter, w, h, source_mask=filtered_mask)
+        rendered_blocks = self._rendered_blocks(
+            blocks, translated, block_filter, w, h, source_mask=filtered_mask,
+            detection_mode=job.detection_mode, comic_mode=job.comic_mode,
+        )
         patch = build_overlay_patch(
             inpainted_bgr=inpainted_bgr,
             text_mask=eff_mask,

@@ -316,7 +316,7 @@ class WindowLayoutMixin:
         for mode in DETECTION_MODES:
             self.combo_detection_mode.addItem(self._tr(mode), mode)
         self.combo_detection_mode.setCurrentIndex(max(0, self.combo_detection_mode.findData(self.config.detection_mode)))
-        self.combo_detection_mode.currentTextChanged.connect(self._on_live_setting_changed)
+        self.combo_detection_mode.currentIndexChanged.connect(self._on_live_setting_changed)
 
         self.embedded_model_controls = QWidget()
         embedded_row = QHBoxLayout(self.embedded_model_controls)
