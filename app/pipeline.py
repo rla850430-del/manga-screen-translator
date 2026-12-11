@@ -404,7 +404,7 @@ class TranslationPipeline:
         machine = isinstance(self.translator, MachineTranslator)
         effective_comic = self._is_comic_mode(detection_mode) if comic_mode is None else comic_mode
         layout = None
-        if source_mask is not None:
+        if source_mask is not None or (block.lines and not block.vertical):
             layout = measure_source_layout(
                 source_mask, block.xyxy, block.lines, block.vertical,
                 prefer_left=not effective_comic,

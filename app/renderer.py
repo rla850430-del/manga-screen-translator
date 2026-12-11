@@ -121,43 +121,142 @@ def allocate_horizontal_bounds(blocks: list[RenderedBlock], width: int, height: 
 
 
 @dataclass(frozen=True)
+class SourceRow:
+    """Capture-local OCR bounds and ink height measured across its fragments."""
+
+    bounds: tuple[int, int, int, int]
+    center_y: float
+    median_ink_height: float
+
+
+@dataclass(frozen=True)
 class SourceLayout:
     bounds: tuple[int, int, int, int]
     glyph_size: float
     left_aligned: bool
+    rows: tuple[SourceRow, ...] = ()
+    median_row_pitch: float | None = None
+
+
+def _measure_source_rows(
+    lines: list[np.ndarray], mask: np.ndarray | None,
+) -> tuple[SourceRow, ...]:
+    fragments = []
+    for line in lines or ():
+        if line.size < 4 or line.size % 2 or not np.isfinite(line).all():
+            continue
+        points = line.reshape(-1, 2)
+        x0, y0 = map(int, points.min(axis=0))
+        x1, y1 = map(int, points.max(axis=0))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        if mask is not None:
+            h, w = mask.shape[:2]
+            x0, x1 = np.clip((x0, x1 + 1), 0, w)
+            y0, y1 = np.clip((y0, y1 + 1), 0, h)
+        if x1 > x0 and y1 > y0:
+            fragments.append((x0, y0, x1, y1))
+
+    groups: list[list[tuple[int, int, int, int]]] = []
+    ranges: list[tuple[int, int]] = []
+    for fragment in sorted(fragments, key=lambda bounds: (bounds[1] + bounds[3], bounds[0])):
+        left, top, right, bottom = fragment
+        best = None
+        for index, (row_top, row_bottom) in enumerate(ranges):
+            overlap = min(bottom, row_bottom) - max(top, row_top)
+            height = min(bottom - top, row_bottom - row_top)
+            # RapidOCR's 0.35-height center tolerance permits 65% overlap
+            # for equal heights. Containment also handles shorter fragments.
+            if overlap < 0.65 * height:
+                continue
+            if any(
+                min(right, x1) - max(left, x0)
+                > min(0.3 * min(bottom - top, y1 - y0), 0.5 * min(right - left, x1 - x0))
+                for x0, y0, x1, y1 in groups[index]
+            ):
+                continue
+            candidate = (-overlap / height, abs(top + bottom - row_top - row_bottom), index)
+            if best is None or candidate < best:
+                best = candidate
+        if best is None:
+            groups.append([fragment])
+            ranges.append((top, bottom))
+        else:
+            index = best[2]
+            row_top, row_bottom = ranges[index]
+            groups[index].append(fragment)
+            ranges[index] = (min(top, row_top), max(bottom, row_bottom))
+
+    # Coalesce equal centers before taking consecutive row differences.
+    groups_by_center: dict[int, list[tuple[int, int, int, int]]] = {}
+    for group, (top, bottom) in zip(groups, ranges):
+        groups_by_center.setdefault(top + bottom, []).extend(group)
+
+    rows = []
+    for group in groups_by_center.values():
+        left, top, right, bottom = np.asarray(group).T
+        bounds = (int(left.min()), int(top.min()), int(right.max()), int(bottom.max()))
+        heights = []
+        for x0, y0, x1, y1 in group:
+            height = y1 - y0
+            if mask is not None:
+                roi = mask[y0:y1, x0:x1]
+                if roi.size:
+                    _, _, _, ink_height = cv2.boundingRect(roi)
+                    if ink_height >= 0.45 * height:
+                        height = ink_height
+            heights.append(height)
+        rows.append(SourceRow(bounds, (bounds[1] + bounds[3]) / 2, float(np.median(heights))))
+    return tuple(sorted(rows, key=lambda row: row.center_y))
 
 
 def measure_source_layout(
-    mask: np.ndarray,
+    mask: np.ndarray | None,
     box: tuple[int, int, int, int],
     lines: list[np.ndarray],
     vertical: bool,
     prefer_left: bool,
 ) -> SourceLayout:
+    rows = () if vertical else _measure_source_rows(lines, mask)
+    pitch = float(np.median(np.diff([row.center_y for row in rows]))) if len(rows) > 1 else None
     # Measure ink before the erasure mask is expanded.
-    h, w = mask.shape[:2]
     bounds = []
     thicknesses = []
-    for line in lines or [np.asarray(box).reshape(2, 2)]:
+    if mask is None and rows:
+        bounds = [row.bounds for row in rows]
+        thicknesses = [row.median_ink_height for row in rows]
+    # Pillow still uses the original per-polygon measurements for masked rendering.
+    polygons = lines if vertical or mask is not None else []
+    if mask is not None and not polygons:
+        polygons = [np.asarray(box).reshape(2, 2)]
+    for line in polygons:
+        if line.size < 4 or line.size % 2 or not np.isfinite(line).all():
+            continue
         points = line.reshape(-1, 2)
-        x1, y1 = np.maximum(points.min(axis=0), (0, 0))
-        x2, y2 = np.minimum(points.max(axis=0) + 1, (w, h))
+        x1, y1 = map(int, points.min(axis=0))
+        x2, y2 = map(int, points.max(axis=0))
+        if mask is not None:
+            h, w = mask.shape[:2]
+            x1, x2 = np.clip((x1, x2 + 1), 0, w)
+            y1, y2 = np.clip((y1, y2 + 1), 0, h)
         if x2 <= x1 or y2 <= y1:
             continue
 
-        ink_x, ink_y, ink_w, ink_h = cv2.boundingRect(mask[y1:y2, x1:x2])
         line_thickness = x2 - x1 if vertical else y2 - y1
-        ink_thickness = ink_w if vertical else ink_h
-        if ink_thickness >= 0.45 * line_thickness:
-            x1, y1 = x1 + ink_x, y1 + ink_y
-            x2, y2 = x1 + ink_w, y1 + ink_h
-            line_thickness = ink_thickness
+        if mask is not None:
+            ink_x, ink_y, ink_w, ink_h = cv2.boundingRect(mask[y1:y2, x1:x2])
+            ink_thickness = ink_w if vertical else ink_h
+            if ink_thickness >= 0.45 * line_thickness:
+                x1, y1 = x1 + ink_x, y1 + ink_y
+                x2, y2 = x1 + ink_w, y1 + ink_h
+                line_thickness = ink_thickness
         bounds.append((int(x1), int(y1), int(x2), int(y2)))
         thicknesses.append(line_thickness)
 
     if not bounds:
         x1, y1, x2, y2 = box
-        return SourceLayout(box, max(1, x2 - x1 if vertical else y2 - y1), prefer_left and not vertical)
+        return SourceLayout(box, max(1, x2 - x1 if vertical else y2 - y1),
+                            prefer_left and not vertical, rows, pitch)
 
     left, top, right, bottom = np.asarray(bounds).T
     size = float(np.median(thicknesses))
@@ -169,7 +268,8 @@ def measure_source_layout(
         elif np.ptp(centers) + size * 0.2 < np.ptp(left):
             left_aligned = False
 
-    return SourceLayout((int(left.min()), int(top.min()), int(right.max()), int(bottom.max())), size, left_aligned)
+    return SourceLayout((int(left.min()), int(top.min()), int(right.max()), int(bottom.max())),
+                        size, left_aligned, rows, pitch)
 
 
 def _resolve_font_path(preferred: str, target_language: str = "한국어", *, override: str = "") -> str:
