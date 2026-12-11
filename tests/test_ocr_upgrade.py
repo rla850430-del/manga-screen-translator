@@ -17,15 +17,15 @@ class OCRUpgradeTests(unittest.TestCase):
         self.assertEqual(config.detection_mode, DETECTION_MODES[0])
         self.assertEqual(config.source_language, SOURCE_LANGUAGES[1])
         self.assertEqual((config.capture_interval_ms, config.debounce_ms), (150, 100))
-        self.assertEqual((config.min_font_size, config.max_font_size), (12, 40))
+        self.assertEqual((config.min_font_size, config.max_font_size), (10, 40))
         self.assertEqual(config.embedded_model, "")
         self.assertEqual(config.embedded_compute, "auto")
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "config.json"
-            p.write_text('{"ocr_compute":"cpu","capture_interval_ms":400,"ocr_profile":"legacy"}')
+            p.write_text('{"ocr_compute":"cpu","capture_interval_ms":400,"ocr_profile":"legacy","min_font_size":15}')
             loaded = AppConfig.load(p)
-            self.assertEqual((loaded.ocr_compute, loaded.capture_interval_ms, loaded.ocr_profile),
-                             ("cpu", 400, "legacy"))
+            self.assertEqual((loaded.ocr_compute, loaded.capture_interval_ms, loaded.ocr_profile, loaded.min_font_size),
+                             ("cpu", 400, "legacy", 15))
 
     def test_gpu_new_and_legacy_general_routing(self):
         configuration = AppConfig(

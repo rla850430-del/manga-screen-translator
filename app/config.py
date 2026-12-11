@@ -54,7 +54,7 @@ class AppConfig:
     mask_dilate: int = 7
     font_path: str = r"C:\Windows\Fonts\malgunbd.ttf"
     overlay_font_path: str = ""
-    min_font_size: int = 12
+    min_font_size: int = 10
     max_font_size: int = 40
     click_through: bool = True
     show_overlay: bool = True

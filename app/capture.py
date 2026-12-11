@@ -9,6 +9,7 @@ import mss
 import numpy as np
 import pywintypes
 from mss.exception import ScreenShotError
+import win32api
 import win32con
 import win32ui
 import win32gui
@@ -68,6 +69,27 @@ def physical_cursor_position() -> tuple[int, int]:
     if not ctypes.windll.user32.GetPhysicalCursorPos(ctypes.byref(point)):
         raise OSError("Unable to read the physical cursor position.")
     return point.x, point.y
+
+
+def monitor_scale_for_rect(rect: Rect) -> float:
+    """Return the display DPI scale factor (e.g. 1.0, 1.5, 2.0) for a physical rect."""
+    try:
+        cx = rect.left + rect.width // 2
+        cy = rect.top + rect.height // 2
+        monitor = win32api.MonitorFromPoint((cx, cy), win32con.MONITOR_DEFAULTTONEAREST)
+        dpi_x = wintypes.UINT()
+        dpi_y = wintypes.UINT()
+        hr = ctypes.windll.shcore.GetDpiForMonitor(
+            wintypes.HMONITOR(int(monitor)),
+            0,  # MDT_EFFECTIVE_DPI
+            ctypes.byref(dpi_x),
+            ctypes.byref(dpi_y),
+        )
+        if hr == 0 and dpi_x.value > 0:
+            return dpi_x.value / 96.0
+    except Exception:
+        pass
+    return 1.0
 
 
 def exclude_window_from_capture(hwnd: int) -> bool:

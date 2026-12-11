@@ -7,11 +7,19 @@ import numpy as np
 import win32api
 import win32con
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRawFont
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRawFont, QTextLayout, QTextOption
 from PySide6.QtWidgets import QWidget
 
 from app.capture import Rect, exclude_window_from_capture, physical_cursor_position
-from app.renderer import OverlayPatch, RenderedBlock, contrast_outline
+from app.renderer import (
+    MIN_LOGICAL_FONT_SIZE,
+    OverlayPatch,
+    RenderedBlock,
+    SourceLayout,
+    SourceRow,
+    contrast_outline,
+    layout_horizontal_text,
+)
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -39,6 +47,89 @@ def _logical_rect_for_physical(rect: Rect, screen, origin: tuple[int, int]) -> t
     ), dpr
 
 
+def _to_logical_source_layout(layout: SourceLayout | None, dpr: float) -> SourceLayout | None:
+    """Convert physical capture coordinates in SourceLayout to Qt logical pixels once."""
+    if layout is None or dpr <= 0 or dpr == 1.0:
+        return layout
+    scale = 1.0 / dpr
+    rows = tuple(
+        SourceRow(
+            bounds=tuple(round(v * scale) for v in row.bounds),
+            center_y=row.center_y * scale,
+            median_ink_height=row.median_ink_height * scale,
+        )
+        for row in layout.rows
+    )
+    return SourceLayout(
+        bounds=tuple(round(v * scale) for v in layout.bounds),
+        glyph_size=layout.glyph_size * scale,
+        left_aligned=layout.left_aligned,
+        rows=rows,
+        median_row_pitch=(
+            None if layout.median_row_pitch is None else layout.median_row_pitch * scale
+        ),
+    )
+
+
+def _qt_ink_box(fm: QFontMetrics, text: str, stroke: int) -> tuple[int, int, int, int]:
+    """Return baseline-relative half-open ink bbox (bx1, by1, bx2, by2) including stroke."""
+    if not text:
+        ascent = fm.ascent()
+        return (0, -ascent, 0, max(1, fm.height()) - ascent)
+    tb = fm.tightBoundingRect(text)
+    if tb.isEmpty():
+        tb = fm.boundingRect(text)
+    if tb.isEmpty():
+        adv = max(1, fm.horizontalAdvance(text))
+        return (-stroke, -fm.ascent() - stroke, adv + stroke, fm.descent() + stroke)
+    return (
+        tb.left() - stroke,
+        tb.top() - stroke,
+        tb.right() + 1 + stroke,
+        tb.bottom() + 1 + stroke,
+    )
+
+
+def _utf16_to_codepoint_map(text: str) -> list[int]:
+    """Map each UTF-16 code unit offset (0..utf16_len) to a Python str index."""
+    mapping: list[int] = []
+    for index, ch in enumerate(text):
+        mapping.append(index)
+        if ord(ch) > 0xFFFF:
+            mapping.append(index)
+    mapping.append(len(text))
+    return mapping
+
+
+def _qt_wrap_text_anywhere(font: QFont, text: str, max_width: int) -> list[str]:
+    """Preserve Qt's TextWrapAnywhere (character-level) wrapping for fixed-box text."""
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
+    width = max(1, max_width)
+    lines: list[str] = []
+    for paragraph in text.splitlines() or [text]:
+        if not paragraph.strip():
+            lines.append("")
+            continue
+        utf16_to_py = _utf16_to_codepoint_map(paragraph)
+        max_offset = len(utf16_to_py) - 1
+        layout = QTextLayout(paragraph, font)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            start_u16 = min(max(0, line.textStart()), max_offset)
+            end_u16 = min(max(start_u16, line.textStart() + line.textLength()), max_offset)
+            segment = paragraph[utf16_to_py[start_u16]:utf16_to_py[end_u16]].strip()
+            if segment:
+                lines.append(segment)
+        layout.endLayout()
+    return lines or [text]
+
+
 class TranslationOverlayWindow(QWidget):
     """
     Transparent always-on-top overlay excluded from screen capture (WDA_EXCLUDEFROMCAPTURE)
@@ -50,7 +141,7 @@ class TranslationOverlayWindow(QWidget):
         self._pixmap: QPixmap | None = None
         self._source_frame: np.ndarray | None = None
         self._text_blocks: list[RenderedBlock] = []
-        self._text_font: tuple[bool, int, int] = (True, 11, 28)
+        self._text_font: tuple[bool, int, int] = (True, MIN_LOGICAL_FONT_SIZE, 28)
         self._allow_font_overflow = False
         self._font_path = ""
         self._font_id = -1
@@ -181,28 +272,113 @@ class TranslationOverlayWindow(QWidget):
             return
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         auto, minimum, maximum = self._text_font
-        font = QFont(self._custom_font) if self._custom_font is not None else painter.font()
+        base_font = QFont(self._custom_font) if self._custom_font is not None else QFont(painter.font())
         for block in self._text_blocks:
             text = block.translated_text.strip()
             if block.preserve_source or not text:
                 continue
+            block.full_translated_text = block.translated_text
+            block.truncated = False
+
+            # Convert physical coordinates to Qt logical pixels exactly once.
             left, top, right, bottom = (round(value / self._dpr) for value in block.xyxy)
             box = QRect(left, top, max(1, right - left), max(1, bottom - top)).intersected(self.rect())
             if box.isEmpty():
                 continue
-            short_edge = min(box.width(), box.height())
-            size = max(6, min(26, round(short_edge * 0.7))) if auto else maximum
-            font.setPixelSize(size)
+            background_box = box
             align = Qt.AlignmentFlag.AlignCenter
             flags = int(align) | int(Qt.TextFlag.TextWrapAnywhere)
-            background_box = box
             if block.display_bounds is not None:
                 x1, y1, x2, y2 = (round(value / self._dpr) for value in block.display_bounds)
                 box = QRect(x1, y1, max(1, x2 - x1), max(1, y2 - y1)).intersected(self.rect())
+                if box.isEmpty():
+                    continue
                 horizontal = {"left": Qt.AlignmentFlag.AlignLeft, "right": Qt.AlignmentFlag.AlignRight}.get(
                     block.horizontal_alignment, Qt.AlignmentFlag.AlignHCenter)
                 flags = int(horizontal | Qt.AlignmentFlag.AlignVCenter) | int(Qt.TextFlag.TextWrapAnywhere)
-            if self._allow_font_overflow and not block.widen_horizontal:
+
+            red, green, blue = block.bg_rgb
+            luminance = 0.299 * red + 0.587 * green + 0.114 * blue
+            color = block.custom_color if block.custom_color is not None else block.fg_rgb if block.preserve_color else (
+                (20, 20, 20) if luminance >= 140 else (250, 250, 250))
+            outline = contrast_outline(color) if block.custom_color is not None or block.preserve_color else None
+
+            if not block.vertical and not (self._allow_font_overflow and not block.widen_horizontal):
+                logical_source = _to_logical_source_layout(block.source_layout, self._dpr)
+                short_edge = min(box.width(), box.height())
+                fallback_start = max(MIN_LOGICAL_FONT_SIZE, min(26, round(short_edge * 0.7)))
+                stroke_px = 1 if outline is not None else 0
+                fonts_cache: dict[int, QFont] = {}
+                metrics_cache: dict[int, QFontMetrics] = {}
+
+                def _font(sz: int) -> QFont:
+                    f = fonts_cache.get(sz)
+                    if f is None:
+                        f = QFont(base_font)
+                        f.setPixelSize(sz)
+                        fonts_cache[sz] = f
+                    return f
+
+                def _metrics(sz: int) -> QFontMetrics:
+                    fm = metrics_cache.get(sz)
+                    if fm is None:
+                        fm = QFontMetrics(_font(sz))
+                        metrics_cache[sz] = fm
+                    return fm
+
+                box_xyxy = (box.left(), box.top(), box.left() + box.width(), box.top() + box.height())
+                hlayout = layout_horizontal_text(
+                    text,
+                    box_xyxy,
+                    auto=auto,
+                    min_size=minimum,
+                    max_size=maximum,
+                    source=logical_source,
+                    widen_horizontal=block.widen_horizontal,
+                    horizontal_alignment=block.horizontal_alignment,
+                    fallback_start_size=fallback_start,
+                    stroke_for_size=lambda _sz, st=stroke_px: st,
+                    measure_ink_height=lambda sz, sample: (
+                        (lambda b: b[3] - b[1])(_qt_ink_box(_metrics(sz), sample, 0))
+                    ),
+                    measure_advance=lambda sz, s: max(
+                        _metrics(sz).horizontalAdvance(s),
+                        _metrics(sz).boundingRect(s).width(),
+                    ),
+                    measure_line=lambda sz, s, st: _qt_ink_box(_metrics(sz), s, st),
+                    wrap_text=lambda sz, s, w: _qt_wrap_text_anywhere(_font(sz), s, w),
+                )
+                block.truncated = hlayout.truncated
+                draw_font = QFont(base_font)
+                draw_font.setPixelSize(hlayout.font_size)
+                painter.setFont(draw_font)
+                painter.save()
+                painter.setClipRect(box)
+                painter.fillRect(background_box, QColor(red, green, blue))
+                for placed in hlayout.lines:
+                    if not placed.text:
+                        continue
+                    bx1, by1, _, _ = placed.ink_box
+                    draw_x = placed.x - bx1
+                    draw_y = placed.y - by1
+                    if outline is not None:
+                        painter.setPen(QColor(*outline))
+                        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            painter.drawText(draw_x + dx, draw_y + dy, placed.text)
+                    painter.setPen(QColor(*color))
+                    painter.drawText(draw_x, draw_y, placed.text)
+                painter.restore()
+                continue
+
+            font = QFont(base_font)
+            short_edge = min(box.width(), box.height())
+            allow_overflow_mode = self._allow_font_overflow and not block.widen_horizontal
+            if allow_overflow_mode:
+                size = max(6, min(26, round(short_edge * 0.7))) if auto else maximum
+            else:
+                size = max(MIN_LOGICAL_FONT_SIZE, min(26, round(short_edge * 0.7))) if auto else max(MIN_LOGICAL_FONT_SIZE, maximum)
+            font.setPixelSize(size)
+            if allow_overflow_mode:
                 painter.setFont(font)
                 canvas = self.rect()
                 if block.vertical:
@@ -220,21 +396,60 @@ class TranslationOverlayWindow(QWidget):
                 x = max(canvas.left(), min(box.center().x() - width // 2, canvas.right() - width + 1))
                 y = max(canvas.top(), min(box.center().y() - height // 2, canvas.bottom() - height + 1))
                 box = QRect(x, y, width, height)
+            vertical_chars: list[str] = []
+            vertical_ellipsis_only: tuple[int, int] | None = None
             if block.vertical:
                 chars = [char for char in text if not char.isspace()]
-                floor = size if self._allow_font_overflow and not block.widen_horizontal else 1 if block.widen_horizontal else 6 if auto else minimum
+                floor = (
+                    size
+                    if allow_overflow_mode
+                    else MIN_LOGICAL_FONT_SIZE
+                    if (block.widen_horizontal or auto)
+                    else max(MIN_LOGICAL_FONT_SIZE, minimum)
+                )
+                size = max(size, floor)
                 while size > floor and (box.width() // size) * (box.height() // size) < len(chars):
                     size -= 1
-                rows = max(1, box.height() // size)
-                columns = (len(chars) + rows - 1) // rows
-                if columns > 1:
-                    longer_rows = (len(chars) + columns - 2) // (columns - 1)
-                    compact_size = box.height() // longer_rows
-                    if max(floor, round(size * 0.85)) <= compact_size < size:
-                        size = compact_size
+                if allow_overflow_mode:
+                    rows = max(1, box.height() // size)
+                    columns = (len(chars) + rows - 1) // rows
+                    if columns > 1:
+                        longer_rows = (len(chars) + columns - 2) // (columns - 1)
+                        compact_size = box.height() // longer_rows
+                        if max(floor, round(size * 0.85)) <= compact_size < size:
+                            size = compact_size
+                    vertical_chars = chars
+                else:
+                    max_rows = box.height() // size
+                    max_cols = box.width() // size
+                    capacity = max_rows * max_cols
+                    if len(chars) <= capacity:
+                        columns = (len(chars) + max_rows - 1) // max_rows if max_rows > 0 else 0
+                        if columns > 1:
+                            longer_rows = (len(chars) + columns - 2) // (columns - 1)
+                            compact_size = box.height() // longer_rows
+                            if (
+                                max(floor, round(size * 0.85)) <= compact_size < size
+                                and (box.width() // compact_size) * (box.height() // compact_size) >= len(chars)
+                            ):
+                                size = compact_size
+                        vertical_chars = chars
+                    else:
+                        block.truncated = True
+                        if capacity > 0:
+                            vertical_chars = (chars[:capacity - 1] + ["…"]) if capacity > 1 else ["…"]
+                        else:
+                            font.setPixelSize(size)
+                            stroke_px = 1 if outline is not None else 0
+                            ebx1, eby1, ebx2, eby2 = _qt_ink_box(QFontMetrics(font), "…", stroke_px)
+                            ew, eh = ebx2 - ebx1, eby2 - eby1
+                            if ew <= box.width() and eh <= box.height():
+                                ex = box.left() + (box.width() - ew) // 2 - ebx1
+                                ey = box.top() + (box.height() - eh) // 2 - eby1
+                                vertical_ellipsis_only = (ex, ey)
                 font.setPixelSize(size)
             else:
-                floor = size if self._allow_font_overflow and not block.widen_horizontal else 1 if block.widen_horizontal else 6 if auto else minimum
+                floor = size if allow_overflow_mode else MIN_LOGICAL_FONT_SIZE if (block.widen_horizontal or auto) else max(MIN_LOGICAL_FONT_SIZE, minimum)
                 while size > floor:
                     painter.setFont(font)
                     if painter.boundingRect(box, flags, text).height() <= box.height():
@@ -244,12 +459,7 @@ class TranslationOverlayWindow(QWidget):
             painter.setFont(font)
             painter.save()
             painter.setClipRect(box)
-            red, green, blue = block.bg_rgb
             painter.fillRect(background_box, QColor(red, green, blue))
-            luminance = 0.299 * red + 0.587 * green + 0.114 * blue
-            color = block.custom_color if block.custom_color is not None else block.fg_rgb if block.preserve_color else (
-                (20, 20, 20) if luminance >= 140 else (250, 250, 250))
-            outline = contrast_outline(color) if block.custom_color is not None or block.preserve_color else None
 
             def draw_text(rect, text_flags, value):
                 if outline is not None:
@@ -259,14 +469,23 @@ class TranslationOverlayWindow(QWidget):
                 painter.setPen(QColor(*color))
                 painter.drawText(rect, text_flags, value)
             if block.vertical:
-                rows = max(1, box.height() // size)
-                for index, char in enumerate(chars):
-                    column = index // rows
-                    x = box.right() + 1 - (column + 1) * size if block.vertical_rtl else box.left() + column * size
-                    if x < box.left() or x >= box.right() + 1:
-                        break
-                    y = box.top() + (index % rows) * size
-                    draw_text(QRect(x, y, size, size), int(align), char)
+                if vertical_chars:
+                    rows = max(1, box.height() // size)
+                    for index, char in enumerate(vertical_chars):
+                        column = index // rows
+                        x = box.right() + 1 - (column + 1) * size if block.vertical_rtl else box.left() + column * size
+                        if x < box.left() or x >= box.right() + 1:
+                            break
+                        y = box.top() + (index % rows) * size
+                        draw_text(QRect(x, y, size, size), int(align), char)
+                elif vertical_ellipsis_only is not None:
+                    ex, ey = vertical_ellipsis_only
+                    if outline is not None:
+                        painter.setPen(QColor(*outline))
+                        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            painter.drawText(ex + dx, ey + dy, "…")
+                    painter.setPen(QColor(*color))
+                    painter.drawText(ex, ey, "…")
             else:
                 draw_text(box, flags, text)
             painter.restore()

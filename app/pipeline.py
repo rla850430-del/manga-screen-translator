@@ -285,13 +285,13 @@ class TranslationPipeline:
     # ------------------------------------------------------------ frame process
 
     def process_frame(
-        self, bgr_img: np.ndarray, cancelled: Cancelled = lambda: False,
+        self, bgr_img: np.ndarray, cancelled: Cancelled = lambda: False, dpr: float = 1.0,
     ) -> PipelineResult | None:
         with ExitStack() as stack:
-            return self._process_frame(bgr_img, cancelled, stack)
+            return self._process_frame(bgr_img, cancelled, stack, dpr=dpr)
 
     def _process_frame(
-        self, bgr_img: np.ndarray, cancelled: Cancelled, stack: ExitStack,
+        self, bgr_img: np.ndarray, cancelled: Cancelled, stack: ExitStack, dpr: float = 1.0,
     ) -> PipelineResult | None:
         job = _FrameJob(stack, cancelled)
         if cancelled():
@@ -323,7 +323,7 @@ class TranslationPipeline:
 
         if self.config.fast_text_overlay:
             return self._compose_text_overlay(bgr_img, blocks, block_filter, job)
-        return self._compose_restored_patch(bgr_img, mask, blocks, block_filter, job)
+        return self._compose_restored_patch(bgr_img, mask, blocks, block_filter, job, dpr=dpr)
 
     def _translate(self, blocks: list[DetectedBlock], cancelled: Cancelled) -> tuple[list[str], float]:
         if cancelled():
@@ -399,6 +399,7 @@ class TranslationPipeline:
     def _rendered_block(self, block: DetectedBlock, translated: str, *,
                         custom_color: tuple[int, int, int] | None,
                         source_mask: np.ndarray | None = None,
+                        frame_size: tuple[int, int] | None = None,
                         detection_mode: str | None = None,
                         comic_mode: bool | None = None) -> RenderedBlock:
         machine = isinstance(self.translator, MachineTranslator)
@@ -408,6 +409,7 @@ class TranslationPipeline:
             layout = measure_source_layout(
                 source_mask, block.xyxy, block.lines, block.vertical,
                 prefer_left=not effective_comic,
+                frame_size=frame_size,
             )
         return RenderedBlock(
             xyxy=block.xyxy,
@@ -433,6 +435,7 @@ class TranslationPipeline:
         rendered = [
             self._rendered_block(
                 block, translated, custom_color=custom_color, source_mask=source_mask,
+                frame_size=(width, height),
                 detection_mode=detection_mode, comic_mode=comic_mode,
             )
             for block, translated in block_filter.filter_translated(blocks, translations)
@@ -472,7 +475,7 @@ class TranslationPipeline:
 
     def _compose_restored_patch(
         self, bgr_img: np.ndarray, mask: np.ndarray, blocks: list[DetectedBlock],
-        block_filter: FrameOCRFilter, job: _FrameJob,
+        block_filter: FrameOCRFilter, job: _FrameJob, dpr: float = 1.0,
     ) -> PipelineResult | None:
         assert self.inpainter is not None
         if not job.translations:
@@ -516,6 +519,7 @@ class TranslationPipeline:
             auto_font_size=self.config.auto_font_size,
             allow_overflow=self.config.allow_font_overflow,
             overlay_font_path=self.config.overlay_font_path,
+            dpr=dpr,
         )
         job.timings["render"] = _elapsed_ms(t4)
         self._record_translator_device(job.timings)

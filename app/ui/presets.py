@@ -24,7 +24,7 @@ def builtin_presets() -> dict[str, tuple[str, dict[str, object]]]:
         "capture_interval_ms": 150,
         "debounce_ms": 100,
         "diff_threshold": 2.2,
-        "min_font_size": 12,
+        "min_font_size": 10,
         "max_font_size": 40,
         "background_translation": False,
         "show_region_outline": True,

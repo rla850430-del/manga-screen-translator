@@ -10,7 +10,7 @@ from PySide6.QtCore import QThread, Signal
 
 from app.capture import (
     FrameSignature, Rect, ScreenCapturer, WindowCaptureBlockedError, frame_signature,
-    get_window_rect, is_foreground_window, signature_diff,
+    get_window_rect, is_foreground_window, monitor_scale_for_rect, signature_diff,
 )
 from app.config import AppConfig
 from app.localization import localize
@@ -141,6 +141,7 @@ class MonitorWorker(QThread):
         reference_frame: np.ndarray | None = None
         reference: FrameSignature | None = None
         last_rect: Rect | None = None
+        last_dpr: float | None = None
         last_target = None
         capture_blocked = False
         recheck_blocked = False
@@ -180,6 +181,7 @@ class MonitorWorker(QThread):
                     if last_rect is not None:
                         self.rect_updated.emit(None)
                     last_rect = None
+                    last_dpr = None
                     last_seen = None
                     last_target = target
                     capture_blocked = recheck_blocked = False
@@ -221,6 +223,7 @@ class MonitorWorker(QThread):
                     if last_rect is not None:
                         self.rect_updated.emit(None)
                         last_rect = None
+                        last_dpr = None
                     last_seen = None
                     self._wake.wait(0.15)
                     continue
@@ -237,6 +240,7 @@ class MonitorWorker(QThread):
                     if hwnd and last_rect is not None:
                         self.rect_updated.emit(None)
                         last_rect = None
+                        last_dpr = None
                         last_seen = None
                     if isinstance(exc, WindowCaptureBlockedError):
                         if not capture_blocked or recheck_blocked:
@@ -259,10 +263,12 @@ class MonitorWorker(QThread):
                     self.status_changed.emit(self._tr("감시 중..."))
                 capture_blocked = recheck_blocked = False
 
-                if rect != last_rect:
+                dpr = monitor_scale_for_rect(rect)
+                if rect != last_rect or dpr != last_dpr:
                     invalidate()
                     self.rect_updated.emit(rect)
                     last_rect = rect
+                    last_dpr = dpr
                     last_seen = None
                     dirty = True
                     last_change_ts = time.monotonic()
@@ -331,7 +337,7 @@ class MonitorWorker(QThread):
                         if not cfg.fast_text_overlay:
                             status += self._tr(" · LaMa 복원")
                         self.status_changed.emit(self._tr("{} 중...").format(status))
-                        pending = pool.submit(self._pipeline.process_frame, frame, obsolete.is_set)
+                        pending = pool.submit(self._pipeline.process_frame, frame, obsolete.is_set, dpr)
                         pending.add_done_callback(lambda _: self._wake.set())
 
                 next_capture = captured_at + max(120, cfg.capture_interval_ms) / 1000

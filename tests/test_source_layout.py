@@ -25,15 +25,17 @@ class SourceLayoutTests(unittest.TestCase):
             mask[top + 2:top + 8, 10:30] = 255
             mask[top + 4:top + 12, 40:70] = 255
 
-        for source_mask, expected_height, edge in ((None, 11.0, 0), (mask, 7.0, 1)):
+        for source_mask, expected_height in ((None, 11.0), (mask, 7.0)):
             with self.subTest(mask=source_mask is not None):
-                layout = measure_source_layout(source_mask, (10, 10, 70, 64), lines, False, True)
+                layout = measure_source_layout(
+                    source_mask, (10, 10, 70, 64), lines, False, True,
+                    frame_size=(100, 80),
+                )
                 self.assertEqual([row.bounds for row in layout.rows], [
-                    (10, 10, 70 + edge, 24 + edge), (10, 28, 70 + edge, 42 + edge),
-                    (10, 50, 70 + edge, 64 + edge),
+                    (10, 10, 70, 24), (10, 28, 70, 42),
+                    (10, 50, 70, 64),
                 ])
-                self.assertEqual([row.center_y for row in layout.rows],
-                                 [center + edge / 2 for center in (17, 35, 57)])
+                self.assertEqual([row.center_y for row in layout.rows], [17.0, 35.0, 57.0])
                 self.assertEqual([row.median_ink_height for row in layout.rows], [expected_height] * 3)
                 self.assertEqual(layout.median_row_pitch, 20.0)
 
@@ -55,24 +57,39 @@ class SourceLayoutTests(unittest.TestCase):
         self.assertEqual(layout.median_row_pitch, 13.0)
 
     def test_equal_centers_do_not_produce_zero_pitch(self):
-        lines = [_quad(0, 10, 30, 20), _quad(35, 6, 70, 28), _quad(75, 15, 90, 19)]
-        layout = measure_source_layout(None, (0, 6, 90, 28), lines, False, False)
+        # Horizontally overlapping fragments sharing the same vertical center
+        # split in the initial pass and must coalesce in the center-merge pass.
+        lines = [_quad(10, 10, 70, 24), _quad(10, 6, 70, 28), _quad(20, 15, 50, 19)]
+        layout = measure_source_layout(None, (10, 6, 70, 28), lines, False, False)
         self.assertEqual([row.center_y for row in layout.rows], [17.0])
         self.assertIsNone(layout.median_row_pitch)
 
-    def test_masked_row_bounds_clip_to_frame(self):
-        mask = np.zeros((20, 30), dtype=np.uint8)
-        layout = measure_source_layout(mask, (0, 0, 30, 20), [
-            _quad(-2, -3, 30, 22), _quad(35, 1, 40, 8),
-        ], False, False)
-        self.assertEqual([row.bounds for row in layout.rows], [(0, 0, 30, 20)])
+    def test_overlapping_same_row_fragments_differing_by_one_pixel_merge(self):
+        # Overlapping same-row fragments whose top+bottom differs by 1px must merge
+        # instead of splitting into two rows with a 0.5px pitch.
+        lines = [_quad(10, 10, 70, 30), _quad(66, 10, 72, 29)]
+        layout = measure_source_layout(None, (10, 10, 72, 30), lines, False, False)
+        self.assertEqual(len(layout.rows), 1)
+        self.assertEqual(layout.rows[0].bounds, (10, 10, 72, 30))
+        self.assertIsNone(layout.median_row_pitch)
 
-    def test_maskless_layout_keeps_qt_pixels_unchanged(self):
+    def test_masked_and_maskless_row_bounds_clip_to_frame_identically(self):
+        mask = np.zeros((20, 30), dtype=np.uint8)
+        lines = [_quad(-2, -3, 35, 22), _quad(35, 1, 40, 8)]
+        masked = measure_source_layout(mask, (0, 0, 30, 20), lines, False, False)
+        maskless = measure_source_layout(
+            None, (0, 0, 30, 20), lines, False, False, frame_size=(30, 20),
+        )
+        self.assertEqual([row.bounds for row in masked.rows], [(0, 0, 30, 20)])
+        self.assertEqual([row.bounds for row in maskless.rows], [(0, 0, 30, 20)])
+        self.assertEqual([row.center_y for row in masked.rows], [row.center_y for row in maskless.rows])
+        self.assertEqual(masked.bounds, maskless.bounds)
+
+    def test_maskless_layout_drives_qt_placement(self):
         from PySide6.QtWidgets import QApplication
 
         from app.capture import Rect
         from app.overlay import TranslationOverlayWindow
-        from app.renderer import SourceLayout
 
         with patch.dict("os.environ", {"QT_QPA_PLATFORM": "offscreen"}):
             self.application = QApplication.instance() or QApplication([])
@@ -80,24 +97,23 @@ class SourceLayoutTests(unittest.TestCase):
         frame = np.zeros((60, 120, 3), dtype=np.uint8)
         layout = measure_source_layout(None, box, [
             _quad(10, 10, 100, 22), _quad(10, 36, 70, 50),
-        ], False, False)
+        ], False, False, frame_size=(120, 60))
         self.assertEqual(layout.bounds, (10, 10, 100, 50))
         self.assertEqual(layout.glyph_size, 13.0)
         self.assertTrue(layout.left_aligned)
-        block = RenderedBlock(box, "source", "Translated text", False,
+        block = RenderedBlock(box, "source", "Translated\ntext", False,
                               (255, 255, 255), (0, 0, 0), source_layout=layout)
-        previous = replace(block, source_layout=SourceLayout(
-            box, 50, False, layout.rows, layout.median_row_pitch,
-        ))
+        baseline = replace(block, source_layout=None)
         window = TranslationOverlayWindow()
         self.addCleanup(window.close)
         rect = Rect(0, 0, 120, 60)
-        window.set_text(rect, [previous], auto=True, minimum=8, maximum=24, source_frame=frame)
+        window.set_text(rect, [baseline], auto=True, minimum=10, maximum=24, source_frame=frame)
         before = window.translated_frame()
-        window.set_text(rect, [block], auto=True, minimum=8, maximum=24, source_frame=frame)
+        window.set_text(rect, [block], auto=True, minimum=10, maximum=24, source_frame=frame)
         after = window.translated_frame()
         self.assertTrue(np.any(before))
-        np.testing.assert_array_equal(before, after)
+        self.assertTrue(np.any(after))
+        self.assertFalse(np.array_equal(before, after))
 
     def test_single_row_has_no_pitch(self):
         layout = measure_source_layout(None, (1, 2, 40, 12), [
@@ -120,19 +136,19 @@ class SourceLayoutTests(unittest.TestCase):
                 self.assertEqual(layout.rows, ())
                 self.assertIsNone(layout.median_row_pitch)
 
-    def test_row_metadata_keeps_pillow_pixels_unchanged(self):
-        box = (10, 10, 100, 50)
-        frame = np.zeros((60, 120, 3), dtype=np.uint8)
+    def test_row_metadata_drives_pillow_row_placement(self):
+        box = (10, 10, 130, 80)
+        frame = np.zeros((90, 140, 3), dtype=np.uint8)
         mask = np.zeros(frame.shape[:2], dtype=np.uint8)
         layout = measure_source_layout(mask, box, [
-            _quad(10, 10, 100, 22), _quad(10, 36, 100, 50),
+            _quad(10, 12, 120, 26), _quad(10, 54, 120, 68),
         ], False, True)
-        block = RenderedBlock(box, "source", "Translated text", False,
+        block = RenderedBlock(box, "source", "First\nSecond", False,
                               (255, 255, 255), (0, 0, 0), source_layout=layout)
-        previous = replace(block, source_layout=replace(layout, rows=(), median_row_pitch=None))
-        before = build_overlay_patch(frame, mask, [previous], "")
+        without_rows = replace(block, source_layout=replace(layout, rows=(), median_row_pitch=None))
+        before = build_overlay_patch(frame, mask, [without_rows], "")
         after = build_overlay_patch(frame, mask, [block], "")
         self.assertIsNotNone(before)
         self.assertIsNotNone(after)
         self.assertEqual((before.x, before.y), (after.x, after.y))
-        np.testing.assert_array_equal(before.rgba, after.rgba)
+        self.assertFalse(np.array_equal(before.rgba, after.rgba))

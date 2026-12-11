@@ -15,6 +15,7 @@ class BuiltinPresetTests(unittest.TestCase):
         for label, settings in presets.values():
             self.assertTrue(label)
             self.assertFalse(set(settings) - config_fields)
+            self.assertEqual(settings["min_font_size"], 10)
 
     def test_preset_modes_and_low_spec_policy(self):
         presets = builtin_presets()
