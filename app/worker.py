@@ -9,8 +9,8 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 from app.capture import (
-    FrameSignature, Rect, ScreenCapturer, frame_signature, get_window_rect, is_foreground_window,
-    signature_diff,
+    FrameSignature, Rect, ScreenCapturer, WindowCaptureBlockedError, frame_signature,
+    get_window_rect, is_foreground_window, signature_diff,
 )
 from app.config import AppConfig
 from app.localization import localize
@@ -142,6 +142,8 @@ class MonitorWorker(QThread):
         reference: FrameSignature | None = None
         last_rect: Rect | None = None
         last_target = None
+        capture_blocked = False
+        recheck_blocked = False
         waiting_for_window = False
         dirty = True
         refresh = False
@@ -172,15 +174,26 @@ class MonitorWorker(QThread):
                     dirty = True
                     self._wake.wait(0.2)
                     continue
+                target = (mode, hwnd, static_rect)
+                if target != last_target:
+                    invalidate()
+                    if last_rect is not None:
+                        self.rect_updated.emit(None)
+                    last_rect = None
+                    last_seen = None
+                    last_target = target
+                    capture_blocked = recheck_blocked = False
+                recheck_blocked |= capture_blocked and force
                 if reset:
                     invalidate()
                     refresh = False
                     dirty = True
-                    if not cfg.automatic_translation and not force:
+                    if not hwnd and not cfg.automatic_translation and not force:
                         self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
                 refresh |= force
                 if not prepared and (cfg.automatic_translation or refresh):
-                    self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
+                    if not capture_blocked:
+                        self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
                     engine = self._pipeline.embedded
                     preparation = pool.submit(engine.prepare) if engine is not None else None
                     self._pipeline.ensure_loaded()
@@ -195,16 +208,9 @@ class MonitorWorker(QThread):
                 if force:
                     invalidate()
 
-                target = (mode, hwnd, static_rect)
-                if target != last_target:
-                    invalidate()
-                    last_rect = None
-                    last_seen = None
-                    last_target = target
-
                 if hwnd:
                     rect = get_window_rect(hwnd) if is_foreground_window(hwnd) else None
-                    if rect is None and not waiting_for_window:
+                    if rect is None and not waiting_for_window and not capture_blocked:
                         self.status_changed.emit(self._tr("선택한 창이 앞에 오면 번역을 재개합니다."))
                     waiting_for_window = rect is None
                 else:
@@ -219,16 +225,6 @@ class MonitorWorker(QThread):
                     self._wake.wait(0.15)
                     continue
 
-                if rect != last_rect:
-                    invalidate()
-                    self.rect_updated.emit(rect)
-                    last_rect = rect
-                    last_seen = None
-                    dirty = True
-                    last_change_ts = time.monotonic()
-                    if not cfg.automatic_translation and not refresh:
-                        self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
-
                 if not self._overlay_enabled:
                     self._wake.wait(0.2)
                     continue
@@ -238,11 +234,19 @@ class MonitorWorker(QThread):
                     frame = capturer.grab_selected_window(hwnd, rect) if hwnd else capturer.grab(rect)
                 except Exception as exc:
                     invalidate()
-                    if hwnd:
+                    if hwnd and last_rect is not None:
                         self.rect_updated.emit(None)
                         last_rect = None
                         last_seen = None
-                    self.error_occurred.emit(self._tr("화면 캡처 오류: ") + str(exc))
+                    if isinstance(exc, WindowCaptureBlockedError):
+                        if not capture_blocked or recheck_blocked:
+                            self.error_occurred.emit(self._tr("이 창은 화면 캡처가 막혀 있어 번역할 수 없습니다."))
+                            self.status_changed.emit(self._tr("화면 캡처 차단됨"))
+                        capture_blocked = True
+                        recheck_blocked = False
+                        refresh = False
+                    else:
+                        self.error_occurred.emit(self._tr("화면 캡처 오류: ") + str(exc))
                     self._wake.wait(0.5)
                     continue
 
@@ -250,6 +254,22 @@ class MonitorWorker(QThread):
                     invalidate()
                     self._wake.wait(0.05)
                     continue
+
+                if capture_blocked and cfg.automatic_translation:
+                    self.status_changed.emit(self._tr("감시 중..."))
+                capture_blocked = recheck_blocked = False
+
+                if rect != last_rect:
+                    invalidate()
+                    self.rect_updated.emit(rect)
+                    last_rect = rect
+                    last_seen = None
+                    dirty = True
+                    last_change_ts = time.monotonic()
+                    if not cfg.automatic_translation and not refresh:
+                        self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
+                elif hwnd and reset and not cfg.automatic_translation and not refresh:
+                    self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
 
                 signature = frame_signature(frame)
                 changed = reference is not None and signature_diff(signature, reference) >= cfg.diff_threshold

@@ -118,14 +118,29 @@ def is_foreground_window(hwnd: int) -> bool:
     return win32gui.GetForegroundWindow() == hwnd and not win32gui.IsIconic(hwnd)
 
 
+class WindowCaptureBlockedError(RuntimeError):
+    def __init__(self, message: str = "The selected window blocks screen capture.") -> None:
+        super().__init__(message)
+
+
+def _get_window_display_affinity(hwnd: int) -> int | None:
+    try:
+        getter = ctypes.windll.user32.GetWindowDisplayAffinity
+        getter.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        getter.restype = wintypes.BOOL
+        affinity = wintypes.DWORD()
+        if getter(hwnd, ctypes.byref(affinity)):
+            return affinity.value
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
 def _can_capture_visible_window(hwnd: int, rect: Rect) -> bool:
     """Check that the rectangle is still occupied by the selected foreground window."""
     if not is_foreground_window(hwnd) or get_window_rect(hwnd) != rect:
         return False
 
-    user32 = ctypes.windll.user32
-    user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    user32.GetWindowDisplayAffinity.restype = wintypes.BOOL
     seen = {hwnd}
     try:
         above = win32gui.GetWindow(hwnd, win32con.GW_HWNDPREV)
@@ -141,9 +156,8 @@ def _can_capture_visible_window(hwnd: int, rect: Rect) -> bool:
                         wintypes.HWND(above), wintypes.DWORD(DWMWA_CLOAKED),
                         ctypes.byref(cloaked), ctypes.sizeof(cloaked),
                     )
-                    affinity = wintypes.DWORD()
-                    excluded = user32.GetWindowDisplayAffinity(above, ctypes.byref(affinity))
-                    if not cloaked.value and not (excluded and affinity.value == WDA_EXCLUDEFROMCAPTURE):
+                    affinity = _get_window_display_affinity(above)
+                    if not cloaked.value and affinity != WDA_EXCLUDEFROMCAPTURE:
                         return False
             above = win32gui.GetWindow(above, win32con.GW_HWNDPREV)
     except pywintypes.error:
@@ -151,7 +165,7 @@ def _can_capture_visible_window(hwnd: int, rect: Rect) -> bool:
     return True
 
 
-def grab_window(hwnd: int, rect: Rect) -> np.ndarray:
+def _grab_window(hwnd: int, rect: Rect) -> np.ndarray:
     """Render the selected window itself, then crop its invisible borders."""
     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
     width, height = right - left, bottom - top
@@ -283,6 +297,9 @@ class ScreenCapturer:
         return cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
 
     def grab_selected_window(self, hwnd: int, rect: Rect) -> np.ndarray:
+        if _get_window_display_affinity(hwnd):
+            raise WindowCaptureBlockedError
+
         # Desktop capture can read hardware-accelerated windows that render blank to PrintWindow.
         if _can_capture_visible_window(hwnd, rect):
             try:
@@ -292,7 +309,7 @@ class ScreenCapturer:
             else:
                 if _can_capture_visible_window(hwnd, rect):
                     return frame
-        return grab_window(hwnd, rect)
+        return _grab_window(hwnd, rect)
 
     def close(self) -> None:
         if self._sct is not None:

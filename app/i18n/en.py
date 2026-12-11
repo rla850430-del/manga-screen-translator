@@ -239,6 +239,8 @@ MESSAGES = {
     '(오버레이 토글)': ' (Toggle overlay)',
     '내장 엔진 준비 오류: ': 'Local engine preparation failed: ',
     '화면 캡처 오류: ': 'Screen capture failed: ',
+    '이 창은 화면 캡처가 막혀 있어 번역할 수 없습니다.': 'This window blocks screen capture and cannot be translated.',
+    '화면 캡처 차단됨': 'Screen capture blocked',
     '감시 중 · {count}개 말풍선 번역 완료 ({elapsed:.0f}ms)': 'Monitoring · {count} blocks translated ({elapsed:.0f}ms)',
     '번역 파이프라인 오류: ': 'Translation pipeline failed: ',
     '{} 중...': '{}…',
