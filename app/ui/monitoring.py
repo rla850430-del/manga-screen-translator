@@ -18,6 +18,8 @@ from app.worker import MonitorWorker
 class WindowMonitoringMixin:
     """Coordinate capture/translation lifecycle and present worker results."""
 
+    _overlay_frame_event = None
+
     def _on_watch_mode_toggled(self, _button, checked: bool) -> None:
         if checked:
             self._on_mode_changed()
@@ -75,13 +77,18 @@ class WindowMonitoringMixin:
         if rect is None:
             self._sync_region_outline()
             return
+        target_changed = self._watched_hwnd is not None or rect != self._selected_region
+        if target_changed:
+            self._overlay_frame_event = None
+            self.overlay.clear_patch(reset_expansion=True)
         self._selected_region = rect
         self.btn_clear_region.setEnabled(True)
         self.chk_watch_region.setChecked(True)
         if self._worker is not None and not self._worker_stopping and self._worker.isRunning():
             self._watched_hwnd = None
             self._foreground_timer.stop()
-            self.overlay.clear_patch()
+            if not target_changed:
+                self.overlay.clear_patch()
             # Match F10 for user-selected regions when background translation
             # is enabled, even in manual mode; avoid refreshing on mere motion.
             refresh = not self.combo_translation_mode.currentData() and self.chk_background_translation.isChecked()
@@ -98,7 +105,8 @@ class WindowMonitoringMixin:
         self._sync_region_outline()
         if self._watched_hwnd is not None:
             return
-        self.overlay.clear_patch()
+        self._overlay_frame_event = None
+        self.overlay.clear_patch(reset_expansion=True)
         self.overlay.hide()
         if self._worker is not None and self._worker.isRunning():
             self._worker.configure_region(None)
@@ -181,7 +189,8 @@ class WindowMonitoringMixin:
         self.btn_start.setEnabled(False)
         self.btn_refresh_now.setEnabled(False)
         self.lbl_status.setText(self._tr("감시 중지 중…"))
-        self.overlay.clear_patch()
+        self._overlay_frame_event = None
+        self.overlay.clear_patch(reset_expansion=True)
         self.overlay.hide()
         self._worker.stop()
 
@@ -192,7 +201,8 @@ class WindowMonitoringMixin:
         self._worker_stopping = False
         self._watched_hwnd = None
         self._foreground_timer.stop()
-        self.overlay.clear_patch()
+        self._overlay_frame_event = None
+        self.overlay.clear_patch(reset_expansion=True)
         self.overlay.hide()
         self.combo_preset.setEnabled(True)
         self.btn_save_preset.setEnabled(True)
@@ -257,12 +267,15 @@ class WindowMonitoringMixin:
 
     def _on_toggle_overlay(self, checked: bool) -> None:
         self.config.show_overlay = checked
+        if not checked:
+            self.overlay.reset_expansion()
         self._sync_region_outline()
         background = self.config.background_translation
         if not background:
             self.overlay.clear_patch()
         if checked and self._target_is_active():
             self.overlay.show()
+            self._refresh_overlay_reference()
         else:
             self.overlay.hide()
         self.btn_refresh_now.setEnabled((checked or background) and self._worker is not None and not self._worker_stopping)
@@ -276,15 +289,18 @@ class WindowMonitoringMixin:
 
     def _on_rect_updated(self, rect: Rect | None) -> None:
         if rect is None or not self._target_is_active(rect):
+            self._overlay_frame_event = None
             self.overlay.clear_patch()
             self.overlay.hide()
             return
-        self.overlay.update_geometry_physical(rect)
+        if self.overlay.update_geometry_physical(rect):
+            self._refresh_overlay_reference()
         if self.chk_show_overlay.isChecked() and not self.overlay.isVisible():
             self.overlay.show()
 
     def _on_frame_invalidated(self) -> None:
         if self.sender() is self._worker:
+            self._overlay_frame_event = None
             self.overlay.clear_patch()
             self.txt_log.clear()
 
@@ -300,17 +316,15 @@ class WindowMonitoringMixin:
                 rect, result.blocks, auto=self.config.auto_font_size,
                 minimum=self.config.min_font_size, maximum=self.config.max_font_size,
                 font_path=self.config.overlay_font_path,
-                allow_overflow=self.config.allow_font_overflow,
+                allow_overflow=not self.config.ellipsize_long_text,
                 source_frame=source_frame,
             )
         elif result.patch is None:
             self.overlay.clear_patch()
         else:
             self.overlay.set_patch(rect, result.patch, source_frame=source_frame)
-        if self.chk_show_overlay.isChecked() and self._worker is not None and self._watched_hwnd is None and cancelled is not None:
-            translated_frame = self.overlay.translated_frame()
-            if translated_frame is not None:
-                self._worker.set_overlay_reference(cancelled, translated_frame)
+        self._overlay_frame_event = cancelled
+        self._refresh_overlay_reference()
         if self.chk_show_overlay.isChecked():
             self.overlay.show()
         else:
@@ -387,6 +401,20 @@ class WindowMonitoringMixin:
             return
         QGuiApplication.clipboard().setText(self._latest_source)
         self.lbl_status.setText(self._tr("최근 OCR 원문을 클립보드에 복사했습니다."))
+
+    def _refresh_overlay_reference(self) -> None:
+        event = self._overlay_frame_event
+        if (event is None or event.is_set() or self._watched_hwnd is not None
+                or not self.chk_show_overlay.isChecked() or not self._target_is_active()):
+            return
+        translated_frame = self.overlay.translated_frame()
+        if translated_frame is not None:
+            self._worker.set_overlay_reference(event, translated_frame)
+
+    def _toggle_translation_expansion(self) -> None:
+        if (self.chk_ellipsize_long_text.isChecked() and self.overlay.isVisible()
+                and self._target_is_active() and self.overlay.toggle_expansion()):
+            self._refresh_overlay_reference()
 
     def _copy_translated_image(self) -> None:
         image = self.overlay.translated_image() if self.overlay.isVisible() and self._target_is_active() else None

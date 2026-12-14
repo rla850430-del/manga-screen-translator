@@ -517,7 +517,7 @@ class TranslationPipeline:
             max_font_size=self.config.max_font_size,
             target_language=self.config.target_language,
             auto_font_size=self.config.auto_font_size,
-            allow_overflow=self.config.allow_font_overflow,
+            allow_overflow=not self.config.ellipsize_long_text,
             overlay_font_path=self.config.overlay_font_path,
             dpr=dpr,
         )

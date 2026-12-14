@@ -1,3 +1,5 @@
+from concurrent.futures import Future
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +11,93 @@ from app.worker import MonitorWorker
 
 
 class WorkerCaptureAffinityTests(unittest.TestCase):
+    def test_region_compares_both_sides_of_overlay_transition_then_retires_old_reference(self):
+        rect = Rect(0, 0, 100, 100)
+        original, folded, expanded, changed = [
+            np.full((100, 100, 3), value, dtype=np.uint8)
+            for value in (0, 64, 128, 255)
+        ]
+        for name, steps in (
+            ("new composite during publication", (
+                (0.0, (expanded,), expanded, 0.0),
+                (0.1, (), folded, 0.1),
+            )),
+            ("two delayed paints", (
+                (0.0, (expanded,), folded, 0.0),
+                (0.1, (), folded, 0.1),
+                (0.2, (), expanded, 0.2),
+                (0.3, (), folded, 0.3),
+            )),
+            ("expiry uses capture start", (
+                (0.0, (expanded,), folded, 0.0),
+                (0.49, (), folded, 0.51),
+                (0.51, (), folded, 0.51),
+            )),
+            ("rapid double toggle", (
+                (0.0, (expanded, folded), expanded, 0.0),
+                (0.1, (), folded, 0.1),
+                (0.2, (), expanded, 0.2),
+            )),
+            ("unrelated change", (
+                (0.0, (expanded,), changed, 0.0),
+            )),
+        ):
+            with (
+                self.subTest(name=name),
+                patch("app.worker.TranslationPipeline") as pipeline,
+                patch("app.worker.ScreenCapturer") as capturer,
+                patch("app.worker.ThreadPoolExecutor") as executor,
+                patch("app.worker.monitor_scale_for_rect", return_value=1),
+            ):
+                pipeline.return_value.embedded = None
+                worker = MonitorWorker(AppConfig(automatic_translation=True, debounce_ms=0))
+                worker.configure_region(rect)
+                errors, invalidations, translated = [], [], []
+                worker.error_occurred.connect(errors.append)
+                worker.frame_invalidated.connect(lambda: invalidations.append(capture.call_count))
+
+                def submit(process, frame, cancelled, dpr):
+                    translated.append(frame)
+                    result = Future()
+                    result.set_result(SimpleNamespace(blocks=[], processing_ms=0))
+                    return result
+
+                executor.return_value.submit.side_effect = submit
+                worker.frame_translated.connect(
+                    lambda _, result, event, source: worker.set_overlay_reference(event, folded)
+                )
+                capture = capturer.return_value.grab
+
+                now = 0.0
+                expected_index = len(steps) + 2
+                captures = iter(((0.0, (), original, 0.0),) * 2 + steps)
+
+                def grab(_):
+                    nonlocal now
+                    _, publications, frame, now = next(captures)
+                    for composite in publications:
+                        worker.set_overlay_reference(worker._frame_cancel, composite)
+                    return frame
+
+                capture.side_effect = grab
+
+                def wait(_):
+                    nonlocal now
+                    if capture.call_count >= expected_index:
+                        worker.stop()
+                    elif capture.call_count >= 2:
+                        now = steps[capture.call_count - 2][0]
+
+                with (
+                    patch("app.worker.time", SimpleNamespace(monotonic=lambda: now)),
+                    patch.object(worker._wake, "wait", side_effect=wait),
+                ):
+                    worker.run()
+                self.assertEqual(errors, [])
+                self.assertEqual(invalidations, [expected_index])
+                self.assertEqual(len(translated), 2)
+                np.testing.assert_array_equal(translated[-1], steps[-1][2])
+
     def run_captures(self, steps):
         rect = Rect(0, 0, 100, 100)
         errors, rectangles, statuses = [], [], []

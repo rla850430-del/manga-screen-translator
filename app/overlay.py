@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from functools import partial
 
 import numpy as np
 import win32api
 import win32con
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRawFont, QTextLayout, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPicture, QPixmap, QRawFont, QTextLayout, QTextOption
 from PySide6.QtWidgets import QWidget
 
 from app.capture import Rect, exclude_window_from_capture, physical_cursor_position
@@ -18,6 +19,7 @@ from app.renderer import (
     SourceLayout,
     SourceRow,
     contrast_outline,
+    layout_expanded_text,
     layout_horizontal_text,
 )
 
@@ -139,6 +141,9 @@ class TranslationOverlayWindow(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._pixmap: QPixmap | None = None
+        self._folded_patch: OverlayPatch | None = None
+        self._expanded = False
+        self._visible_bounds = (0, 0, 0, 0)
         self._source_frame: np.ndarray | None = None
         self._text_blocks: list[RenderedBlock] = []
         self._text_font: tuple[bool, int, int] = (True, MIN_LOGICAL_FONT_SIZE, 28)
@@ -185,34 +190,58 @@ class TranslationOverlayWindow(QWidget):
         except Exception:
             pass
 
-    def update_geometry_physical(self, rect: Rect) -> None:
+    def update_geometry_physical(self, rect: Rect) -> bool:
         screen, origin = _screen_for_physical_point(rect.left + rect.width // 2, rect.top + rect.height // 2)
-        geometry, self._dpr = _logical_rect_for_physical(rect, screen, origin)
+        geometry, dpr = _logical_rect_for_physical(rect, screen, origin)
+        visible = geometry.intersected(screen.geometry()) if screen is not None else geometry
+        visible.translate(-geometry.x(), -geometry.y())
+        bounds = (visible.x(), visible.y(), visible.x() + visible.width(), visible.y() + visible.height())
+        layout_changed = self._dpr != dpr or bounds != self._visible_bounds or geometry.size() != self.size()
+        self._dpr = dpr
+        self._visible_bounds = bounds
         if self.geometry() != geometry:
             self.setGeometry(geometry)
+        if layout_changed:
+            self._refresh_patch()
+            self.update()
+        return layout_changed
 
     def set_patch(self, rect: Rect, patch: OverlayPatch | None, *, source_frame: np.ndarray | None = None) -> None:
+        self._folded_patch = None
         self.update_geometry_physical(rect)
         self._text_blocks = []
         self._source_frame = source_frame if patch is not None else None
+        self._folded_patch = patch
+        self._refresh_patch()
+        self.update()
+
+    def _refresh_patch(self) -> None:
+        patch = self._folded_patch
         if patch is None:
             self._pixmap = None
-            self.update()
             return
-
+        if patch.rebuild is not None and patch.dpr != self._dpr:
+            patch = self._folded_patch = patch.rebuild(dpr=self._dpr)
+        if self._expanded and patch.truncated_indices and patch.rebuild is not None:
+            height, width = patch.rgba.shape[:2]
+            x1, y1, x2, y2 = (round(coord * self._dpr) for coord in self._visible_bounds)
+            patch = patch.rebuild(
+                dpr=self._dpr, expanded_indices=patch.truncated_indices,
+                visible_bounds=(max(0, x1), max(0, y1), min(width, x2), min(height, y2)),
+            )
         rgba = np.ascontiguousarray(patch.rgba)
         h, w, _ = rgba.shape
         qimg = QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
         pm = QPixmap.fromImage(qimg)
         pm.setDevicePixelRatio(self._dpr)
         self._pixmap = pm
-        self.update()
 
     def set_text(
         self, rect: Rect, blocks: list[RenderedBlock], *, auto: bool,
         minimum: int, maximum: int, font_path: str = "", source_frame: np.ndarray | None = None,
         allow_overflow: bool = False,
     ) -> None:
+        self._folded_patch = None
         self.update_geometry_physical(rect)
         self._pixmap = None
         self._text_blocks = blocks
@@ -230,7 +259,36 @@ class TranslationOverlayWindow(QWidget):
                 self._custom_font.setStyleName(QRawFont(font_path, 12).styleName())
         self.update()
 
-    def clear_patch(self) -> None:
+    def toggle_expansion(self) -> bool:
+        if not self._expanded:
+            patch = self._folded_patch
+            if patch is not None:
+                if not patch.truncated_indices or patch.rebuild is None:
+                    return False
+            else:
+                # Evaluate the current folded layout even before the first paint event.
+                picture = QPicture()
+                painter = QPainter(picture)
+                try:
+                    painter.setFont(self.font())
+                    self._paint_translation(painter)
+                finally:
+                    painter.end()
+                if not any(block.truncated for block in self._text_blocks):
+                    return False
+        self._expanded = not self._expanded
+        self._refresh_patch()
+        self.update()
+        return True
+
+    def reset_expansion(self) -> None:
+        if self._expanded:
+            self.toggle_expansion()
+
+    def clear_patch(self, *, reset_expansion: bool = False) -> None:
+        if reset_expansion:
+            self._expanded = False
+        self._folded_patch = None
         self._pixmap = None
         self._text_blocks = []
         self._source_frame = None
@@ -273,12 +331,78 @@ class TranslationOverlayWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         auto, minimum, maximum = self._text_font
         base_font = QFont(self._custom_font) if self._custom_font is not None else QFont(painter.font())
+        expanded_blocks = []
+        occupied = []
+        regular_text = []
+
+        def draw_clipped(box, font, draw, background_box=None, background=None):
+            painter.setFont(font)
+            painter.save()
+            painter.setClipRect(box)
+            if background_box is not None:
+                painter.fillRect(background_box, background)
+            draw()
+            painter.restore()
+
+        def paint_regular(box, background_box, background, font, draw):
+            if self._expanded:
+                painter.fillRect(background_box.intersected(box), background)
+                regular_text.append(partial(draw_clipped, box, font, draw))
+            else:
+                draw_clipped(box, font, draw, background_box, background)
+
+        def draw_horizontal(lines, color, outline):
+            for placed in lines:
+                if not placed.text:
+                    continue
+                bx1, by1, _, _ = placed.ink_box
+                draw_x = placed.x - bx1
+                draw_y = placed.y - by1
+                if outline is not None:
+                    painter.setPen(QColor(*outline))
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        painter.drawText(draw_x + dx, draw_y + dy, placed.text)
+                painter.setPen(QColor(*color))
+                painter.drawText(draw_x, draw_y, placed.text)
+
+        def draw_box_text(box, flags, text, color, outline, vertical, vertical_rtl,
+                          size, vertical_chars, vertical_ellipsis_only):
+            def draw_text(rect, text_flags, value):
+                if outline is not None:
+                    painter.setPen(QColor(*outline))
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        painter.drawText(rect.translated(dx, dy), text_flags, value)
+                painter.setPen(QColor(*color))
+                painter.drawText(rect, text_flags, value)
+            if vertical:
+                if vertical_chars:
+                    rows = max(1, box.height() // size)
+                    for index, char in enumerate(vertical_chars):
+                        column = index // rows
+                        x = box.right() + 1 - (column + 1) * size if vertical_rtl else box.left() + column * size
+                        if x < box.left() or x >= box.right() + 1:
+                            break
+                        y = box.top() + (index % rows) * size
+                        draw_text(QRect(x, y, size, size), int(Qt.AlignmentFlag.AlignCenter), char)
+                elif vertical_ellipsis_only is not None:
+                    ex, ey = vertical_ellipsis_only
+                    if outline is not None:
+                        painter.setPen(QColor(*outline))
+                        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            painter.drawText(ex + dx, ey + dy, "…")
+                    painter.setPen(QColor(*color))
+                    painter.drawText(ex, ey, "…")
+            else:
+                draw_text(box, flags, text)
+
         for block in self._text_blocks:
+            block.truncated = False
             text = block.translated_text.strip()
+            if self._expanded and block.preserve_source:
+                occupied.append(tuple(round(value / self._dpr) for value in block.xyxy))
             if block.preserve_source or not text:
                 continue
             block.full_translated_text = block.translated_text
-            block.truncated = False
 
             # Convert physical coordinates to Qt logical pixels exactly once.
             left, top, right, bottom = (round(value / self._dpr) for value in block.xyxy)
@@ -297,7 +421,9 @@ class TranslationOverlayWindow(QWidget):
                     block.horizontal_alignment, Qt.AlignmentFlag.AlignHCenter)
                 flags = int(horizontal | Qt.AlignmentFlag.AlignVCenter) | int(Qt.TextFlag.TextWrapAnywhere)
 
+            anchor = (box.left(), box.top(), box.right() + 1, box.bottom() + 1)
             red, green, blue = block.bg_rgb
+            background = QColor(red, green, blue)
             luminance = 0.299 * red + 0.587 * green + 0.114 * blue
             color = block.custom_color if block.custom_color is not None else block.fg_rgb if block.preserve_color else (
                 (20, 20, 20) if luminance >= 140 else (250, 250, 250))
@@ -351,23 +477,13 @@ class TranslationOverlayWindow(QWidget):
                 block.truncated = hlayout.truncated
                 draw_font = QFont(base_font)
                 draw_font.setPixelSize(hlayout.font_size)
-                painter.setFont(draw_font)
-                painter.save()
-                painter.setClipRect(box)
-                painter.fillRect(background_box, QColor(red, green, blue))
-                for placed in hlayout.lines:
-                    if not placed.text:
-                        continue
-                    bx1, by1, _, _ = placed.ink_box
-                    draw_x = placed.x - bx1
-                    draw_y = placed.y - by1
-                    if outline is not None:
-                        painter.setPen(QColor(*outline))
-                        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                            painter.drawText(draw_x + dx, draw_y + dy, placed.text)
-                    painter.setPen(QColor(*color))
-                    painter.drawText(draw_x, draw_y, placed.text)
-                painter.restore()
+                if self._expanded and block.truncated:
+                    painter.fillRect(background_box, background)
+                    expanded_blocks.append((block, anchor, draw_font, color, outline, background))
+                    continue
+                occupied.append(anchor)
+                paint_regular(box, background_box, background, draw_font,
+                              partial(draw_horizontal, hlayout.lines, color, outline))
                 continue
 
             font = QFont(base_font)
@@ -456,39 +572,48 @@ class TranslationOverlayWindow(QWidget):
                         break
                     size -= 1
                     font.setPixelSize(size)
+            if self._expanded and block.truncated:
+                painter.fillRect(background_box, background)
+                expanded_blocks.append((block, anchor, font, color, outline, background))
+                continue
+            occupied.append(anchor)
+            draw = partial(
+                draw_box_text, box, flags, text, color, outline, block.vertical,
+                block.vertical_rtl, size, vertical_chars, vertical_ellipsis_only,
+            )
+            paint_regular(box, background_box, background, font, draw)
+
+        visible = self._visible_bounds
+        expanded_text = []
+        if visible[0] < visible[2] and visible[1] < visible[3]:
+            for block, anchor, font, color, outline, background in expanded_blocks:
+                metrics = QFontMetrics(font)
+                stroke = int(outline is not None)
+                bounds, glyphs = layout_expanded_text(
+                    block, anchor, visible, occupied, font.pixelSize(),
+                    lambda value: _qt_ink_box(metrics, value, stroke),
+                    metrics.horizontalAdvance,
+                )
+                x1, y1, x2, y2 = bounds
+                painter.fillRect(QRect(x1, y1, x2 - x1, y2 - y1), background)
+                expanded_text.append((bounds, font, glyphs, color, outline))
+
+        for (x1, y1, x2, y2), font, glyphs, color, outline in expanded_text:
             painter.setFont(font)
             painter.save()
-            painter.setClipRect(box)
-            painter.fillRect(background_box, QColor(red, green, blue))
-
-            def draw_text(rect, text_flags, value):
+            painter.setClipRect(QRect(x1, y1, x2 - x1, y2 - y1))
+            for x, y, value in glyphs:
                 if outline is not None:
                     painter.setPen(QColor(*outline))
                     for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                        painter.drawText(rect.translated(dx, dy), text_flags, value)
+                        painter.drawText(x1 + x + dx, y1 + y + dy, value)
                 painter.setPen(QColor(*color))
-                painter.drawText(rect, text_flags, value)
-            if block.vertical:
-                if vertical_chars:
-                    rows = max(1, box.height() // size)
-                    for index, char in enumerate(vertical_chars):
-                        column = index // rows
-                        x = box.right() + 1 - (column + 1) * size if block.vertical_rtl else box.left() + column * size
-                        if x < box.left() or x >= box.right() + 1:
-                            break
-                        y = box.top() + (index % rows) * size
-                        draw_text(QRect(x, y, size, size), int(align), char)
-                elif vertical_ellipsis_only is not None:
-                    ex, ey = vertical_ellipsis_only
-                    if outline is not None:
-                        painter.setPen(QColor(*outline))
-                        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                            painter.drawText(ex + dx, ey + dy, "…")
-                    painter.setPen(QColor(*color))
-                    painter.drawText(ex, ey, "…")
-            else:
-                draw_text(box, flags, text)
+                painter.drawText(x1 + x, y1 + y, value)
             painter.restore()
+
+        # Regular text has priority when there is no space to avoid overlap.
+        for draw in regular_text:
+            draw()
 
 
 class RegionOutlineWindow(TranslationOverlayWindow):

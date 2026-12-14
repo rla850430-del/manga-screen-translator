@@ -36,6 +36,7 @@ class ManualRegionRefreshTests(unittest.TestCase):
             with self.subTest(automatic=automatic, background=background):
                 window = SimpleNamespace(
                     _selector=None, _worker=Mock(), _worker_stopping=False,
+                    _watched_hwnd=None, _selected_region=None,
                     btn_clear_region=Mock(), chk_watch_region=Mock(), _foreground_timer=Mock(),
                     overlay=Mock(), _sync_region_outline=Mock(), combo_translation_mode=Mock(),
                     chk_background_translation=Mock(),

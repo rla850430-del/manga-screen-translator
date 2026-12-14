@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import math
 from pathlib import Path
 from typing import Callable
@@ -55,6 +56,9 @@ class OverlayPatch:
     x: int
     y: int
     rgba: np.ndarray  # H x W x 4 uint8
+    truncated_indices: tuple[int, ...] = ()
+    rebuild: Callable[..., OverlayPatch | None] | None = None
+    dpr: float = 1.0
 
 
 @dataclass
@@ -75,6 +79,109 @@ class RenderedBlock:
     vertical_rtl: bool = False
     truncated: bool = False
     full_translated_text: str | None = None
+
+
+def _place_expanded_text(anchor, width, height, visible, occupied):
+    """Find the nearest free placement using the viewport and obstacle edges."""
+    left, top, right, bottom = visible
+    width, height = min(width, right - left), min(height, bottom - top)
+
+    def clamp(value, start, end):
+        return max(start, min(value, end))
+
+    x = clamp((anchor[0] + anchor[2] - width) // 2, left, right - width)
+    y = clamp((anchor[1] + anchor[3] - height) // 2, top, bottom - height)
+    xs = {left, right - width, x}
+    ys = {top, bottom - height, y}
+    for x1, y1, x2, y2 in occupied:
+        xs.update((clamp(x1 - width, left, right - width), clamp(x2, left, right - width)))
+        ys.update((clamp(y1 - height, top, bottom - height), clamp(y2, top, bottom - height)))
+
+    def distance(point):
+        px, py = point
+        return ((px - x) ** 2 + (py - y) ** 2, py, px)
+
+    def is_free(px, py):
+        return all(px + width <= x1 or px >= x2 or py + height <= y1 or py >= y2
+                   for x1, y1, x2, y2 in occupied)
+
+    if is_free(x, y):
+        return x, y, x + width, y + height
+    for px, py in sorted(((px, py) for px in xs for py in ys), key=distance):
+        if is_free(px, py):
+            return px, py, px + width, py + height
+    return x, y, x + width, y + height
+
+
+def _wrap_expanded_text(text, max_width, measure_width):
+    """Wrap anywhere while preserving spaces and explicit empty lines."""
+    lines = []
+    for paragraph in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = ""
+        for char in paragraph:
+            candidate = line + char
+            if line and measure_width(candidate) > max_width:
+                lines.append(line)
+                line = char
+            else:
+                line = candidate
+        lines.append(line)
+    return lines
+
+
+def layout_expanded_text(block, anchor, visible, occupied, size, measure, advance, *, scale=1.0):
+    """Place all glyphs at the folded font size, clipping only at the visible boundary."""
+    max_width = visible[2] - visible[0]
+    max_height = visible[3] - visible[1]
+    text = block.full_translated_text or block.translated_text
+    # Qt draws in logical pixels; the patch rounds that same margin to device pixels.
+    inset = math.floor(2 * scale + 0.5)
+    if block.vertical:
+        chars = [char for char in text if not char.isspace()]
+        ink = {char: measure(char) for char in set(chars)}
+        cell_width = max(size, max(box[2] - box[0] for box in ink.values()))
+        cell_height = max(size, max(box[3] - box[1] for box in ink.values()))
+        rows = min(len(chars), max(1, (max_height - 2 * inset) // cell_height))
+        columns = math.ceil(len(chars) / rows)
+        width = columns * cell_width
+        height = rows * cell_height
+        glyphs = []
+        for index, char in enumerate(chars):
+            column, row = divmod(index, rows)
+            bx1, by1, bx2, by2 = ink[char]
+            column_x = column * cell_width
+            if block.vertical_rtl:
+                column_x = min(width, max(1, max_width - 2 * inset)) - (column + 1) * cell_width
+            x = column_x + (cell_width - (bx2 - bx1)) // 2 - bx1
+            y = row * cell_height + (cell_height - (by2 - by1)) // 2 - by1
+            glyphs.append((x + inset, y + inset, char))
+    else:
+        def measured_width(line):
+            left, _, right, _ = measure(line)
+            return max(advance(line), right - left)
+
+        def wrap(width):
+            lines = _wrap_expanded_text(text, max(1, width - 2 * inset), measured_width)
+            ink = [measure(line) if line.strip() else (0, 0, 0, 0) for line in lines]
+            height = sum(max(size, box[3] - box[1]) for box in ink)
+            return lines, ink, height
+
+        preferred_width = min(max_width, max(anchor[2] - anchor[0], 24 * size))
+        lines, ink, height = wrap(preferred_width)
+        if height + 2 * inset > max_height and preferred_width < max_width:
+            lines, ink, _ = wrap(max_width)
+        width = max(box[2] - box[0] for box in ink)
+        height = 0
+        glyphs = []
+        for line, (bx1, by1, bx2, by2) in zip(lines, ink):
+            spare = width - (bx2 - bx1)
+            x = {"left": 0, "right": spare}.get(block.horizontal_alignment, spare // 2)
+            if line.strip():
+                glyphs.append((x + inset - bx1, height + inset - by1, line))
+            height += max(size, by2 - by1)
+    bounds = _place_expanded_text(anchor, width + 2 * inset, height + 2 * inset, visible, occupied)
+    occupied.append(bounds)
+    return bounds, glyphs
 
 
 def allocate_horizontal_bounds(blocks: list[RenderedBlock], width: int, height: int,
@@ -1000,6 +1107,9 @@ def build_overlay_patch(
     overlay_font_path: str = "",
     allow_overflow: bool = False,
     dpr: float = 1.0,
+    *,
+    expanded_indices: tuple[int, ...] = (),
+    visible_bounds: tuple[int, int, int, int] | None = None,
 ) -> OverlayPatch | None:
     """
     Create a single RGBA overlay patch where ONLY erased text areas + rendered
@@ -1051,7 +1161,8 @@ def build_overlay_patch(
     scaled_min_font = max(1, math.ceil(min_font_size * scale))
     scaled_max_font = max(1, round(max_font_size * scale))
 
-    for blk in blocks:
+    expanded_blocks = []
+    for index, blk in enumerate(blocks):
         if blk.preserve_source or not blk.translated_text.strip():
             continue
         blk.full_translated_text = blk.translated_text
@@ -1082,6 +1193,10 @@ def build_overlay_patch(
         if blk.display_bounds is not None:
             dx1, dy1, dx2, dy2 = blk.display_bounds
             x1, y1, x2, y2 = max(0, dx1), max(0, dy1), min(w, dx2), min(h, dy2)
+        if index in expanded_indices:
+            blk.truncated = True
+            expanded_blocks.append((blk, (x1, y1, x2, y2), _get_font(min_size), fg_color, stroke_color))
+            continue
         overflow_mode = allow_overflow and not blk.widen_horizontal
         if overflow_mode:
             # Keep the preferred size and give the text room along its writing direction.
@@ -1176,10 +1291,37 @@ def build_overlay_patch(
                 stroke_fill=(*stroke_color, 255),
             )
 
+    if expanded_blocks:
+        visible = visible_bounds if visible_bounds is not None else (0, 0, w, h)
+        occupied = [blk.display_bounds or blk.xyxy for index, blk in enumerate(blocks)
+                    if index not in expanded_indices]
+        if visible[0] < visible[2] and visible[1] < visible[3]:
+            for blk, anchor, font, fg_color, stroke_color in expanded_blocks:
+                stroke = min(3, font.size // 9)
+                bounds, glyphs = layout_expanded_text(
+                    blk, anchor, visible, occupied, font.size,
+                    lambda s: _ink_box(font, s, stroke),
+                    font.getlength,
+                    scale=scale,
+                )
+                x1, y1, x2, y2 = bounds
+                layer = Image.new("RGBA", (x2 - x1, y2 - y1))
+                expanded_draw = ImageDraw.Draw(layer)
+                for x, y, value in glyphs:
+                    expanded_draw.text((x, y), value, font=font, fill=(*fg_color, 255),
+                                       stroke_width=stroke, stroke_fill=(*stroke_color, 255))
+                pil_rgba.alpha_composite(layer, (x1, y1))
+
     rgba_np = np.array(pil_rgba, dtype=np.uint8)
     # Leave failed translations transparent, including when LaMa ran concurrently.
     for blk in blocks:
         if blk.preserve_source:
             x1, y1, x2, y2 = blk.xyxy
             rgba_np[max(0, y1):min(h, y2), max(0, x1):min(w, x2), 3] = 0
-    return OverlayPatch(x=0, y=0, rgba=rgba_np)
+    rebuild = partial(
+        build_overlay_patch, inpainted_bgr, text_mask, blocks, font_path,
+        min_font_size, max_font_size, target_language, auto_font_size,
+        overlay_font_path, allow_overflow,
+    )
+    truncated = tuple(index for index, blk in enumerate(blocks) if blk.truncated)
+    return OverlayPatch(x=0, y=0, rgba=rgba_np, truncated_indices=truncated, rebuild=rebuild, dpr=dpr)

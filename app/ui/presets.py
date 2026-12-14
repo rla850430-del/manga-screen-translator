@@ -19,7 +19,7 @@ def builtin_presets() -> dict[str, tuple[str, dict[str, object]]]:
         "fast_text_overlay": False,
         "fast_general_ocr": False,
         "auto_font_size": True,
-        "allow_font_overflow": False,
+        "ellipsize_long_text": True,
         "preserve_source_color": True,
         "capture_interval_ms": 150,
         "debounce_ms": 100,

@@ -148,7 +148,7 @@ class WindowSettingsMixin:
             "ocr_compute": self.combo_ocr_compute, "ocr_profile": self.combo_ocr_profile,
             "embedded_compute": self.combo_embedded_compute, "embedded_memory_mode": self.combo_memory_mode, "machine_compute": self.combo_machine_compute,
             "fast_text_overlay": self.chk_fast_text_overlay, "fast_general_ocr": self.chk_fast_general_ocr,
-            "auto_font_size": self.chk_auto_font, "allow_font_overflow": self.chk_font_overflow,
+            "auto_font_size": self.chk_auto_font, "ellipsize_long_text": self.chk_ellipsize_long_text,
             "preserve_source_color": self.chk_preserve_color, "force_horizontal_translation": self.chk_force_horizontal,
             "horizontal_expand_ratio": self.spin_horizontal_expand, "horizontal_expand_auto": self.chk_horizontal_auto,
             "horizontal_text_alignment": self.combo_horizontal_align, "vertical_rtl": self.combo_vertical_direction,
@@ -348,6 +348,12 @@ class WindowSettingsMixin:
         if self._selected_target_language() != self.config.target_language:
             self._on_live_setting_changed()
 
+    def _on_ellipsize_changed(self, checked: bool) -> None:
+        if not checked:
+            self.overlay.reset_expansion()
+            self._refresh_overlay_reference()
+        self._on_live_setting_changed()
+
     def _on_live_setting_changed(self, *_args) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.update_config(self._collect_config())
@@ -381,7 +387,7 @@ class WindowSettingsMixin:
         self.config.debounce_ms = self.spin_debounce.value()
         self.config.diff_threshold = self.spin_diff.value()
         self.config.auto_font_size = self.chk_auto_font.isChecked()
-        self.config.allow_font_overflow = self.chk_font_overflow.isChecked()
+        self.config.ellipsize_long_text = self.chk_ellipsize_long_text.isChecked()
         self.config.force_horizontal_translation = self.chk_force_horizontal.isChecked()
         self.config.horizontal_expand_ratio = self.spin_horizontal_expand.value()
         self.config.horizontal_expand_auto = self.chk_horizontal_auto.isChecked()

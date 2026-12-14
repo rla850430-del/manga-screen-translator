@@ -22,6 +22,8 @@ HOTKEY_COPY_SOURCE = 8
 HOTKEY_COPY_TRANSLATION_NUMPAD = 9
 HOTKEY_COPY_SOURCE_NUMPAD = 10
 HOTKEY_COPY_TRANSLATED_IMAGE_NUMPAD = 11
+HOTKEY_TOGGLE_EXPANSION = 12
+HOTKEY_TOGGLE_EXPANSION_NUMPAD = 13
 VK_ADD = 0x6B
 VK_SUBTRACT = 0x6D
 
@@ -60,6 +62,8 @@ class WindowHotkeyMixin:
             (HOTKEY_COPY_SOURCE_NUMPAD, 0x62, "Alt+Num2", "Alt+Num2(OCR 원문 복사)"),
             (HOTKEY_COPY_TRANSLATED_IMAGE, 0x33, "Alt+3", "Alt+3(번역 화면 복사)"),
             (HOTKEY_COPY_TRANSLATED_IMAGE_NUMPAD, 0x63, "Alt+Num3", "Alt+Num3(번역 화면 복사)"),
+            (HOTKEY_TOGGLE_EXPANSION, 0x34, "Alt+4", "Alt+4(잘린 번역 전문 보기)"),
+            (HOTKEY_TOGGLE_EXPANSION_NUMPAD, 0x64, "Alt+Num4", "Alt+Num4(잘린 번역 전문 보기)"),
         ):
             if user32.RegisterHotKey(hwnd, hk, MOD_ALT | MOD_NOREPEAT, vk):
                 self._registered_hotkeys.add(hk)
@@ -128,6 +132,9 @@ class WindowHotkeyMixin:
                 elif msg.wParam in (HOTKEY_COPY_TRANSLATED_IMAGE, HOTKEY_COPY_TRANSLATED_IMAGE_NUMPAD):
                     if msg.wParam in self._registered_hotkeys:
                         self._copy_translated_image()
+                elif msg.wParam in (HOTKEY_TOGGLE_EXPANSION, HOTKEY_TOGGLE_EXPANSION_NUMPAD):
+                    if msg.wParam in self._registered_hotkeys:
+                        self._toggle_translation_expansion()
                 else:
                     return False
                 return True

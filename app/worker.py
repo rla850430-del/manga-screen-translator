@@ -17,6 +17,9 @@ from app.localization import localize
 from app.pipeline import PipelineResult, TranslationPipeline
 
 
+_PREVIOUS_OVERLAY_REFERENCE_TTL = 0.5
+
+
 class MonitorWorker(QThread):
     """Continuously monitors a target window or screen region and translates changed frames."""
 
@@ -39,6 +42,8 @@ class MonitorWorker(QThread):
         self._frame_cancel = threading.Event()
         # Signature of the composited overlay frame, so the overlay itself is not seen as a change.
         self._overlay_reference: tuple[threading.Event, FrameSignature] | None = None
+        self._previous_overlay_reference: tuple[threading.Event, FrameSignature] | None = None
+        self._previous_overlay_reference_expires_at = 0.0
 
         self._mode: str = "region"  # "window" | "region"
         self._target_hwnd: int | None = None
@@ -107,6 +112,10 @@ class MonitorWorker(QThread):
         signature = frame_signature(frame)
         with self._lock:
             if frame_event is self._frame_cancel and not frame_event.is_set():
+                previous = self._overlay_reference
+                if previous is not None and previous[0] is frame_event:
+                    self._previous_overlay_reference = previous
+                    self._previous_overlay_reference_expires_at = time.monotonic() + _PREVIOUS_OVERLAY_REFERENCE_TTL
                 self._overlay_reference = (frame_event, signature)
 
     def stop(self) -> None:
@@ -157,6 +166,7 @@ class MonitorWorker(QThread):
             obsolete.set()
             with self._lock:
                 self._overlay_reference = None
+                self._previous_overlay_reference = None
             if reference_frame is not None:
                 reference_frame = reference = None
                 self.frame_invalidated.emit()
@@ -232,7 +242,13 @@ class MonitorWorker(QThread):
                     self._wake.wait(0.2)
                     continue
 
-                captured_at = time.monotonic()
+                capture_reference = None
+                if not hwnd:
+                    with self._lock:
+                        capture_reference = self._overlay_reference
+                        captured_at = time.monotonic()
+                else:
+                    captured_at = time.monotonic()
                 try:
                     frame = capturer.grab_selected_window(hwnd, rect) if hwnd else capturer.grab(rect)
                 except Exception as exc:
@@ -279,11 +295,26 @@ class MonitorWorker(QThread):
 
                 signature = frame_signature(frame)
                 changed = reference is not None and signature_diff(signature, reference) >= cfg.diff_threshold
-                if changed and not hwnd:
+                if not hwnd:
                     with self._lock:
                         overlay_reference = self._overlay_reference
-                    if (overlay_reference is not None and overlay_reference[0] is obsolete
-                            and signature_diff(signature, overlay_reference[1]) < cfg.diff_threshold):
+                        if captured_at >= self._previous_overlay_reference_expires_at:
+                            self._previous_overlay_reference = None
+                        previous_reference = self._previous_overlay_reference
+                    matches_current = (
+                        overlay_reference is not None and overlay_reference[0] is obsolete
+                        and signature_diff(signature, overlay_reference[1]) < cfg.diff_threshold
+                    )
+                    if matches_current:
+                        with self._lock:
+                            if self._overlay_reference is overlay_reference:
+                                self._previous_overlay_reference = None
+                    # A grab can straddle more than one publication.
+                    if changed and (matches_current or any(
+                        candidate is not None and candidate[0] is obsolete
+                        and signature_diff(signature, candidate[1]) < cfg.diff_threshold
+                        for candidate in (previous_reference, capture_reference)
+                    )):
                         # Treat the matched composite as the original frame for change detection.
                         frame, signature = reference_frame, reference
                         changed = False

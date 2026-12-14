@@ -65,7 +65,7 @@ class AppConfig:
     fast_text_overlay: bool = False
     fast_general_ocr: bool = False
     auto_font_size: bool = True
-    allow_font_overflow: bool = False
+    ellipsize_long_text: bool = True
     force_horizontal_translation: bool = False
     horizontal_expand_ratio: float = 2.5
     horizontal_expand_auto: bool = True
@@ -84,6 +84,12 @@ class AppConfig:
         if path.exists():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                _migrate_ellipsize(data)
+                presets = data.get("user_presets")
+                if isinstance(presets, dict):
+                    for preset in presets.values():
+                        if isinstance(preset, dict):
+                            _migrate_ellipsize(preset)
                 valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
                 filtered = {k: v for k, v in data.items() if k in valid_keys}
                 if filtered.get("ui_language") not in ("ko", "en", "zh"):
@@ -115,3 +121,9 @@ class AppConfig:
             json.dumps(asdict(self), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+
+
+def _migrate_ellipsize(settings: dict) -> None:
+    legacy = settings.pop("allow_font_overflow", None)
+    if isinstance(legacy, bool):
+        settings.setdefault("ellipsize_long_text", not legacy)
