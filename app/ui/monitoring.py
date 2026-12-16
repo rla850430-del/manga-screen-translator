@@ -19,6 +19,7 @@ class WindowMonitoringMixin:
     """Coordinate capture/translation lifecycle and present worker results."""
 
     _overlay_frame_event = None
+    _restart_after_monitoring = False
 
     def _on_watch_mode_toggled(self, _button, checked: bool) -> None:
         if checked:
@@ -113,6 +114,10 @@ class WindowMonitoringMixin:
             self.lbl_status.setText(self._tr("새 감시 영역을 선택하세요."))
 
     def _start_monitoring(self) -> None:
+        if self._worker_stopping:
+            if not self._close_after_monitoring:
+                self._restart_after_monitoring = True
+            return
         if not self._validate_monitoring_backend():
             return
         cfg = self._collect_config()
@@ -232,10 +237,17 @@ class WindowMonitoringMixin:
         self._sync_region_outline()
         self.btn_refresh_now.setEnabled(False)
         self.lbl_status.setText(self._tr("중지됨"))
+        restart = self._restart_after_monitoring
+        self._restart_after_monitoring = False
         if self._close_after_monitoring:
             self.close()
+        elif restart:
+            self._start_monitoring()
 
     def _toggle_monitoring(self) -> None:
+        if self._worker_stopping:
+            self._start_monitoring()
+            return
         if not self.btn_start.isEnabled():
             return
         if self._worker is None:
@@ -246,7 +258,7 @@ class WindowMonitoringMixin:
     def _force_refresh(self) -> None:
         if self._worker is not None and not self._worker_stopping and (self.chk_show_overlay.isChecked() or self.chk_background_translation.isChecked()):
             self._worker.update_config(self._collect_config())
-            self._worker.request_refresh()
+            self._worker.request_refresh(retry_preparation=True)
 
     def _target_is_active(self, rect: Rect | None = None) -> bool:
         if self._worker is None or self._worker_stopping:

@@ -164,10 +164,13 @@ class EmbeddedEngine:
         self._key = secrets.token_hex(24)
         self._headers = {"Authorization": f"Bearer {self._key}"}
 
-    def _start(self) -> None:
+    def _start(self, cancelled: Callable[[], bool] | None = None) -> None:
+        def interrupted() -> bool:
+            return self._closed.is_set() or (cancelled is not None and cancelled())
+
         # Do not allow concurrent warm-up and translation requests to spawn two servers.
         with self._start_lock:
-            if self._closed.is_set():
+            if interrupted():
                 raise RuntimeError("내장 번역 엔진이 중지되었습니다.")
             if self._process is not None and self._process.poll() is None:
                 return
@@ -181,16 +184,20 @@ class EmbeddedEngine:
                 candidates.append(None)
             for index, gpu in enumerate(candidates):
                 try:
-                    self._start_process(gpu)
+                    if cancelled is None:
+                        self._start_process(gpu)
+                    else:
+                        self._start_process(gpu, cancelled=interrupted)
                     return
                 except (OSError, RuntimeError):
-                    if index == len(candidates) - 1 or self._closed.is_set():
+                    if index == len(candidates) - 1 or interrupted():
                         raise
                     self._stop_process()
 
-    def _start_process(self, gpu: GpuDevice | None) -> None:
+    def _start_process(self, gpu: GpuDevice | None, *, cancelled: Callable[[], bool] | None = None) -> None:
+        interrupted = cancelled or self._closed.is_set
         with self._lock:
-            if self._closed.is_set():
+            if interrupted():
                 raise RuntimeError("내장 번역 엔진이 중지되었습니다.")
             binary = (ROCM_BINARY if gpu.id.startswith(("ROCm", "HIP")) else VULKAN_BINARY) if gpu else ENGINE_DIR / "llama-server.exe"
             if not binary.is_file():
@@ -229,26 +236,27 @@ class EmbeddedEngine:
         try:
             with httpx.Client(trust_env=False, verify=False, timeout=1) as client:
                 deadline = time.monotonic() + 75
-                while time.monotonic() < deadline and not self._closed.is_set():
+                while time.monotonic() < deadline and not interrupted():
                     if process.poll() is not None:
                         label = gpu.name if gpu else "CPU"
                         raise RuntimeError(f"{label} 번역 엔진 시작 실패 ({process.returncode}).")
                     try:
                         response = client.get(f"{self._url}/health", headers=self._headers)
-                        if response.is_success:
+                        if response.is_success and not interrupted():
                             self.active_backend = ("ROCm · " + gpu.name if gpu.id.startswith(("ROCm", "HIP")) else gpu.name) if gpu else "CPU"
                             return
                     except httpx.RequestError:
                         pass
-                    self._closed.wait(0.2)
+                    if not interrupted():
+                        self._closed.wait(0.2)
             raise RuntimeError("내장 번역 엔진 준비가 끝나지 않았습니다.")
         except Exception:
             self._stop_process()
             raise
 
-    def prepare(self) -> None:
-        """Load the model while the OCR models are starting."""
-        self._start()
+    def prepare(self, *, cancelled: Callable[[], bool] | None = None) -> None:
+        """Load the model and wait for the health endpoint to report readiness."""
+        self._start(cancelled)
 
     def chat(self, messages: list[dict], *, json_result: bool) -> str:
         self._start()
@@ -260,8 +268,11 @@ class EmbeddedEngine:
             response.raise_for_status()
             return response.json()["choices"][0]["message"].get("content") or ""
 
-    def close(self) -> None:
+    def request_stop(self) -> None:
         self._closed.set()
+
+    def close(self) -> None:
+        self.request_stop()
         self._stop_process()
 
     def _stop_process(self) -> None:

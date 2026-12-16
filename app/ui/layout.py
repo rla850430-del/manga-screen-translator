@@ -293,6 +293,7 @@ class WindowLayoutMixin:
         self.combo_models.setEditable(True)
         self.combo_models.setEditText(self.config.model_name)
         self.combo_models.currentIndexChanged.connect(self._on_live_setting_changed)
+        self.combo_models.lineEdit().editingFinished.connect(self._on_live_setting_changed)
         self.btn_refresh_models = QPushButton(self._tr("연결 및 모델 확인"))
         self.btn_refresh_models.clicked.connect(self._connect_ollama)
         model_row.addWidget(self.combo_models, 1)

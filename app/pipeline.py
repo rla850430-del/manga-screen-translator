@@ -6,15 +6,17 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Callable, cast
+from urllib.parse import urlsplit
 
 import numpy as np
 import torch
 
 from app.config import AppConfig
-from app.embedded_engine import translation_hardware_profile, use_vram_saver
+from app.embedded_engine import translation_gpu_candidates, translation_hardware_profile, use_vram_saver
 from app.languages import AUTO_DETECTION_MODE, DETECTION_MODES
 from app.local_hardware import hardware_profile
 from app.machine_translation import MachineTranslator
+from app.ollama_connection import ollama_base_url
 from app.ocr.acceleration import directml_device_id, supports_advanced_rapid
 from app.ocr.comic_detector import ComicTextDetectorEngine
 from app.ocr.common import DetectedBlock
@@ -41,9 +43,12 @@ from app.renderer import (
     measure_source_layout,
     parse_text_color,
 )
+from app.translation.llm import GemmaTranslator
+from app.translation.ollama import OLLAMA_NUM_CTX
 from app.translation_backends import (
     BackendFactory,
     create_translation_backend,
+    selected_backend,
     update_translation_settings,
 )
 
@@ -58,6 +63,18 @@ DOCUMENT_MODE = DETECTION_MODES[2]
 
 Cancelled = Callable[[], bool]
 TranslationJob = Future[tuple[list[str], float]]
+
+
+def preparation_settings(config: AppConfig) -> tuple:
+    """Configuration that can change the preparation key, without probing devices."""
+    backend = selected_backend(config)
+    model_settings = (
+        (config.embedded_model, config.embedded_compute) if backend == "embedded"
+        else (ollama_base_url(config.ollama_url), config.model_name)
+    )
+    return (backend, model_settings, config.embedded_memory_mode, config.use_gpu,
+            config.ocr_compute, config.ocr_profile, config.detection_mode,
+            config.fast_text_overlay, "일본어" in config.source_language)
 
 
 def compact_translation_batches(texts: list[str], max_chars: int = 400, max_blocks: int = 4):
@@ -176,7 +193,9 @@ class TranslationPipeline:
         self.rapid_ocrs: dict[tuple[str, bool, bool, bool, str], ComicRecognizer | ScreenRecognizer] = {}
         self.inpainter: BackgroundRestorer | None = None
         translator_factory = translation_factory if translation_factory is not None else create_translation_backend
+        self._translator_factory = translator_factory
         self.translator, self.embedded = translator_factory(config)
+        self._embedded_gpu_available: bool | None = None
 
     # ------------------------------------------------------------------ settings
 
@@ -187,6 +206,62 @@ class TranslationPipeline:
 
     def _ocr_prefers_gpu(self) -> bool:
         return self.config.ocr_compute != "cpu" and not self.low_vram
+
+    def _uses_gpu_for_frames(self) -> bool:
+        config = self.config
+        if not config.fast_text_overlay and self.device == "cuda":
+            return True
+        comic = self._is_comic_mode() or self._is_auto_mode()
+        if comic and self.ocr_device == "cuda":
+            return True
+        if not self._ocr_prefers_gpu():
+            return False
+        manga_only = self._is_comic_mode() and self._use_manga_ocr(comic_mode=True)
+        return ((not manga_only or config.ocr_profile == "new")
+                and directml_device_id() is not None)
+
+    @staticmethod
+    def _backend_identity(config: AppConfig) -> tuple:
+        backend = selected_backend(config)
+        if backend == "embedded":
+            return backend, config.embedded_model, config.embedded_compute, config.embedded_memory_mode
+        return (backend,)
+
+    def preparation_key(self) -> tuple:
+        config = self.config
+        identity = self._backend_identity(config)
+        route = "parallel"
+        if not self.low_vram and config.embedded_memory_mode != "saver" and self._uses_gpu_for_frames():
+            if self.embedded is not None and config.embedded_compute != "cpu":
+                if self._embedded_gpu_available is None:
+                    self._embedded_gpu_available = bool(translation_gpu_candidates())
+                if self._embedded_gpu_available:
+                    route = "embedded"
+            elif identity == ("ollama",) and isinstance(self.translator, GemmaTranslator):
+                if (urlsplit(self.translator.ollama_url).hostname in {"localhost", "127.0.0.1", "::1"}
+                        and not self.translator.model_name.lower().endswith((":cloud", "-cloud"))):
+                    route = "ollama"
+        if identity == ("ollama",) and isinstance(self.translator, GemmaTranslator):
+            identity += (self.translator.ollama_url, self.translator.model_name,
+                         OLLAMA_NUM_CTX, self.translator.api_key)
+        gpu_path = ()
+        if route != "parallel":
+            gpu_path = (self.device, self.ocr_device, config.ocr_compute, config.ocr_profile,
+                        config.detection_mode, config.fast_text_overlay, self._use_manga_ocr(comic_mode=True))
+        return route, identity, gpu_path
+
+    def prepare_ollama(self, cancelled: Cancelled, on_warmup: Callable[[], None]) -> None:
+        assert isinstance(self.translator, GemmaTranslator)
+        self.translator.prepare_ollama(cancelled, on_warmup)
+
+    def load_auto_ocr_for_frame(self, frame: np.ndarray) -> bool:
+        """Load the OCR branch chosen by Auto and report whether any models were added."""
+        if not self._is_auto_mode():
+            return False
+        _, comic, _, _ = self._resolve_frame_mode(frame)
+        before = (self.detector is not None, self.manga_ocr is not None, len(self.rapid_ocrs))
+        self.ensure_loaded(comic_mode=comic)
+        return before != (self.detector is not None, self.manga_ocr is not None, len(self.rapid_ocrs))
 
     def _is_auto_mode(self) -> bool:
         return self.config.detection_mode == AUTO_DETECTION_MODE
@@ -266,17 +341,41 @@ class TranslationPipeline:
             self.inpainter = self._ocr_factory.create_restorer(self.device)
 
     def update_config(self, config: AppConfig) -> None:
-        if (config.ocr_compute != self.config.ocr_compute
+        previous_low_vram = self.low_vram
+        rebuild_backend = self._backend_identity(config) != self._backend_identity(self.config)
+        if rebuild_backend:
+            translator, embedded = self._translator_factory(config)
+            self._close_backend()
+            self.translator, self.embedded = translator, embedded
+            self._embedded_gpu_available = None
+        if (rebuild_backend or config.use_gpu != self.config.use_gpu
+                or config.embedded_memory_mode != self.config.embedded_memory_mode):
+            gpu = (translation_hardware_profile(hardware_profile).gpu
+                   if self.embedded is not None and config.embedded_compute != "cpu" else None)
+            self.low_vram = use_vram_saver(config.embedded_memory_mode, gpu)
+            self.device = "cuda" if config.use_gpu and torch.cuda.is_available() and not self.low_vram else "cpu"
+            self.inpainter = None
+        if (rebuild_backend or self.low_vram != previous_low_vram
+                or config.ocr_compute != self.config.ocr_compute
                 or config.ocr_profile != self.config.ocr_profile):
             self.ocr_device = self._ocr_device_for(config)
             self.detector = None
             self.manga_ocr = None
             self.rapid_ocrs.clear()
         self.config = config
-        update_translation_settings(config, self.translator, self.embedded)
+        if not rebuild_backend:
+            update_translation_settings(config, self.translator, self.embedded)
+
+    def request_stop(self) -> None:
+        self._closed.set()
+        if (embedded := self.embedded) is not None:
+            embedded.request_stop()
 
     def close(self) -> None:
-        self._closed.set()
+        self.request_stop()
+        self._close_backend()
+
+    def _close_backend(self) -> None:
         if close := getattr(self.translator, "close", None):
             close()
         if self.embedded is not None:

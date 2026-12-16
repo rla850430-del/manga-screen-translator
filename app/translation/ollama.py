@@ -5,12 +5,18 @@ This module has no dependency on the GUI or OCR pipeline.
 """
 from __future__ import annotations
 
+import asyncio
+import re
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
 
 from app.ollama_connection import authorization_headers, ollama_base_url
+
+OLLAMA_NUM_CTX = 4096
 
 
 @dataclass
@@ -35,24 +41,128 @@ class OllamaModelInfo:
         return "  ".join(parts)
 
 
-def _ollama_client(url: str, timeout: float) -> httpx.Client:
+def _client_options(url: str) -> dict:
     endpoint = urlsplit(url)
     if endpoint.scheme == "http" and endpoint.hostname in {"localhost", "127.0.0.1", "::1"}:
         # Plain loopback HTTP needs neither a system proxy nor TLS initialization.
-        return httpx.Client(timeout=timeout, trust_env=False, verify=False)
-    return httpx.Client(timeout=timeout)
+        return {"trust_env": False, "verify": False}
+    return {}
+
+
+def _ollama_client(url: str, timeout: float) -> httpx.Client:
+    return httpx.Client(timeout=timeout, **_client_options(url))
+
+
+def _generation_body(body: dict) -> dict:
+    return {
+        **body, "think": False,
+        "options": {**body.get("options", {}), "num_ctx": OLLAMA_NUM_CTX},
+    }
+
+
+def _without_rejected_think(response: httpx.Response, body: dict) -> dict | None:
+    if response.status_code not in (400, 422):
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    error = (str(payload.get("error") or payload.get("detail") or "")
+             if isinstance(payload, dict) else response.text)
+    error = error.lower()
+    details = payload.get("detail") if isinstance(payload, dict) else None
+    rejects_field = isinstance(details, list) and any(
+        isinstance(detail, dict) and isinstance(detail.get("loc"), list)
+        and detail["loc"][-1:] == ["think"] and detail.get("type") in ("extra_forbidden", "literal_error")
+        for detail in details
+    )
+    # Match rejection of this field, including JSON decoder and validation errors.
+    if rejects_field or re.search(
+        r"""(?:unknown|unrecognized|unsupported|unexpected) (?:field|parameter|option|key)\s*[:=]?\s*['"`]?think(?:ing)?\b"""
+        r"""|(?:invalid|unsupported|unknown)\s+['"`]?think(?:ing)?['"`]?\s+(?:value|mode|field|option)\b"""
+        r"""|\bthink(?:ing)?['"`]?\s*(?:(?:field|value|mode|option)\s*)?(?:(?:is\s+)?(?:unsupported|not supported|unknown|not allowed|invalid)|[:=].*invalid)"""
+        r"""|(?:does not support|cannot disable|(?:invalid|unsupported) value for)\s+['"`]?think(?:ing)?\b""",
+        error,
+    ):
+        return {key: value for key, value in body.items() if key != "think"}
+    return None
 
 
 def request_chat(url: str, request_body: dict, api_key: str, *, timeout: float) -> str:
     """Return plain response content; the caller chooses fallback/error policy."""
+    url = ollama_base_url(url)
+    headers = authorization_headers(url, api_key)
+    body = _generation_body(request_body)
     with _ollama_client(url, timeout=timeout) as client:
-        response = client.post(
-            f"{url}/api/chat", json=request_body,
-            headers=authorization_headers(url, api_key),
-        )
+        response = client.post(f"{url}/api/chat", json=body, headers=headers)
+        if (retry := _without_rejected_think(response, body)) is not None:
+            response = client.post(f"{url}/api/chat", json=retry, headers=headers)
         response.raise_for_status()
         return response.json().get("message", {}).get("content", "")
 
+
+def _model_tag(name: str) -> str:
+    name = name.strip().lower()
+    if not name:
+        return ""
+    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+
+async def _prepare_model(url: str, model: str, api_key: str, on_warmup: Callable[[], None]) -> None:
+    headers = authorization_headers(url, api_key)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(90.0, connect=3.0), **_client_options(url),
+    ) as client:
+        if model_tag := _model_tag(model):
+            try:
+                async with asyncio.timeout(3.0):
+                    response = await client.get(f"{url}/api/ps", headers=headers)
+                    response.raise_for_status()
+                    models = response.json().get("models", [])
+                    if any(
+                        model_tag in (_model_tag(entry.get("model") or ""), _model_tag(entry.get("name") or ""))
+                        and entry.get("context_length") == OLLAMA_NUM_CTX
+                        for entry in models
+                    ):
+                        return
+            except (httpx.HTTPError, TimeoutError, ValueError, TypeError, AttributeError):
+                pass
+
+        on_warmup()
+        body = _generation_body({"model": model, "prompt": "", "stream": False})
+        response = await client.post(f"{url}/api/generate", json=body, headers=headers)
+        if (retry := _without_rejected_think(response, body)) is not None:
+            response = await client.post(f"{url}/api/generate", json=retry, headers=headers)
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or result.get("done") is not True or result.get("error"):
+            raise ValueError("Ollama did not confirm model preparation")
+
+
+def prepare_model(
+    url: str, model: str, api_key: str, cancelled: Callable[[], bool], on_warmup: Callable[[], None],
+) -> None:
+    async def request_with_deadline() -> None:
+        async with asyncio.timeout(90.0):
+            await _prepare_model(ollama_base_url(url), model, api_key, on_warmup)
+
+    async def run() -> None:
+        if cancelled():
+            return
+        request = asyncio.create_task(request_with_deadline())
+        try:
+            while not request.done():
+                if cancelled():
+                    return
+                await asyncio.wait({request}, timeout=0.05)
+            await request
+        finally:
+            if not request.done():
+                request.cancel()
+                with suppress(asyncio.CancelledError):
+                    await request
+
+    asyncio.run(run())
 
 
 def list_ollama_model_infos(
@@ -101,19 +211,11 @@ def list_ollama_model_infos(
 
 def verify_ollama_cloud_chat(ollama_url: str, api_key: str, model: str) -> None:
     """Check cloud authorization with a short, non-screen chat request."""
-    base_url = ollama_base_url(ollama_url)
-    headers = authorization_headers(base_url, api_key)
-    with httpx.Client(timeout=45.0) as client:
-        response = client.post(
-            f"{base_url}/api/chat",
-            headers=headers,
-            json={
-                "model": model,
-                "messages": [{"role": "user", "content": "Reply OK."}],
-                "stream": False,
-            },
-        )
-        response.raise_for_status()
+    request_chat(ollama_url, {
+        "model": model,
+        "messages": [{"role": "user", "content": "Reply OK."}],
+        "stream": False,
+    }, api_key, timeout=45.0)
 
 
 def list_ollama_models(ollama_url: str = "http://localhost:11434") -> list[str]:

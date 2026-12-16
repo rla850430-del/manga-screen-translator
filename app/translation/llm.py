@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
+from collections.abc import Callable
 from typing import Iterable
 from urllib.parse import urlsplit
 
@@ -10,7 +11,7 @@ import httpx
 
 from app.embedded_engine import EmbeddedEngine
 from app.ollama_connection import ollama_base_url
-from app.translation.ollama import request_chat
+from app.translation.ollama import prepare_model, request_chat
 from app.translation.parsing import _strip_thinking, _extract_json_object
 
 
@@ -96,6 +97,9 @@ class GemmaTranslator:
         while len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
 
+    def prepare_ollama(self, cancelled: Callable[[], bool], on_warmup: Callable[[], None]) -> None:
+        prepare_model(self.ollama_url, self.model_name, self.api_key, cancelled, on_warmup)
+
     def translate_batch(self, texts: Iterable[str]) -> list[str]:
         """Translate screen text blocks together while preserving page/screen context."""
         raw_list = [t.strip() for t in texts]
@@ -146,14 +150,11 @@ class GemmaTranslator:
             "format": "json",
             "options": {
                 "temperature": 0.2,
-                "num_ctx": 4096,
             },
         }
 
         if urlsplit(self.ollama_url).hostname == "ollama.com" or self.model_name.endswith((":cloud", "-cloud")):
             request_body.pop("format")
-        if "gemma4" in self.model_name.lower().replace("-", ""):
-            request_body["think"] = False
 
         if self.embedded is not None:
             content = self.embedded.chat(request_body["messages"], json_result=True)
@@ -206,8 +207,6 @@ class GemmaTranslator:
             "stream": False,
             "options": {"temperature": 0.2},
         }
-        if "gemma4" in self.model_name.lower().replace("-", ""):
-            body["think"] = False
 
         if self.embedded is not None:
             return _strip_thinking(self.embedded.chat(body["messages"], json_result=False)) or text.strip()

@@ -14,10 +14,11 @@ from app.capture import (
 )
 from app.config import AppConfig
 from app.localization import localize
-from app.pipeline import PipelineResult, TranslationPipeline
+from app.pipeline import PipelineResult, TranslationPipeline, preparation_settings
 
 
 _PREVIOUS_OVERLAY_REFERENCE_TTL = 0.5
+_PREPARATION_FAILED = "번역 모델을 준비하지 못했습니다. 설정을 확인한 뒤 F10으로 다시 시도하세요."
 
 
 class MonitorWorker(QThread):
@@ -38,6 +39,8 @@ class MonitorWorker(QThread):
         self._wake = threading.Event()
         self._force_refresh = (config.show_overlay or config.background_translation) and config.automatic_translation
         self._invalidate_requested = False
+        self._backend_generation = 0
+        self._retry_preparation = False
         self._overlay_enabled = config.show_overlay or config.background_translation
         self._frame_cancel = threading.Event()
         # Signature of the composited overlay frame, so the overlay itself is not seen as a change.
@@ -79,8 +82,16 @@ class MonitorWorker(QThread):
 
     def update_config(self, config: AppConfig) -> None:
         with self._lock:
+            if config == self._config:
+                # A refresh also reloads credentials from the existing settings source.
+                self._config = replace(config)
+                return
+            enabled = config.show_overlay or config.background_translation
+            if (not enabled and self._overlay_enabled
+                    or preparation_settings(config) != preparation_settings(self._config)):
+                self._backend_generation += 1
             self._config = replace(config)
-            self._overlay_enabled = config.show_overlay or config.background_translation
+            self._overlay_enabled = enabled
             self._invalidate_requested = True
             self._frame_cancel.set()
             self._force_refresh = self._overlay_enabled and config.automatic_translation
@@ -100,12 +111,15 @@ class MonitorWorker(QThread):
             self._overlay_enabled = enabled
             self._frame_cancel.set()
             self._invalidate_requested = True
+            if not enabled:
+                self._backend_generation += 1
             self._force_refresh = enabled and self._config.automatic_translation
             self._wake.set()
 
-    def request_refresh(self) -> None:
+    def request_refresh(self, *, retry_preparation: bool = False) -> None:
         with self._lock:
             self._force_refresh = self._overlay_enabled
+            self._retry_preparation |= self._overlay_enabled and retry_preparation
             self._wake.set()
 
     def set_overlay_reference(self, frame_event: threading.Event, frame: np.ndarray) -> None:
@@ -123,7 +137,13 @@ class MonitorWorker(QThread):
         with self._lock:
             self._frame_cancel.set()
             self._wake.set()
-        self._pipeline.close()
+        self._pipeline.request_stop()
+
+    def _take_preparation_retry(self) -> bool:
+        with self._lock:
+            retry = self._retry_preparation
+            self._retry_preparation = False
+            return retry
 
     def _current_target(self) -> tuple[str, int | None, Rect | None, AppConfig, bool, bool]:
         with self._lock:
@@ -159,7 +179,53 @@ class MonitorWorker(QThread):
         refresh = False
         last_change_ts = 0.0
         pipeline_config = self._pipeline.config
-        prepared = False
+        prepared_key = None
+        translation_ready_key = None
+        preparation_failed = False
+        ollama_ready_for_frame = False
+
+        def preparation_is_current() -> bool:
+            with self._lock:
+                return (not self._stop_event.is_set() and self._overlay_enabled
+                        and not self._invalidate_requested)
+
+        def translation_preparing() -> None:
+            if preparation_is_current():
+                self.status_changed.emit(self._tr("번역 모델 준비 중…"))
+
+        def prepare_translation(route: str, *, initial: bool = False) -> bool:
+            nonlocal preparation_failed
+            with self._lock:
+                generation = self._backend_generation
+                if preparation_settings(self._config) != preparation_settings(pipeline_config):
+                    return False
+
+            def cancelled() -> bool:
+                with self._lock:
+                    return (generation != self._backend_generation or self._stop_event.is_set()
+                            or not self._overlay_enabled)
+
+            if cancelled():
+                return False
+            if initial:
+                translation_preparing()
+            try:
+                if route == "embedded":
+                    self._pipeline.embedded.prepare(cancelled=cancelled)
+                else:
+                    def on_warmup() -> None:
+                        if not initial:
+                            translation_preparing()
+
+                    self._pipeline.prepare_ollama(cancelled, on_warmup)
+            except Exception:
+                if not cancelled():
+                    preparation_failed = True
+                    message = self._tr(_PREPARATION_FAILED)
+                    self.status_changed.emit(message)
+                    self.error_occurred.emit(message)
+                return False
+            return not cancelled()
 
         def invalidate() -> None:
             nonlocal reference_frame, reference
@@ -172,8 +238,10 @@ class MonitorWorker(QThread):
                 self.frame_invalidated.emit()
 
         try:
+            preparation_key = self._pipeline.preparation_key()
             while not self._stop_event.is_set():
                 mode, hwnd, static_rect, cfg, force, reset = self._current_target()
+                retry = self._take_preparation_retry()
                 if self._stop_event.is_set():
                     break
                 if not self._overlay_enabled:
@@ -182,6 +250,7 @@ class MonitorWorker(QThread):
                         pending = None
                     last_seen = None
                     refresh = False
+                    ollama_ready_for_frame = False
                     dirty = True
                     self._wake.wait(0.2)
                     continue
@@ -195,27 +264,61 @@ class MonitorWorker(QThread):
                     last_seen = None
                     last_target = target
                     capture_blocked = recheck_blocked = False
+                    refresh = False
                 recheck_blocked |= capture_blocked and force
                 if reset:
                     invalidate()
-                    refresh = False
                     dirty = True
-                    if not hwnd and not cfg.automatic_translation and not force:
+                    if not hwnd and not cfg.automatic_translation and not (force or refresh or preparation_failed):
                         self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
                 refresh |= force
-                if not prepared and (cfg.automatic_translation or refresh):
-                    if not capture_blocked:
-                        self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
-                    engine = self._pipeline.embedded
-                    preparation = pool.submit(engine.prepare) if engine is not None else None
-                    self._pipeline.ensure_loaded()
-                    if preparation is not None:
-                        try:
-                            preparation.result()
-                        except (OSError, RuntimeError) as exc:
-                            if not self._stop_event.is_set():
-                                self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
-                    prepared = True
+                if cfg is not pipeline_config:
+                    if pending is not None and not pending.done():
+                        # A cancelled frame still owns the old backend until it exits.
+                        self._wake.wait(0.12)
+                        continue
+                    pending = None
+                    self._pipeline.update_config(cfg)
+                    pipeline_config = cfg
+                    key = self._pipeline.preparation_key()
+                    if key != preparation_key:
+                        preparation_key = key
+                        prepared_key = None
+                        translation_ready_key = None
+                        preparation_failed = False
+                        ollama_ready_for_frame = False
+                if retry:
+                    preparation_failed = False
+                if preparation_failed:
+                    refresh = False
+                    self._wake.wait(0.2)
+                    continue
+
+                route = preparation_key[0]
+                if (prepared_key != preparation_key and (cfg.automatic_translation or refresh)
+                        and (hwnd or static_rect is not None)):
+                    if route in ("embedded", "ollama"):
+                        if translation_ready_key != preparation_key:
+                            if not prepare_translation(route, initial=True):
+                                continue
+                            translation_ready_key = preparation_key
+                        if not preparation_is_current():
+                            continue
+                        self.status_changed.emit(self._tr("OCR 모델 준비 중…"))
+                        self._pipeline.ensure_loaded()
+                    else:
+                        if not capture_blocked:
+                            self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
+                        engine = self._pipeline.embedded
+                        preparation = pool.submit(engine.prepare) if engine is not None else None
+                        self._pipeline.ensure_loaded()
+                        if preparation is not None:
+                            try:
+                                preparation.result()
+                            except (OSError, RuntimeError) as exc:
+                                if preparation_is_current():
+                                    self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
+                    prepared_key = preparation_key
                     continue
                 if force:
                     invalidate()
@@ -229,6 +332,7 @@ class MonitorWorker(QThread):
                     rect = static_rect
 
                 if rect is None or not rect.is_valid():
+                    ollama_ready_for_frame = False
                     invalidate()
                     if last_rect is not None:
                         self.rect_updated.emit(None)
@@ -252,6 +356,7 @@ class MonitorWorker(QThread):
                 try:
                     frame = capturer.grab_selected_window(hwnd, rect) if hwnd else capturer.grab(rect)
                 except Exception as exc:
+                    ollama_ready_for_frame = False
                     invalidate()
                     if hwnd and last_rect is not None:
                         self.rect_updated.emit(None)
@@ -271,6 +376,7 @@ class MonitorWorker(QThread):
                     continue
 
                 if hwnd and (not is_foreground_window(hwnd) or get_window_rect(hwnd) != rect):
+                    ollama_ready_for_frame = False
                     invalidate()
                     self._wake.wait(0.05)
                     continue
@@ -351,17 +457,28 @@ class MonitorWorker(QThread):
                             self.status_changed.emit(self._tr("오류 발생 (감시 계속 중)"))
 
                 settle_at = last_change_ts + cfg.debounce_ms / 1000
-                if pending is None and (refresh or (cfg.automatic_translation and dirty and time.monotonic() >= settle_at)):
+                settled = time.monotonic() >= settle_at
+                if not settled and not refresh:
+                    ollama_ready_for_frame = False
+                if pending is None and (refresh or (cfg.automatic_translation and dirty and settled)):
                     if dirty and reference_frame is not None:
                         dirty = False
                     else:
-                        if cfg is not pipeline_config:
-                            self._pipeline.update_config(cfg)
-                            pipeline_config = cfg
+                        if route == "ollama" and not ollama_ready_for_frame:
+                            # Check again after initial OCR setup and after every submitted frame.
+                            ollama_ready_for_frame = prepare_translation(route)
+                            continue
+                        if (route == "ollama" and preparation_is_current()
+                                and self._pipeline.load_auto_ocr_for_frame(frame)):
+                            # Auto mode chooses its OCR model from the screen. Loading it can
+                            # take long enough for Ollama to unload the translation model.
+                            ollama_ready_for_frame = False
+                            continue
                         refresh = dirty = False
                         reference_frame, reference = frame, signature
                         with self._lock:
-                            if not self._overlay_enabled or self._force_refresh or self._invalidate_requested:
+                            if (self._stop_event.is_set() or not self._overlay_enabled
+                                    or self._force_refresh or self._invalidate_requested):
                                 continue
                             obsolete = self._frame_cancel = threading.Event()
                         status = self._tr("텍스트 감지 · OCR · 번역")
@@ -369,6 +486,7 @@ class MonitorWorker(QThread):
                             status += self._tr(" · LaMa 복원")
                         self.status_changed.emit(self._tr("{} 중...").format(status))
                         pending = pool.submit(self._pipeline.process_frame, frame, obsolete.is_set, dpr)
+                        ollama_ready_for_frame = False
                         pending.add_done_callback(lambda _: self._wake.set())
 
                 next_capture = captured_at + max(120, cfg.capture_interval_ms) / 1000
@@ -376,9 +494,10 @@ class MonitorWorker(QThread):
                     next_capture = min(next_capture, settle_at)
                 self._wake.wait(max(0, next_capture - time.monotonic()))
         except Exception as exc:
-            self.error_occurred.emit(self._tr("워커 치명적 오류: ") + str(exc))
+            if not self._stop_event.is_set():
+                self.error_occurred.emit(self._tr("워커 치명적 오류: ") + str(exc))
         finally:
             obsolete.set()
-            self._pipeline.close()
             pool.shutdown(wait=True, cancel_futures=True)
+            self._pipeline.close()
             capturer.close()
