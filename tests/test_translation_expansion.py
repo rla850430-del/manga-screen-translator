@@ -91,16 +91,36 @@ class EllipsizeConfigTests(unittest.TestCase):
 
 
 class ExpandedPlacementTests(unittest.TestCase):
-    def test_uses_free_space_inside_visible_bounds_before_overlapping(self):
+    def test_corner_falls_back_to_center_when_free_space_does_not_touch_anchor(self):
         visible = (10, 10, 110, 70)
         first = _place_expanded_text((0, 0, 15, 15), 40, 30, visible, [(10, 10, 50, 40)])
-        self.assertEqual(first, (10, 40, 50, 70))
+        self.assertEqual(first, (10, 10, 50, 40))
         second = _place_expanded_text((0, 0, 15, 15), 40, 30, visible, [(10, 10, 50, 40), first])
-        self.assertEqual(second, (50, 10, 90, 40))
+        self.assertEqual(second, first)
         self.assertEqual(
             _place_expanded_text((0, 0, 15, 15), 200, 100, visible, [first, second]),
             visible,
         )
+
+    def test_multiple_expansions_take_nearest_free_overlapping_slots(self):
+        visible = (0, 0, 100, 100)
+        anchor = (30, 40, 60, 60)
+        occupied = [(40, 0, 50, 100)]
+        first = _place_expanded_text(anchor, 20, 20, visible, occupied)
+        self.assertEqual(first, (20, 40, 40, 60))
+        second = _place_expanded_text(anchor, 20, 20, visible, [*occupied, first])
+        self.assertEqual(second, (50, 40, 70, 60))
+
+    def test_expanded_vertical_columns_preserve_words_and_explicit_empty_columns(self):
+        anchor = (3, 1, 8, 8)
+        block = RenderedBlock(anchor, "", "생각이 정리된것같아\n\n끝", True, (0, 0, 0), (255, 255, 255))
+        bounds, glyphs = layout_expanded_text(
+            block, anchor, (0, 0, 60, 16), [], 2, lambda _: (0, 0, 2, 2), len,
+        )
+        self.assertEqual([(x, value) for x, _, value in glyphs],
+                         [(2, c) for c in "생각이"] + [(4, c) for c in "정리된것같아"] + [(8, "끝")])
+        self.assertLess(bounds[0], anchor[2])
+        self.assertGreater(bounds[2], anchor[0])
 
 
 class TranslationExpansionTests(unittest.TestCase):
@@ -147,6 +167,41 @@ class TranslationExpansionTests(unittest.TestCase):
         else:
             self.window.set_patch(rect, rendered, source_frame=self.frame)
 
+    def test_vertical_overflow_with_explicit_columns_does_not_ellipsize(self):
+        rect = Rect(0, 0, 44, 100)
+        frame = np.zeros((rect.height, rect.width, 3), dtype=np.uint8)
+        self.screen.geometry.return_value = QRect(0, 0, rect.width, rect.height)
+        block = self.block((0, 0, 16, 32), "\n".join("안녕" for _ in range(7)), vertical=True)
+        self.window.set_text(rect, [block], auto=False, minimum=10, maximum=16,
+                             font_path=self.font, source_frame=frame, allow_overflow=True)
+        self.window.translated_frame()
+        self.assertFalse(block.truncated)
+        build_overlay_patch(frame, None, [block], self.font, min_font_size=10, max_font_size=16,
+                            auto_font_size=False, allow_overflow=True)
+        self.assertFalse(block.truncated)
+
+    def test_trailing_newline_fits_in_one_vertical_column(self):
+        for backend in ("Qt", "patch"):
+            with self.subTest(backend=backend):
+                block = self.block((0, 0, 17, 34), "안녕\n", vertical=True)
+                self.show_frame(backend, [block])
+                self.window.translated_frame()
+                self.assertFalse(block.truncated)
+
+    def test_patch_draws_expanded_ink_over_a_preserved_source_block(self):
+        bounds = (0, 0, 60, 40)
+        expanded = self.block((-5, -2, 30, 12), "Expanded")
+        source = self.block(bounds, "")
+        source.preserve_source = True
+        with patch("app.renderer.layout_expanded_text",
+                   return_value=(bounds, [(10, 0, "Expanded")])) as layout:
+            patch_result = build_overlay_patch(
+                self.frame, self.mask, [expanded, source], self.font, expanded_indices=(0,),
+            )
+        self.assertEqual(layout.call_args.args[1], (0, 0, 30, 12))
+        self.assertTrue(patch_result.rgba[:40, :60, 3].any())
+        self.assertEqual(patch_result.rgba[0, 0, 3], 0)
+
     def test_folded_pixels_match_base_revision_with_the_same_runtime_font(self):
         root = Path(__file__).resolve().parents[1]
         revision = "9a04a70"
@@ -169,7 +224,7 @@ class TranslationExpansionTests(unittest.TestCase):
         blocks = [
             self.block((5, 5, 42, 20), "Long horizontal translation"),
             self.block((100, 50, 120, 75), "VERTICAL TEXT", vertical=True),
-            self.block((200, 80, 315, 120), "Original …"),
+            self.block((200, 80, 315, 120), "OK …"),
         ]
         for dpr in (1, 1.25, 2):
             self.screen.devicePixelRatio.return_value = dpr

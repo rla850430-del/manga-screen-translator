@@ -1,6 +1,7 @@
 """Built-in preset specifications, independent of Qt widget state."""
 from __future__ import annotations
 
+from app.config import MIN_LOGICAL_FONT_SIZE
 from app.languages import DETECTION_MODES, SOURCE_LANGUAGES
 
 
@@ -24,7 +25,7 @@ def builtin_presets() -> dict[str, tuple[str, dict[str, object]]]:
         "capture_interval_ms": 150,
         "debounce_ms": 100,
         "diff_threshold": 2.2,
-        "min_font_size": 10,
+        "min_font_size": MIN_LOGICAL_FONT_SIZE,
         "max_font_size": 40,
         "background_translation": False,
         "show_region_outline": True,

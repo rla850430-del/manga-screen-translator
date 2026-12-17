@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.config import MIN_LOGICAL_FONT_SIZE
 from app.languages import DETECTION_MODES, SOURCE_LANGUAGES, TARGET_LANGUAGES
 from app.embedded_engine import MODEL_DIR
 from app.google_translation import MAX_MONTHLY_CHARACTERS
@@ -483,10 +484,10 @@ class WindowLayoutMixin:
         self._update_overlay_font_label()
         font_row = QHBoxLayout()
         self.spin_min_font = QSpinBox()
-        self.spin_min_font.setRange(1, 120)
+        self.spin_min_font.setRange(MIN_LOGICAL_FONT_SIZE, 120)
         self.spin_min_font.setValue(self.config.min_font_size)
         self.spin_max_font = QSpinBox()
-        self.spin_max_font.setRange(1, 120)
+        self.spin_max_font.setRange(MIN_LOGICAL_FONT_SIZE, 120)
         self.spin_max_font.setValue(max(self.config.min_font_size, self.config.max_font_size))
         self.spin_min_font.valueChanged.connect(self._on_min_font_changed)
         self.spin_max_font.valueChanged.connect(self._on_max_font_changed)

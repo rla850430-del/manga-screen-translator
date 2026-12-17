@@ -440,6 +440,62 @@ class DocumentFuriganaTests(unittest.TestCase):
                 fragment = block((30, 62, 70, 72), "おがわ", vertical=not vertical_body)
                 self.assertEqual(suppress_document_furigana([body, fragment]), [body, fragment])
 
+    def test_short_title_and_attribute_keep_labels_and_remove_only_attached_kana(self):
+        title = block((10, 30, 250, 55), "天空戦士")
+        attribute = block((270, 30, 320, 55), "炎")
+        unlined = block((340, 30, 400, 55), "水属性", lines=[])
+        ruby = [
+            block((15, 17, 245, 32), "テンクウノセンシノナガイヨミカタ"),
+            block((275, 18, 315, 30), "ほのお"),
+        ]
+        protected = [
+            title, attribute, unlined,
+            block((20, 23, 40, 34), "ATK"),
+            block((100, 23, 160, 34), "RV01-JP028"),
+            block((280, 23, 300, 34), "よ3"),
+            block((350, 23, 380, 34), "みず"),
+            block((15, 1, 70, 19), "アロナ"),
+            block((15, 23, 70, 34), "たて", vertical=True),
+            block((20, 37, 60, 49), "した"),
+            block((235, 23, 260, 34), "そと"),
+            block((70, 11, 100, 31), "あつい"),
+        ]
+        for blocks in (protected + ruby, list(reversed(protected + ruby))):
+            self.assertEqual([item.text for item in suppress_document_furigana(blocks)],
+                             [item.text for item in blocks if all(item is not r for r in ruby)])
+
+    def test_mixed_reading_must_cross_a_body_line_and_be_under_sixty_percent(self):
+        body = block((0, 20, 300, 110), "春の小川で白い石を拾いました。",
+                     lines=[polygon((0, 20, 300, 50)), polygon((0, 80, 300, 100))])
+        mixed = block((20, 14, 40, 25), "よ3")
+        protected = [
+            block((50, 8, 70, 20), "よ3"),
+            block((80, 11, 100, 29), "よ3"),
+            block((110, 14, 130, 25), "よ123"),
+            block((140, 7, 160, 18), "よ3"),
+        ]
+        for blocks in ([body, mixed, *protected], [*reversed(protected), mixed, body]):
+            self.assertEqual([item.text for item in suppress_document_furigana(blocks)],
+                             [item.text for item in blocks if item is not mixed])
+
+        contained = [
+            block((110, 74, 130, 85), "よ123"),
+            block((140, 81, 160, 91), "よ3"),
+        ]
+        self.assertEqual(suppress_document_furigana([body, *contained]), [body])
+
+    def test_narrow_kana_in_line_gap_but_not_card_metadata_is_suppressed(self):
+        body = block((0, 20, 300, 80), "春の小川で白い石を拾いました。",
+                     lines=[polygon((0, 20, 300, 40)), polygon((0, 60, 300, 80))])
+        reading = block((20, 41, 76, 60), "そんさい")
+        protected = [
+            block((90, 41, 160, 60), "そんさい"),
+            block((20, 1, 65, 20), "アロナ"),
+            *[block((30, 63, 75, 72), text)
+              for text in ("3000", "AB-01", "炎", "©作者", "【종족】")],
+        ]
+        self.assertEqual(suppress_document_furigana([body, reading, *protected]), [body, *protected])
+
 
 if __name__ == "__main__":
     unittest.main()

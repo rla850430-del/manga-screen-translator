@@ -121,17 +121,20 @@ def _nearly_contains(a: DetectedBlock, b: DetectedBlock, smaller: int, policy: O
     return smaller > 0 and _overlap(a, b) >= smaller * policy.contained_overlap
 
 
-_KANA_READING = re.compile(r"[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff]{1,12}")
+_KANA_CHAR = r"[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff]"
+_KANA_READING = re.compile(rf"{_KANA_CHAR}+")
+_MIXED_READING = re.compile(rf"(?:{_KANA_CHAR}|\d){{2,3}}")
 _KANA_OR_HAN = re.compile(r"[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+_CARD_IDENTIFIER = re.compile(r"[A-Z0-9]+-[A-Z0-9]+")
 
 
-def _at_body_top(fragment: DetectedBlock, body: DetectedBlock, line_height: float) -> bool:
+def _at_body_top(fragment: DetectedBlock, line, line_height: float, *, crosses=False) -> bool:
     left, top, right, bottom = fragment.xyxy
-    body_left, body_top, body_right, _ = body.xyxy
-    horizontal_overlap = min(right, body_right) - max(left, body_left)
+    line_left, line_top, line_right = line
+    horizontal_overlap = min(right, line_right) - max(left, line_left)
     return (
-        top < body_top
-        and bottom >= body_top - 0.15 * line_height
+        (top < line_top < bottom if crosses
+         else top <= line_top and bottom >= line_top - 0.15 * line_height)
         and horizontal_overlap >= 0.85 * (right - left)
     )
 
@@ -139,6 +142,8 @@ def _at_body_top(fragment: DetectedBlock, body: DetectedBlock, line_height: floa
 def suppress_document_furigana(blocks: list[DetectedBlock]) -> list[DetectedBlock]:
     """Drop tiny readings inside or immediately above horizontal body text."""
     body_blocks = []
+    legacy_bodies = []
+    japanese_paragraphs = []
     fragments = []
     for index, block in enumerate(blocks):
         if block.vertical:
@@ -146,29 +151,90 @@ def suppress_document_furigana(blocks: list[DetectedBlock]) -> list[DetectedBloc
         count = _visible_char_count(block.text)
         reading = "".join(unicodedata.normalize("NFKC", block.text).split())
         kana_only = _KANA_READING.fullmatch(reading) is not None
-        if 1 <= count <= 5 or kana_only:
-            fragments.append((index, block, kana_only))
-        if count >= 12:
-            # Screen OCR retains the original line polygons when it groups a
-            # paragraph. Their median thickness measures the body glyphs.
-            lines = _line_dimensions(block)
-            if lines:
-                body_blocks.append((block, median(short for short, _ in lines),
-                                    bool(_KANA_OR_HAN.search(reading))))
+        mixed = (_MIXED_READING.fullmatch(reading) and any(char.isdecimal() for char in reading)
+                 and re.search(_KANA_CHAR, reading))
+        long_body = count >= 12
+        has_kana_or_han = bool(_KANA_OR_HAN.search(reading))
+        if long_body and has_kana_or_han:
+            dimensions = _line_dimensions(block)
+            if dimensions:
+                legacy_bodies.append((block, median(short for short, _ in dimensions)))
+        has_han = any(unicodedata.name(char, "").startswith(("CJK UNIFIED", "CJK COMPATIBILITY"))
+                      for char in reading)
+        label = (reading.isdecimal() or (count == 1 and has_han)
+                 or "©" in reading or (reading.startswith("【") and reading.endswith("】"))
+                 or (_CARD_IDENTIFIER.fullmatch(reading) and any(char.isdecimal() for char in reading)))
+        if not label and (kana_only or mixed or 1 <= count <= 5):
+            fragments.append((index, block, kana_only, mixed))
+        if not (long_body or has_han):
+            continue
+        body_lines = []
+        for line in block.lines:
+            points = np.asarray(line, dtype=np.float32).reshape(-1, 2)
+            if len(points) < 3 or not np.isfinite(points).all():
+                continue
+            _, sides, _ = cv2.minAreaRect(points)
+            thickness = min(sides)
+            if thickness > 0:
+                left, top = points.min(axis=0)
+                right, bottom = points.max(axis=0)
+                body_lines.append(((left, top, right), bottom, thickness))
+                body_blocks.append((block, (left, top, right), thickness, long_body,
+                                    has_kana_or_han))
+        if long_body and has_han and re.search(_KANA_CHAR, reading) and len(body_lines) >= 2:
+            japanese_paragraphs.append((block, sorted(body_lines, key=lambda entry: entry[0][1])))
 
     suppressed = set()
-    for index, fragment, kana_only in fragments:
+    for index, fragment, kana_only, mixed in fragments:
         height = fragment.xyxy[3] - fragment.xyxy[1]
         area = _area(fragment)
-        max_height_ratio = 0.80 if kana_only else 0.60
-        if area > 0 and any(
+        if area <= 0:
+            continue
+        if not kana_only and any(
             fragment is not body
-            and (kana_only or has_kana_or_han)
-            and height < max_height_ratio * line_height and (
-                _overlap(fragment, body) >= 0.85 * area
-                or (kana_only and _at_body_top(fragment, body, line_height))
+            and height < 0.60 * line_height
+            and _overlap(fragment, body) >= 0.85 * area
+            for body, line_height in legacy_bodies
+        ):
+            suppressed.add(index)
+            continue
+        if not (kana_only or mixed):
+            continue
+        max_height_ratio = 0.80 if kana_only else 0.60
+        if any(
+            fragment is not body
+            and height < max_height_ratio * line_height
+            and (
+                _at_body_top(fragment, line, line_height)
+                if kana_only else
+                (long_body and has_kana_or_han
+                 and fragment.xyxy[1] < line[1]
+                 and _at_body_top(fragment, line, line_height, crosses=True))
             )
-            for body, line_height, has_kana_or_han in body_blocks
+            for body, line, line_height, long_body, has_kana_or_han in body_blocks
+        ):
+            suppressed.add(index)
+            continue
+        if not kana_only:
+            continue
+        if any(
+            fragment is not body and height < 0.80 * line_height
+            and _overlap(fragment, body) >= 0.85 * area
+            for body, line_height in legacy_bodies
+        ):
+            suppressed.add(index)
+            continue
+        left, top, right, bottom = fragment.xyxy
+        average_width = (right - left) / _visible_char_count(fragment.text)
+        if any(
+            fragment is not body and _overlap(fragment, body) >= 0.85 * area
+            and any(
+                upper_bottom <= top <= line[1] and bottom <= line[1]
+                and height < line_height and average_width < 0.80 * line_height
+                and _at_body_top(fragment, line, line_height)
+                for (_, upper_bottom, _), (line, _, line_height) in zip(lines, lines[1:])
+            )
+            for body, lines in japanese_paragraphs
         ):
             suppressed.add(index)
     return [block for index, block in enumerate(blocks) if index not in suppressed]

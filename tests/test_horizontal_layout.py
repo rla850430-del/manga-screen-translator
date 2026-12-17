@@ -3,19 +3,21 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from statistics import median
+from time import perf_counter
 from unittest.mock import patch
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QRawFont, QTextLayout, QTextOption
+from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QPainter, QRawFont
 from PySide6.QtWidgets import QApplication
 
 from app.capture import Rect
 from app.config import AppConfig
 from app.ocr.common import DetectedBlock
 from app.ocr.filtering import FrameOCRFilter
-from app.overlay import TranslationOverlayWindow, _qt_ink_box, _qt_wrap_text_anywhere
+from app.overlay import TranslationOverlayWindow, _qt_ink_box, _qt_line_width
 from app.pipeline import PipelineResult, TranslationPipeline
 from app.worker import MonitorWorker
 from app.renderer import (
@@ -23,8 +25,17 @@ from app.renderer import (
     RenderedBlock,
     SourceLayout,
     SourceRow,
+    _display_text,
+    _find_vertical_fit,
+    _fit_text_layout,
+    _fit_vertical_at_size,
+    _horizontal_ink_box,
     _ink_box,
     _resolve_font_path,
+    _vertical_columns,
+    _vertical_measurements,
+    _wrap_text_measured,
+    _wrap_text_verified,
     build_overlay_patch,
     layout_horizontal_text,
     measure_source_layout,
@@ -70,7 +81,7 @@ def _pillow_callbacks(font_path: str):
         stroke_for_size=lambda sz: min(3, sz // 9),
         measure_ink_height=lambda sz, s: (lambda b: b[3] - b[1])(_ink_box(get_font(sz), s, 0)),
         measure_advance=lambda sz, s: (lambda b: b[2] - b[0])(draw.textbbox((0, 0), s, font=get_font(sz))),
-        measure_line=lambda sz, s, st: _ink_box(get_font(sz), s, st),
+        measure_line=lambda sz, s, st: _horizontal_ink_box(get_font(sz), s, st),
     )
 
 
@@ -101,7 +112,6 @@ def _qt_callbacks(base_font: QFont, stroke_px: int = 0):
             get_fm(sz).boundingRect(s).width(),
         ),
         measure_line=lambda sz, s, st: _qt_ink_box(get_fm(sz), s, st),
-        wrap_text=lambda sz, s, w: _qt_wrap_text_anywhere(get_font(sz), s, w),
     )
 
 
@@ -326,10 +336,23 @@ class HorizontalLayoutTests(unittest.TestCase):
             self.assertEqual(preset["min_font_size"], 10)
 
         with tempfile.TemporaryDirectory() as tmp:
-            for saved in (14, 8):
-                cfg_path = Path(tmp) / f"config_{saved}.json"
-                cfg_path.write_text(f'{{"min_font_size": {saved}}}', encoding="utf-8")
-                self.assertEqual(AppConfig.load(cfg_path).min_font_size, saved)
+            cfg_path = Path(tmp) / "config.json"
+            AppConfig(
+                min_font_size=2,
+                max_font_size=3,
+                user_presets={
+                    "small": {"min_font_size": 2, "max_font_size": 8},
+                    "normal": {"min_font_size": 14, "max_font_size": 40},
+                    "partial": {"max_font_size": 4},
+                },
+            ).save(cfg_path)
+            loaded = AppConfig.load(cfg_path)
+            self.assertEqual((loaded.min_font_size, loaded.max_font_size), (10, 10))
+            self.assertEqual(loaded.user_presets, {
+                "small": {"min_font_size": 10, "max_font_size": 10},
+                "normal": {"min_font_size": 14, "max_font_size": 40},
+                "partial": {"max_font_size": 10},
+            })
 
         tiny_box = (10, 10, 60, 28)
         long_text = "아주 긴 번역 문장이 작은 틀에 들어가는 경우 테스트입니다"
@@ -788,11 +811,8 @@ class HorizontalLayoutTests(unittest.TestCase):
             pipeline.process_frame(frame, dpr=2.0)
         self.assertEqual(seen_dprs, [2.0])
 
-    def test_qt_horizontal_preserves_wrap_anywhere_line_breaking(self):
-        # Narrow box (width 52) with spaced Korean text:
-        # Word-first wrap produces 3 lines ("안녕" / "세상입니" / "다"),
-        # whereas Qt's TextWrapAnywhere breaks mid-word into 2 lines ("안녕 세상" / "입니다").
-        text = "안녕 세상입니다"
+    def test_qt_horizontal_preserves_a_word_in_a_box_with_room(self):
+        text = "안녕 가나다라"
         box = (10, 10, 62, 42)  # 52x32
         frame = np.zeros((60, 80, 3), dtype=np.uint8)
         real_layout = layout_horizontal_text
@@ -818,10 +838,445 @@ class HorizontalLayoutTests(unittest.TestCase):
         qt_lines = [ln.text for ln in qt_captured[0].lines]
         self.assertEqual(len(qt_lines), 2)
         self.assertFalse(block.truncated)
-        # First line includes part of the second word ("세상"), proving mid-word wrapping.
-        self.assertIn(" ", qt_lines[0])
-        self.assertTrue(qt_lines[0].startswith("안녕"))
-        self.assertFalse(qt_lines[0].endswith("세상입니다"))
+        self.assertEqual(qt_lines, ["안녕", "가나다라"])
+        self.assertEqual(qt_captured[0].font_size, 11)
+
+    def test_wrap_preserves_graphemes_blank_lines_and_automatic_punctuation(self):
+        self.assertEqual(_wrap_text_measured("가👩‍💻나\r\n\r\n다\n", len, 3),
+                         ["가", "👩‍💻", "나", "", "다"])
+        self.assertEqual(_wrap_text_measured("가나(다라)마", len, 3), ["가나", "(다", "라)마"])
+        self.assertEqual(_wrap_text_measured("가나\n)다", len, 2), ["가나", ")다"])
+        self.assertEqual(_wrap_text_measured("(가)", len, 1), ["(", "가", ")"])
+
+    def test_narrow_wrap_keeps_word_boundaries_at_two_characters(self):
+        self.assertEqual(
+            _wrap_text_measured("내 남닝에서 남방군과", len, 2),
+            ["내", "남닝", "에서", "남방", "군과"],
+        )
+
+    def test_nonmonotonic_width_does_not_enter_exact_pass_without_a_protected_path(self):
+        def measure(value):
+            return {"ab": 8, "abcd": 4}.get(value, len(value))
+
+        lines = _wrap_text_measured("abcd ef", measure, 4)
+        self.assertEqual("".join("".join(lines).split()), "abcdef")
+
+    def test_narrow_wrap_keeps_a_number_with_its_word(self):
+        for compact in (False, True):
+            with self.subTest(compact=compact):
+                self.assertEqual(
+                    _wrap_text_measured("계속 걸어 50명까지 줄어", len, 4, compact=compact),
+                    ["계속", "걸어", "50명까", "지 줄어"],
+                )
+
+    def test_narrow_wrap_starts_a_long_word_on_its_own_line(self):
+        self.assertEqual(
+            _wrap_text_measured("20세기 동남아시아에서는 영국령", len, 5),
+            ["20세기", "동남아시아", "에서는", "영국령"],
+        )
+
+    def test_vertical_columns_keep_words_and_use_the_same_columns_for_ellipsis(self):
+        self.assertEqual(_vertical_columns("생각이 정리된것같아", 6, 2),
+                         [list("생각이"), list("정리된것같아")])
+        self.assertEqual(_vertical_columns("생각이 정리된것같아", 6, 1, truncate=True),
+                         [list("생각이…")])
+        self.assertEqual(_vertical_columns("가\n\n나", 4, 3), [["가"], [], ["나"]])
+        self.assertEqual(_vertical_columns(" \n안녕\n ", 2, 1), [["안", "녕"]])
+
+    def test_vertical_search_matches_descending_exact_fit(self):
+        from functools import lru_cache
+
+        @lru_cache(maxsize=None)
+        def get_font(size):
+            return ImageFont.truetype(FONT_PATH, size)
+
+        measurements = _vertical_measurements(get_font)
+        for value in ("…", "abc def ghi", "사과・포도와 자두", "これは文章です。　次の列", "e\u0301 A\r\n15kg"):
+            for bounds in ((0, 0, 8, 25), (0, 0, 35, 71), (0, 0, 90, 200)):
+                for source_size in (None, 17):
+                    with self.subTest(value=value, bounds=bounds, source_size=source_size):
+                        expected = None
+                        for size in range(64, 9, -1):
+                            expected = _fit_vertical_at_size(
+                                value, FONT_PATH, size, bounds, source_size, 10,
+                                allow_split=size == 10, measurements=measurements,
+                            )
+                            if expected is not None:
+                                break
+                        result = _find_vertical_fit(value, FONT_PATH, bounds, 10, 64, source_size, measurements)
+                        self.assertEqual(result, expected)
+
+    def test_full_vertical_manga_page_builds_within_budget(self):
+        phrases = (
+            "잠깐만 기다려. 저 모퉁이를 돌면 우리가 찾던 가게가 보일 거야.",
+            "책상 위에 놓인 오래된 사진에서 낯익은 얼굴을 발견하고 걸음을 멈췄다.",
+            "정말 그 이야기를 믿는 거야? 그럼 나도 처음부터 다시 들려줄게.",
+            "바람이 잦아들자 창가에 앉아 있던 고양이가 불쑥 고개를 내밀었다.",
+            "서둘러 출발하면 막차를 탈 수 있어. 짐은 내일 아침에 가지러 오자.",
+        )
+        frame = np.zeros((1330, 900, 3), dtype=np.uint8)
+        blocks = []
+        for i in range(35):
+            x, y = i % 5 * 180 + 12, i // 5 * 190 + 8
+            phrase = phrases[i % len(phrases)]
+            value = (f"{i + 1} {phrase} " * 2)[:40]
+            blocks.append(RenderedBlock(
+                (x, y, x + 55 + 10 * (i % 5), y + 140 + i % 3 * 10),
+                "src", value, True, (0, 0, 0), (255, 255, 255),
+            ))
+        self.assertEqual(sum(len(block.translated_text) for block in blocks), 1400)
+        elapsed = []
+        for _ in range(3):
+            start = perf_counter()
+            result = build_overlay_patch(frame, None, blocks, FONT_PATH)
+            elapsed.append(perf_counter() - start)
+            self.assertIsNotNone(result)
+        duration = max(elapsed)
+        print(f"Vertical manga overlay (slowest of three): {duration * 1000:.1f} ms")
+        self.assertLess(duration, 1.2)
+
+    def test_empty_vertical_fit_returns_none(self):
+        self.assertIsNone(_fit_vertical_at_size(" \n ", FONT_PATH, 10, (0, 0, 20, 30), None, 10))
+
+    def test_cjk_paragraphs_keep_the_largest_size_and_avoid_leading_punctuation(self):
+        common = dict(
+            auto=False, min_size=10, max_size=13, source=None, widen_horizontal=False,
+            horizontal_alignment="center", fallback_start_size=13,
+            stroke_for_size=lambda _size: 1, measure_ink_height=lambda _size, _text: 5,
+            measure_advance=lambda size, text: size * len(text),
+            measure_line=lambda size, text, stroke: (0, 0, size * len(text) + 2 * stroke, 5),
+        )
+        for value in ("これはとても長い日本語の文章です", "这是一个很长的中文段落，测试换行。"):
+            with self.subTest(value=value):
+                lines = _wrap_text_measured(value, lambda line: len(line) * 10, 80,
+                                            require_whole_words=True)
+                self.assertEqual("".join(lines), value)
+                self.assertFalse(any(line.startswith(("，", "。")) for line in lines))
+                fitted = layout_horizontal_text(value, (0, 0, 106, 40), **common)
+                self.assertEqual(fitted.font_size, 13)
+                self.assertFalse(fitted.truncated)
+                self.assertEqual("".join(line.text for line in fitted.lines), value)
+                columns = _vertical_columns(value, 8, 3, require_whole_words=True, floor_rows=10)
+                self.assertEqual("".join("".join(column) for column in columns), value)
+
+    def test_overwide_grapheme_at_floor_stops_before_later_lines(self):
+        def measure(_size, value, _stroke):
+            return (0, 0, 90 if "👩‍💻" in value else 5 * len(value), 5)
+
+        layout = layout_horizontal_text(
+            "앞줄\n👩‍💻\n끝줄", (0, 0, 20, 40), auto=False, min_size=10, max_size=10,
+            source=None, widen_horizontal=False, horizontal_alignment="center",
+            fallback_start_size=10, stroke_for_size=lambda _size: 0,
+            measure_ink_height=lambda _size, _text: 5,
+            measure_advance=lambda _size, text: len(text), measure_line=measure,
+        )
+        self.assertTrue(layout.truncated)
+        self.assertEqual([line.text for line in layout.lines], ["앞줄", "…"])
+
+    def test_shared_horizontal_boundaries_and_compact_fallback_at_the_selected_size(self):
+        common = dict(
+            auto=False, min_size=10, max_size=10, source=None, widen_horizontal=False,
+            horizontal_alignment="center", fallback_start_size=10,
+            stroke_for_size=lambda _size: 0, measure_ink_height=lambda _size, _text: 5,
+            measure_advance=lambda _size, text: len(text),
+            measure_line=lambda _size, text, _stroke: (0, 0, len(text), 5),
+        )
+        wide = layout_horizontal_text("가나 다라마바 사아", (0, 0, 5, 30), **common)
+        self.assertEqual([line.text for line in wide.lines], ["가나", "다라마바", "사아"])
+        tight = layout_horizontal_text("가나 다라마바 사아", (0, 0, 5, 12), **common)
+        self.assertFalse(tight.truncated)
+        self.assertEqual(tight.font_size, 10)
+        self.assertEqual([line.text for line in tight.lines], ["가나 다라", "마바 사아"])
+
+
+    def test_horizontal_size_search_preserves_words_before_floor_fallback(self):
+        common = dict(
+            auto=False, min_size=10, max_size=13, source=None, widen_horizontal=False,
+            horizontal_alignment="center", fallback_start_size=13,
+            stroke_for_size=lambda _size: 0, measure_ink_height=lambda _size, _text: 5,
+            measure_advance=lambda size, text: size * len(text),
+            measure_line=lambda size, text, _stroke: (0, 0, size * len(text), 5),
+        )
+        value = "abc def ghi"
+        preferred = layout_horizontal_text(value, (0, 0, 77, 12), **common)
+        self.assertEqual(preferred.font_size, 11)
+        self.assertEqual([line.text for line in preferred.lines], ["abc def", "ghi"])
+        self.assertFalse(preferred.truncated)
+
+        fallback = layout_horizontal_text(value, (0, 0, 60, 12), **common)
+        self.assertEqual(fallback.font_size, 10)
+        self.assertFalse(fallback.truncated)
+        self.assertEqual("".join("".join(line.text.split()) for line in fallback.lines), "abcdefghi")
+
+    def test_area_probe_matches_descending_search_with_nonmonotone_fit(self):
+        common = dict(
+            auto=False, min_size=2, max_size=20, min_floor=2, source=None,
+            widen_horizontal=True, horizontal_alignment="center", fallback_start_size=20,
+            stroke_for_size=lambda _size: 0, measure_ink_height=lambda _size, _text: 5,
+            measure_advance=lambda size, text: size * len(text),
+            measure_line=lambda size, text, _stroke: (
+                0, 0, size * len(text), 5 if size in (8, 16) else 30
+            ),
+        )
+        box = (0, 0, 112, 12)
+        for value in ("abc def ghi", "사과 포도 자두", "これは文章です"):
+            with self.subTest(value=value):
+                with patch("app.renderer._estimate_horizontal_size", return_value=8):
+                    probed = layout_horizontal_text(value, box, **common)
+                with patch("app.renderer._estimate_horizontal_size", return_value=20):
+                    linear = layout_horizontal_text(value, box, **common)
+                self.assertEqual(probed, linear)
+                self.assertEqual(probed.font_size, 16)
+
+    def test_ten_widened_card_blocks_build_within_budget(self):
+        prefix = "공격 카드를 사용할 때마다 피해를 한 점 얻고 덱에서 카드 한 장을 뽑습니다. 이번 턴에 사용한 카드는"
+        endings = (
+            " 손으로 돌아오며, 턴이 끝날 때까지 비용이 한 점 감소합니다.",
+            " 버린 카드 더미에 놓고, 다음 공격에 방어력을 추가합니다.",
+            " 다시 섞은 뒤 덱의 위에 놓고, 카드를 한 장 더 뽑습니다.",
+            " 모두 버리며, 버린 카드마다 다음 공격의 피해가 증가합니다.",
+            " 소멸하며, 이번 전투에서 사용할 수 있는 카드가 한 장 늘어납니다.",
+            " 이 턴에 다시 쓸 수 있고, 다음 턴까지 방어력이 유지됩니다.",
+            " 보존하고, 손에 남아 있는 카드의 비용을 한 점 낮춥니다.",
+            " 덱의 맨 아래에 놓고, 다음 턴 시작 시 에너지를 얻습니다.",
+            " 다음 턴에 돌아오고, 돌아온 카드 수만큼 적에게 피해를 줍니다.",
+            " 복제하여 버린 카드 더미에 넣고, 방어 카드를 한 장 뽑습니다.",
+        )
+        frame = np.zeros((300, 700, 3), dtype=np.uint8)
+        blocks = []
+        for i, ending in enumerate(endings):
+            x, y = i % 5 * 140 + 4, i // 5 * 120 + 4
+            blocks.append(RenderedBlock((x, y, x + 120, y + 36), "src", prefix + ending, False,
+                                        (0, 0, 0), (255, 255, 255), widen_horizontal=True))
+        for expanded in ((), tuple(range(len(blocks)))):
+            with self.subTest(expanded=bool(expanded)):
+                elapsed = []
+                for _ in range(3):
+                    start = perf_counter()
+                    result = build_overlay_patch(
+                        frame, None, blocks, FONT_PATH, min_font_size=2, max_font_size=20,
+                        auto_font_size=False, expanded_indices=expanded,
+                    )
+                    elapsed.append(perf_counter() - start)
+                    self.assertIsNotNone(result)
+                duration = median(elapsed)
+                print(f"Card overlay ({'expanded' if expanded else 'folded'}): {duration * 1000:.1f} ms")
+                self.assertLess(duration, 0.4)
+
+    def test_long_single_block_builds_within_budget(self):
+        phrase = "Animation direction, background art, and production credits. "
+        value = (phrase * 60)[:3000]
+        frame = np.zeros((270, 480, 3), dtype=np.uint8)
+        block = RenderedBlock((0, 0, 480, 270), "src", value, False,
+                              (0, 0, 0), (255, 255, 255))
+        start = perf_counter()
+        result = build_overlay_patch(
+            frame, None, [block], FONT_PATH, min_font_size=2, max_font_size=20,
+            auto_font_size=False,
+        )
+        duration = perf_counter() - start
+        print(f"3,000-character overlay: {duration * 1000:.1f} ms")
+        self.assertIsNotNone(result)
+        self.assertEqual(block.full_translated_text, value)
+        self.assertLess(duration, 1.5)
+
+    def test_long_floor_overflow_measures_only_visible_lines(self):
+        value = ("WIDE CREDITS " * 250)[:3000]
+        measured_sizes = []
+
+        def line_box(size, line, stroke):
+            measured_sizes.append(size)
+            return 0, 0, size * len(line), size
+
+        layout = layout_horizontal_text(
+            value, (0, 0, 480, 270), auto=False, min_size=2, max_size=40,
+            source=None, widen_horizontal=False, horizontal_alignment="center",
+            fallback_start_size=40, stroke_for_size=lambda _: 0,
+            measure_ink_height=lambda size, _: size,
+            measure_advance=lambda size, line: size * len(line),
+            measure_unit_advance=lambda size, unit: size,
+            measure_line=line_box,
+        )
+        self.assertTrue(layout.truncated)
+        self.assertEqual(layout.font_size, 10)
+        self.assertTrue(layout.lines[-1].text.endswith("…"))
+        self.assertEqual(set(measured_sizes), {10})
+        self.assertLess(len(measured_sizes), 40)
+
+    def test_long_expanded_wrap_repairs_kerning_overflow_without_remeasuring_every_candidate(self):
+        value = "AV direction and credits " * 30
+        measured = []
+
+        def width(line):
+            measured.append(line)
+            return len(line) * 2
+
+        lines = _wrap_text_verified(value, width, 80, lambda _: 1.9)
+        self.assertTrue(all(len(line) * 2 <= 80 for line in lines))
+        self.assertEqual("".join("".join(lines).split()), "".join(value.split()))
+        self.assertLess(len(measured), 200)
+
+    def test_horizontal_size_search_rejects_oversized_words_above_floor(self):
+        common = dict(
+            auto=False, min_size=10, max_size=13, source=None, widen_horizontal=True,
+            min_floor=10, horizontal_alignment="center", fallback_start_size=13,
+            stroke_for_size=lambda size: size // 9,
+            measure_ink_height=lambda _size, _text: 5,
+            measure_advance=lambda size, text: size * len(text),
+            measure_line=lambda size, text, stroke: (0, 0, size * len(text) + 2 * stroke, 5),
+        )
+        draw = ImageDraw.Draw(Image.new("L", (1, 1)))
+
+        for word in ("잠수부대는", "(가 나 다)", "1234명"):
+            value = f"{word} 해당"
+            for width in (len(word) * 11 + 2, len(word) * 10 + 1):
+                with self.subTest(word=word, width=width):
+                    layout = layout_horizontal_text(value, (0, 0, width, 40), **common)
+                    with (
+                        patch("app.renderer._horizontal_ink_box", side_effect=lambda font, line, stroke:
+                              (0, 0, font.size * len(line) + 2 * stroke, 5)),
+                        patch("app.renderer._pillow_line_width", side_effect=lambda font, line:
+                              font.size * len(line)),
+                    ):
+                        font, lines, _, _ = _fit_text_layout(draw, value, FONT_PATH, width, 40, 10, 13, None)
+                    self.assertFalse(layout.truncated)
+                    self.assertEqual(layout.font_size, font.size)
+                    self.assertEqual([line.text for line in layout.lines], lines)
+                    if width == len(word) * 11 + 2:
+                        self.assertEqual((font.size, lines), (11, [word, "해당"]))
+                    else:
+                        self.assertEqual(font.size, 13)
+                        self.assertNotIn(word, lines)
+                        self.assertEqual("".join("".join(lines).split()), "".join(value.split()))
+
+    def test_pillow_widened_outline_fits_at_visible_edges(self):
+        value = "하앗?!"
+        font = ImageFont.truetype(FONT_PATH, 32)
+        ink = _ink_box(font, value, 3)
+        width = ink[2] - ink[0]
+        layout_box = font.getbbox(value, stroke_width=3)
+        self.assertGreater(layout_box[2] - layout_box[0], width)
+        frame = np.zeros((80, 200, 3), dtype=np.uint8)
+        visible = (10, 0, 190, 80)
+
+        for left, right, alignment in ((0, 10 + width, "left"), (190 - width, 200, "right")):
+            with self.subTest(alignment=alignment):
+                block = RenderedBlock(
+                    (left, 10, right, 70), "src", value, False, (20, 20, 20), (0, 0, 0),
+                    custom_color=(20, 20, 20), widen_horizontal=True,
+                    display_bounds=(left, 10, right, 70), horizontal_alignment=alignment,
+                )
+                with patch("app.renderer.layout_horizontal_text", wraps=layout_horizontal_text) as spy:
+                    result = build_overlay_patch(frame, None, [block], FONT_PATH, max_font_size=32,
+                                                 auto_font_size=False, visible_bounds=visible)
+                ys, xs = np.nonzero(np.any(result.rgba[:, :, :3], axis=2))
+                x1, x2 = max(10, left), min(190, right)
+                self.assertGreater(xs.size, 0)
+                self.assertGreaterEqual(xs.min(), x1)
+                self.assertLess(xs.max(), x2)
+                self.assertGreaterEqual(ys.min(), 10)
+                self.assertLess(ys.max(), 70)
+                self.assertFalse(block.truncated)
+                self.assertEqual(spy.call_args.args[1], (x1, 10, x2, 70))
+                fitted = layout_horizontal_text(*spy.call_args.args, **spy.call_args.kwargs)
+                self.assertLess(fitted.font_size, 32)
+                self.assertTrue(np.any(result.rgba[:, :, :3] > 20))
+
+    def test_qt_widened_outline_fits_at_visible_edges_without_clipping(self):
+        frame = np.zeros((80, 200, 3), dtype=np.uint8)
+        window = TranslationOverlayWindow()
+        self.addCleanup(window.close)
+        for left, right, alignment in ((0, 91, "left"), (109, 200, "right")):
+            with self.subTest(alignment=alignment):
+                block = RenderedBlock(
+                    (left, 10, right, 70), "src", "하앗?!", False, (20, 20, 20), (0, 0, 0),
+                    custom_color=(20, 20, 20), widen_horizontal=True,
+                    display_bounds=(left, 10, right, 70), horizontal_alignment=alignment,
+                )
+                window.set_text(Rect(0, 0, 200, 80), [block], auto=False, minimum=10, maximum=32,
+                                font_path=FONT_PATH, source_frame=frame)
+                window._visible_bounds = (10, 0, 190, 80)
+                with patch.object(QPainter, "setClipRect"):
+                    rendered = window.translated_frame()
+                ys, xs = np.nonzero(np.any(rendered, axis=2))
+                self.assertGreater(xs.size, 0)
+                self.assertGreaterEqual(xs.min(), max(10, left))
+                self.assertLess(xs.max(), min(190, right))
+                self.assertGreaterEqual(ys.min(), 10)
+                self.assertLess(ys.max(), 70)
+                self.assertFalse(block.truncated)
+                self.assertTrue(np.any(rendered > 20))
+
+    def test_vertical_size_search_preserves_words_before_floor_fallback(self):
+        from app.renderer import _fit_vertical_at_size
+
+        value = "abc def ghi"
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        window = TranslationOverlayWindow()
+        self.addCleanup(window.close)
+
+        for floor, expected in ((10, [list("abcdef"), list("ghi")]),
+                                (12, [list("abcde"), list("fghi")])):
+            with self.subTest(floor=floor):
+                with patch("app.renderer._ink_box", return_value=(0, 0, 8, 8)):
+                    preferred = _fit_vertical_at_size(
+                        value, FONT_PATH, 12, (0, 0, 24, 63), None, floor, allow_split=floor == 12,
+                    )
+                    if floor == 10:
+                        self.assertIsNone(preferred)
+                        preferred = _fit_vertical_at_size(value, FONT_PATH, 10, (0, 0, 24, 63), None, floor)
+                    self.assertEqual([char for col in preferred[3] for char in col], list("abcdefghi"))
+                    self.assertEqual([len(col) for col in preferred[3]], list(map(len, expected)))
+
+                block = RenderedBlock((20, 20, 44, 80), "src", value, True, (255, 255, 255), (0, 0, 0))
+                window.set_text(
+                    Rect(0, 0, 100, 100), [block], auto=False, minimum=floor,
+                    maximum=12, font_path=FONT_PATH, source_frame=frame,
+                )
+                with patch("app.overlay._vertical_columns", wraps=_vertical_columns) as wrap:
+                    window.translated_frame()
+                self.assertFalse(block.truncated)
+                self.assertEqual(wrap.call_args.args[1], len(expected[0]))
+                self.assertTrue(wrap.call_args.kwargs["allow_split"])
+
+    def test_vertical_size_search_rejects_oversized_words_above_floor(self):
+        from app.renderer import _fit_vertical_at_size
+
+        value = "잠수부대는 해당"
+        bounds = (20, 20, 44, 74)
+        window = TranslationOverlayWindow()
+        self.addCleanup(window.close)
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+        for floor in (10, 11):
+            with self.subTest(floor=floor):
+                with patch("app.renderer._ink_box", return_value=(0, 0, 8, 8)):
+                    preferred = _fit_vertical_at_size(value, FONT_PATH, 12, bounds, None, floor)
+                    if floor == 10:
+                        self.assertIsNone(preferred)
+                    else:
+                        self.assertEqual(preferred[0].size, 12)
+                    fitted = preferred or _fit_vertical_at_size(
+                        value, FONT_PATH, floor, bounds, None, floor, allow_split=True,
+                    )
+                block = RenderedBlock(bounds, "src", value, True, (255, 255, 255), (0, 0, 0))
+                window.set_text(
+                    Rect(0, 0, 100, 100), [block], auto=False, minimum=floor,
+                    maximum=12, font_path=FONT_PATH, source_frame=frame,
+                )
+                with patch("app.overlay._vertical_columns", wraps=_vertical_columns) as wrap:
+                    window.translated_frame()
+                self.assertFalse(block.truncated)
+                rows = 5 if floor == 10 else 4
+                self.assertEqual(wrap.call_args.args[1], rows)
+                self.assertEqual(wrap.call_args.kwargs["allow_split"], floor == 10)
+                self.assertEqual(fitted[3], _vertical_columns(value, rows, 2, allow_split=True))
+                self.assertEqual("".join("".join(col) for col in fitted[3]), "잠수부대는해당")
+                self.assertEqual(fitted[3][0] == list("잠수부대는"), floor == 10)
+
+    def test_middle_dot_substitution_is_conditional(self):
+        self.assertEqual(_display_text("가・나", lambda: True), "가・나")
+        self.assertEqual(_display_text("가・나", lambda: False), "가·나")
 
     def test_vertical_kept_blocks_respect_floor_and_mark_truncated(self):
         long_text = "세로로길게이어지는번역문장입니다다못담깁니다"
@@ -909,7 +1364,7 @@ class HorizontalLayoutTests(unittest.TestCase):
         mask = np.zeros(frame.shape[:2], dtype=np.uint8)
         real_layout = layout_horizontal_text
 
-        # 1) Qt widen_horizontal keeps TextWrapAnywhere (mid-word break) in a narrow bubble
+        # 1) Qt widen_horizontal reduces the size to keep both words intact.
         qt_captured = []
 
         def _spy_qt(*args, **kwargs):
@@ -931,8 +1386,8 @@ class HorizontalLayoutTests(unittest.TestCase):
             window.translated_frame()
         self.assertEqual(len(qt_captured), 1)
         self.assertFalse(widen_fit_qt.truncated)
-        self.assertEqual(len(qt_captured[0].lines), 2)
-        self.assertIn(" ", qt_captured[0].lines[0].text)
+        self.assertLess(qt_captured[0].font_size, 11)
+        self.assertEqual([line.text for line in qt_captured[0].lines], ["안녕", "세상입니다"])
 
         # 2) Overflowing widen_horizontal at DPR 2.0 (Pillow) and DPR 1.0 (Qt) enforces floor & truncation
         long_text = "좁은 만화 말풍선에서 가로 전환된 아주 긴 대사라서 절대로 다 들어갈 수 없습니다"
@@ -1096,43 +1551,20 @@ class HorizontalLayoutTests(unittest.TestCase):
             self.assertLess(idx_first, idx_inv)
             self.assertLess(idx_inv, idx_second)
 
-    def test_qt_wrap_text_anywhere_handles_surrogate_pairs_at_line_boundary(self):
+    def test_qt_wrap_handles_surrogate_pairs_at_line_boundary(self):
         font = QFont(self.qt_font)
         font.setPixelSize(16)
-        option = QTextOption()
-        option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        metrics = QFontMetrics(font)
 
-        def find_width_for_u16_split(text: str, expected_first_u16_len: int) -> int:
-            for width in range(200, 0, -1):
-                layout = QTextLayout(text, font)
-                layout.setTextOption(option)
-                layout.beginLayout()
-                line = layout.createLine()
-                if line.isValid():
-                    line.setLineWidth(width)
-                    first_len = line.textLength()
-                else:
-                    first_len = 0
-                layout.endLayout()
-                if first_len == expected_first_u16_len:
-                    return width
-            self.fail(f"Could not find wrap width producing UTF-16 length {expected_first_u16_len} for {text!r}")
+        def measure(value):
+            return _qt_line_width(metrics, value)
 
-        # Emoji surrogate pair at line boundary: "가😀" (UTF-16 len 3) / "나다" (UTF-16 len 2)
+        for first in ("가😀", "가𠀀", "😀😀"):
+            self.assertEqual(_wrap_text_measured(first + "나다", measure, max(measure(first), measure("나다"))),
+                             [first, "나다"])
+
         emoji_text = "가😀나다"
-        emoji_width = find_width_for_u16_split(emoji_text, 3)
-        self.assertEqual(_qt_wrap_text_anywhere(font, emoji_text, emoji_width), ["가😀", "나다"])
-
-        # CJK Extension B surrogate pair (U+20000) at line boundary: "가𠀀" (UTF-16 len 3) / "나다"
-        ext_hanja_text = "가𠀀나다"
-        ext_width = find_width_for_u16_split(ext_hanja_text, 3)
-        self.assertEqual(_qt_wrap_text_anywhere(font, ext_hanja_text, ext_width), ["가𠀀", "나다"])
-
-        # Consecutive surrogate pairs before boundary: "😀😀" (UTF-16 len 4) / "나다"
-        double_emoji_text = "😀😀나다"
-        double_width = find_width_for_u16_split(double_emoji_text, 4)
-        self.assertEqual(_qt_wrap_text_anywhere(font, double_emoji_text, double_width), ["😀😀", "나다"])
-
+        emoji_width = max(measure(emoji_text[:2]), measure(emoji_text[2:]))
         # End-to-end through TranslationOverlayWindow horizontal layout
         frame = np.zeros((100, 140, 3), dtype=np.uint8)
         real_layout = layout_horizontal_text
@@ -1161,9 +1593,14 @@ class HorizontalLayoutTests(unittest.TestCase):
     def test_qt_horizontal_preserves_blank_paragraph_lines(self):
         font = QFont(self.qt_font)
         font.setPixelSize(16)
-        self.assertEqual(_qt_wrap_text_anywhere(font, "첫 줄\n\n끝 줄", 200), ["첫 줄", "", "끝 줄"])
-        self.assertEqual(_qt_wrap_text_anywhere(font, "첫 줄\n\n\n끝 줄", 200), ["첫 줄", "", "", "끝 줄"])
-        self.assertEqual(_qt_wrap_text_anywhere(font, "첫 줄\n   \n끝 줄", 200), ["첫 줄", "", "끝 줄"])
+        metrics = QFontMetrics(font)
+
+        def measure(text):
+            return _qt_line_width(metrics, text)
+
+        self.assertEqual(_wrap_text_measured("첫 줄\n\n끝 줄", measure, 200), ["첫 줄", "", "끝 줄"])
+        self.assertEqual(_wrap_text_measured("첫 줄\n\n\n끝 줄", measure, 200), ["첫 줄", "", "", "끝 줄"])
+        self.assertEqual(_wrap_text_measured("첫 줄\n   \n끝 줄", measure, 200), ["첫 줄", "", "끝 줄"])
 
         box = (10, 10, 210, 130)
         frame = np.zeros((140, 220, 3), dtype=np.uint8)

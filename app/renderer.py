@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
+from bisect import bisect_right
+from functools import lru_cache, partial
+from itertools import accumulate
 import math
 from pathlib import Path
 from typing import Callable
 
 import cv2
 import numpy as np
+import regex
 from PIL import Image, ImageDraw, ImageFont
+
+from app.config import MIN_LOGICAL_FONT_SIZE
 
 TARGET_FONT_MAP = {
     "일본어": [
@@ -59,6 +64,7 @@ class OverlayPatch:
     truncated_indices: tuple[int, ...] = ()
     rebuild: Callable[..., OverlayPatch | None] | None = None
     dpr: float = 1.0
+    visible_bounds: tuple[int, int, int, int] | None = None
 
 
 @dataclass
@@ -89,8 +95,10 @@ def _place_expanded_text(anchor, width, height, visible, occupied):
     def clamp(value, start, end):
         return max(start, min(value, end))
 
-    x = clamp((anchor[0] + anchor[2] - width) // 2, left, right - width)
-    y = clamp((anchor[1] + anchor[3] - height) // 2, top, bottom - height)
+    centered_x = (anchor[0] + anchor[2] - width) // 2
+    centered_y = (anchor[1] + anchor[3] - height) // 2
+    x = clamp(centered_x, left, right - width)
+    y = clamp(centered_y, top, bottom - height)
     xs = {left, right - width, x}
     ys = {top, bottom - height, y}
     for x1, y1, x2, y2 in occupied:
@@ -99,10 +107,12 @@ def _place_expanded_text(anchor, width, height, visible, occupied):
 
     def distance(point):
         px, py = point
-        return ((px - x) ** 2 + (py - y) ** 2, py, px)
+        return ((px - centered_x) ** 2 + (py - centered_y) ** 2, py, px)
 
     def is_free(px, py):
-        return all(px + width <= x1 or px >= x2 or py + height <= y1 or py >= y2
+        return (px < anchor[2] and px + width > anchor[0]
+                and py < anchor[3] and py + height > anchor[1]) and all(
+                   px + width <= x1 or px >= x2 or py + height <= y1 or py >= y2
                    for x1, y1, x2, y2 in occupied)
 
     if is_free(x, y):
@@ -113,55 +123,44 @@ def _place_expanded_text(anchor, width, height, visible, occupied):
     return x, y, x + width, y + height
 
 
-def _wrap_expanded_text(text, max_width, measure_width):
-    """Wrap anywhere while preserving spaces and explicit empty lines."""
-    lines = []
-    for paragraph in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        line = ""
-        for char in paragraph:
-            candidate = line + char
-            if line and measure_width(candidate) > max_width:
-                lines.append(line)
-                line = char
-            else:
-                line = candidate
-        lines.append(line)
-    return lines
-
-
-def layout_expanded_text(block, anchor, visible, occupied, size, measure, advance, *, scale=1.0):
+def layout_expanded_text(block, anchor, visible, occupied, size, measure, advance, *,
+                         unit_advance=None,
+                         scale=1.0, has_middle_dot=lambda: True, stroke=0):
     """Place all glyphs at the folded font size, clipping only at the visible boundary."""
     max_width = visible[2] - visible[0]
     max_height = visible[3] - visible[1]
-    text = block.full_translated_text or block.translated_text
+    text = _display_text(block.full_translated_text or block.translated_text, has_middle_dot)
     # Qt draws in logical pixels; the patch rounds that same margin to device pixels.
     inset = math.floor(2 * scale + 0.5)
     if block.vertical:
-        chars = [char for char in text if not char.isspace()]
+        chars = _vertical_glyphs(text)
         ink = {char: measure(char) for char in set(chars)}
-        cell_width = max(size, max(box[2] - box[0] for box in ink.values()))
-        cell_height = max(size, max(box[3] - box[1] for box in ink.values()))
-        rows = min(len(chars), max(1, (max_height - 2 * inset) // cell_height))
-        columns = math.ceil(len(chars) / rows)
-        width = columns * cell_width
-        height = rows * cell_height
+        cell_width = max(size, max((box[2] - box[0] for box in ink.values()), default=0))
+        cell_height = max(size, max((box[3] - box[1] for box in ink.values()), default=0))
+        rows = max(1, (max_height - 2 * inset) // cell_height)
+        columns = _vertical_columns(text, rows, max(1, (max_width - 2 * inset) // cell_width),
+                                    allow_split=True)
+        width = len(columns) * cell_width
+        height = max(1, max(map(len, columns))) * cell_height
         glyphs = []
-        for index, char in enumerate(chars):
-            column, row = divmod(index, rows)
-            bx1, by1, bx2, by2 = ink[char]
+        for column, chars in enumerate(columns):
             column_x = column * cell_width
             if block.vertical_rtl:
                 column_x = min(width, max(1, max_width - 2 * inset)) - (column + 1) * cell_width
-            x = column_x + (cell_width - (bx2 - bx1)) // 2 - bx1
-            y = row * cell_height + (cell_height - (by2 - by1)) // 2 - by1
-            glyphs.append((x + inset, y + inset, char))
+            for row, char in enumerate(chars):
+                bx1, by1, bx2, by2 = ink[char]
+                x = column_x + (cell_width - (bx2 - bx1)) // 2 - bx1
+                y = row * cell_height + (cell_height - (by2 - by1)) // 2 - by1
+                glyphs.append((x + inset, y + inset, char))
     else:
+        @lru_cache(maxsize=None)
         def measured_width(line):
-            left, _, right, _ = measure(line)
-            return max(advance(line), right - left)
+            return advance(line) + 2 * stroke
 
-        def wrap(width):
-            lines = _wrap_expanded_text(text, max(1, width - 2 * inset), measured_width)
+        def wrap(width, *, compact=False):
+            limit = max(1, width - 2 * inset)
+            lines = _wrap_text_verified(text, measured_width, limit, unit_advance,
+                                        compact=compact, stroke=stroke)
             ink = [measure(line) if line.strip() else (0, 0, 0, 0) for line in lines]
             height = sum(max(size, box[3] - box[1]) for box in ink)
             return lines, ink, height
@@ -169,7 +168,11 @@ def layout_expanded_text(block, anchor, visible, occupied, size, measure, advanc
         preferred_width = min(max_width, max(anchor[2] - anchor[0], 24 * size))
         lines, ink, height = wrap(preferred_width)
         if height + 2 * inset > max_height and preferred_width < max_width:
-            lines, ink, _ = wrap(max_width)
+            lines, ink, height = wrap(max_width)
+        if height + 2 * inset > max_height:
+            compact_lines, compact_ink, compact_height = wrap(max_width, compact=True)
+            if compact_height < height:
+                lines, ink = compact_lines, compact_ink
         width = max(box[2] - box[0] for box in ink)
         height = 0
         glyphs = []
@@ -249,7 +252,6 @@ class SourceLayout:
     median_row_pitch: float | None = None
 
 
-MIN_LOGICAL_FONT_SIZE = 10
 MIN_LINE_GAP = 1
 
 
@@ -475,92 +477,417 @@ def _resolve_font_path(preferred: str, target_language: str = "한국어", *, ov
     raise FileNotFoundError("렌더링할 TrueType 폰트를 찾을 수 없습니다.")
 
 
+_GRAPHEME = regex.compile(r"\X")
+_NUMBER_WITH_UNIT = regex.compile(r"\d+[가-힣]?")
+_CJK_BREAKABLE = regex.compile(r"[\p{Han}\p{Hiragana}\p{Katakana}ー]")
+_BRACKET_PAIRS = dict(zip("([「『【《〈“‘", ")]」』】》〉”’"))
+_OPENING_BRACKETS = frozenset(_BRACKET_PAIRS)
+_CLOSING_BRACKETS = frozenset(_BRACKET_PAIRS.values())
+_NO_LINE_START = _CLOSING_BRACKETS | frozenset("、。!?！？，.,…")
+_WORD_PUNCTUATION = frozenset(".,…")
+
+
+def _display_text(text, has_middle_dot):
+    return text if "・" not in text or has_middle_dot() else text.replace("・", "·")
+
+
+def _pillow_has_middle_dot(font):
+    def bitmap(char):
+        mask = font.getmask(char)
+        return mask.size, bytes(mask)
+
+    return bitmap("・") != bitmap("\U0010ffff")
+
+
+def _visible_wrap_lines(text, max_width, unit_advance, measure_width):
+    """Yield only the leading lines requested by the truncation path."""
+    for paragraph in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        units = _GRAPHEME.findall(paragraph.strip())
+        if not units:
+            yield ""
+            continue
+        widths = list(accumulate(map(unit_advance, units), initial=0))
+        start = 0
+        while start < len(units):
+            limit = max(start + 1, bisect_right(widths, widths[start] + max_width, lo=start + 1) - 1)
+            end = limit
+            while end > start + 1 and measure_width("".join(units[start:end]).rstrip()) > max_width:
+                end -= 1
+            for boundary in range(end, start, -1):
+                if boundary == len(units) or (
+                    units[boundary][0] not in _NO_LINE_START
+                    and (units[boundary].isspace() or units[boundary - 1].isspace()
+                         or _CJK_BREAKABLE.match(units[boundary - 1]))
+                ):
+                    end = boundary
+                    break
+            yield "".join(units[start:end]).rstrip()
+            start = end
+            while start < len(units) and units[start].isspace():
+                start += 1
+
+
 def _wrap_text_measured(
-    text: str,
-    measure_width: Callable[[str], int],
-    max_width: int,
-) -> list[str]:
-    """Wrap text by word first, then character-level for CJK or long tokens."""
-    lines: list[str] = []
-    for paragraph in text.splitlines() or [text]:
-        words = paragraph.split(" ")
-        current = ""
-        for word in words:
-            candidate = word if not current else f"{current} {word}"
-            if measure_width(candidate) <= max_width:
-                current = candidate
-            else:
-                if current:
-                    lines.append(current)
-                    current = ""
-                if measure_width(word) <= max_width:
-                    current = word
+    text, measure_width, max_width, *, split_words=False, compact=False, require_whole_words=False,
+    fits_at_floor=None, count_cells=False, candidate_advance=None, candidate_width=None,
+):
+    """Choose boundaries in grapheme units with measurements from the renderer."""
+    lines = []
+    for paragraph in text.strip().replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        paragraph = paragraph.strip()
+        if not paragraph or measure_width(paragraph) <= max_width:
+            lines.append(paragraph)
+            continue
+        units = _GRAPHEME.findall(paragraph)
+        count = len(units)
+        spaces = [unit.isspace() for unit in units]
+        cell_counts = list(accumulate((not space for space in spaces), initial=0)) if count_cells else None
+        advances = (list(accumulate(map(candidate_advance, units), initial=0))
+                    if candidate_advance is not None else None)
+        cjk = [bool(_CJK_BREAKABLE.match(unit)) for unit in units]
+        number_offsets = {
+            offset for match in _NUMBER_WITH_UNIT.finditer(paragraph)
+            if not require_whole_words or fits_at_floor is None or fits_at_floor(match[0])
+            for offset in range(match.start() + 1, match.end())
+        }
+        number_interiors = set()
+        offset = 0
+        for index, unit in enumerate(units):
+            if offset in number_offsets:
+                number_interiors.add(index)
+            offset += len(unit)
+        bracket_interiors = set()
+        protected_brackets = set()
+        openings = []
+        for index, unit in enumerate(units):
+            if unit[0] in _OPENING_BRACKETS:
+                openings.append((index, _BRACKET_PAIRS[unit[0]]))
+            elif openings and unit[0] == openings[-1][1]:
+                opening, _ = openings.pop()
+                edges = range(opening + 1, index + 1)
+                bracket_interiors.update(edges)
+                if require_whole_words and not any(cjk[opening:index + 1]) and (
+                    fits_at_floor is None or fits_at_floor("".join(units[opening:index + 1]))
+                ):
+                    protected_brackets.update(edges)
+        protected = protected_brackets | number_interiors if require_whole_words else set()
+        start = 0
+        while start < count:
+            if spaces[start] or cjk[start]:
+                start += 1
+                continue
+            end = start + 1
+            while end < count and not spaces[end] and not cjk[end]:
+                end += 1
+            word = "".join(units[start:end])
+            if require_whole_words and (fits_at_floor is None or fits_at_floor(word)):
+                protected.update(range(start + 1, end))
+            elif not require_whole_words and not (split_words or compact) and measure_width(word) <= max_width:
+                protected.update(range(start + 1, end))
+            start = end
+
+        scores = [(0, 0, 0, 0, 0, 0)] * (count + 1)
+        choices = [count] * count
+        candidates = [[] for _ in units]
+        ends = [
+            end for end in range(1, count + 1)
+            if not spaces[end - 1] and (not require_whole_words or end not in protected)
+        ]
+        next_starts = [count] * (count + 1)
+        end_penalties = [(0, 0, False, False)] * (count + 1)
+        for end in range(count - 1, 0, -1):
+            next_starts[end] = next_starts[end + 1] if spaces[end] else end
+            last_char = units[end - 1][-1]
+            crosses_word = not spaces[end] and not (cjk[end - 1] or cjk[end])
+            is_protected = end in protected
+            bracket_boundary = (
+                not is_protected and not spaces[end]
+                and (units[end][0] in _OPENING_BRACKETS or last_char in _CLOSING_BRACKETS)
+            )
+            word_split = int(end in bracket_interiors or (crosses_word and not bracket_boundary))
+            word_split += int(end in number_interiors)
+            end_penalties[end] = (int(last_char in _OPENING_BRACKETS), word_split,
+                                  bracket_boundary, is_protected)
+        record_candidates = bool(protected) and not compact
+        for start in range(count - 1, -1, -1):
+            if require_whole_words and start in protected:
+                continue
+            if spaces[start]:
+                scores[start], choices[start] = scores[start + 1], start + 1
+                continue
+            best = None
+            last = len(ends)
+            if advances is not None:
+                limit = bisect_right(advances, advances[start] + candidate_width) - 1
+                last = bisect_right(ends, max(start + int(not require_whole_words), limit))
+            first_char = units[start][0]
+            leading_violation = int(start > 0 and first_char in _NO_LINE_START and (
+                first_char not in _WORD_PUNCTUATION or not spaces[start - 1]
+            ))
+            for end_index in range(bisect_right(ends, start), last):
+                end = ends[end_index]
+                if cell_counts is not None and cell_counts[end] - cell_counts[start] > max_width:
+                    break
+                if cell_counts is None and advances is None and measure_width("".join(units[start:end])) > max_width:
+                    if require_whole_words or end > start + 1:
+                        break
+                suffix = scores[end]
+                if suffix is None:
+                    continue
+                trailing_violation, word_split, bracket_boundary, is_protected = end_penalties[end]
+                violations = leading_violation + trailing_violation
+                short_line = int(end < count and end - start <= 2)
+                a, b, c, d, e, f = suffix
+                if compact:
+                    score = (a, b + 1, c + violations, d + word_split, e - bracket_boundary, f + short_line)
                 else:
-                    buf = ""
-                    for ch in word:
-                        test = buf + ch
-                        if measure_width(test) <= max_width or not buf:
-                            buf = test
-                        else:
-                            lines.append(buf)
-                            buf = ch
-                    current = buf
-        if current:
-            lines.append(current)
-    return [ln for ln in lines if ln.strip()] or [text]
+                    score = (a + is_protected, b + violations, c + 1,
+                             d + word_split, e - bracket_boundary, f + short_line)
+                if record_candidates and not is_protected:
+                    candidates[start].append((end, next_starts[end],
+                                              (violations, word_split, -int(bracket_boundary), short_line)))
+                if best is None or score <= best:
+                    best, choices[start] = score, end
+            scores[start] = best
+        if scores[0] is None or (require_whole_words and scores[0][0]):
+            return None
+        # The preferred pass can spend extra lines to preserve a word. Keep its
+        # selected line count, then compare every arrangement of that length.
+        if protected and not compact and not scores[0][0] and (scores[0][1] or scores[0][3]):
+            line_count = scores[0][2]
+            reachable = [{0}]
+            for _ in range(line_count):
+                reachable.append({
+                    end for start in reachable[-1] if start < count
+                    for _, end, _ in candidates[start]
+                })
+            suffix_scores = {count: (0, 0, 0, 0)}
+            exact_choices = []
+            for starts in reversed(reachable[:-1]):
+                layer_scores = {}
+                layer_choices = {}
+                for start in starts:
+                    if start == count:
+                        continue
+                    for end, next_start, penalty in candidates[start]:
+                        if next_start not in suffix_scores:
+                            continue
+                        score = tuple(a + b for a, b in zip(penalty, suffix_scores[next_start]))
+                        if start not in layer_scores or score <= layer_scores[start]:
+                            layer_scores[start] = score
+                            layer_choices[start] = (end, next_start)
+                suffix_scores = layer_scores
+                exact_choices.append(layer_choices)
+            start = 0
+            for layer in reversed(exact_choices):
+                end, next_start = layer[start]
+                lines.append("".join(units[start:end]))
+                start = next_start
+            continue
+        start = 0
+        while start < count:
+            end = choices[start]
+            if not spaces[start]:
+                lines.append("".join(units[start:end]))
+            start = end
+    return lines
 
 
-def _wrap_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    max_width: int,
-) -> list[str]:
-    """Wrap text by word first, then character-level for CJK or long tokens."""
-    def _measure(candidate: str) -> int:
-        bbox = draw.textbbox((0, 0), candidate, font=font)
-        return bbox[2] - bbox[0]
+def _wrap_text_verified(text, measure_width, width, unit_advance, *, compact=False, stroke=0):
+    if unit_advance is not None and len(text) >= 160:
+        unit_advance = lru_cache(maxsize=None)(unit_advance)
+        inner_width = max(1, width - 2 * stroke)
+        lines = _wrap_text_measured(
+            text, measure_width, width, compact=compact,
+            candidate_advance=unit_advance, candidate_width=inner_width + 1,
+        )
+        verified = []
+        for line in lines:
+            if line and measure_width(line) > width:
+                verified.extend(_visible_wrap_lines(line, inner_width, unit_advance, measure_width))
+            else:
+                verified.append(line)
+        return verified
+    return _wrap_text_measured(text, measure_width, width, compact=compact)
 
-    return _wrap_text_measured(text, _measure, max_width)
+
+def _vertical_glyphs(text):
+    return [unit for unit in _GRAPHEME.findall(text) if not unit.isspace()]
+
+
+def _vertical_columns(
+    text, rows, max_columns, *, truncate=False, allow_split=False, require_whole_words=False,
+    floor_rows=None,
+):
+    @lru_cache(maxsize=None)
+    def cell_count(line):
+        return len(_vertical_glyphs(line))
+
+    if truncate and cell_count(text) > rows * max_columns:
+        columns = []
+        for line in _visible_wrap_lines(text, rows, lambda unit: int(not unit.isspace()), cell_count):
+            columns.append(_vertical_glyphs(line))
+            if len(columns) == max_columns:
+                break
+    else:
+        columns = None
+
+    fits_at_floor = None if floor_rows is None else lambda line: cell_count(line) <= floor_rows
+    def cells(split_words=False, compact=False):
+        lines = _wrap_text_measured(
+            text, cell_count,
+            rows, split_words=split_words, compact=compact,
+            require_whole_words=require_whole_words,
+            fits_at_floor=fits_at_floor, count_cells=True,
+        )
+        return None if lines is None else [_vertical_glyphs(line) for line in lines]
+
+    if columns is None:
+        columns = cells()
+    if columns is None:
+        return None
+    if allow_split and len(columns) > max_columns and not truncate:
+        columns = cells(split_words=True)
+        if len(columns) > max_columns:
+            columns = cells(compact=True)
+    if truncate:
+        columns = columns[:max_columns]
+        last = columns[-1]
+        if len(last) >= rows:
+            last.pop()
+        last.append("…")
+    return columns
 
 
 def _ink_box(
     font: ImageFont.FreeTypeFont, text: str, stroke: int,
 ) -> tuple[int, int, int, int]:
-    glyphs, (offset_x, offset_y) = font.getmask2(text, stroke_width=stroke)
+    glyphs, (offset_x, offset_y) = font.getmask2(text, mode="L", stroke_width=stroke, stroke_filled=True)
     left, top, right, bottom = glyphs.getbbox() or (0, 0, 0, 0)
     return left + offset_x, top + offset_y, right + offset_x, bottom + offset_y
 
 
+def _horizontal_ink_box(font, text, stroke):
+    """Reserve horizontal bearings as well as the stroked pixels."""
+    left, top, right, bottom = _ink_box(font, text, stroke)
+    layout_left, _, layout_right, _ = font.getbbox(text, stroke_width=stroke)
+    return min(left, layout_left), top, max(right, layout_right), bottom
+
+
+def _pillow_line_width(font, text):
+    # FreeType's layout box accounts for bearings without rasterizing the line.
+    left, _, right, _ = font.getbbox(text)
+    return right - left
+
+
+def _vertical_measurements(get_font):
+    @lru_cache(maxsize=None)
+    def has_middle_dot(size):
+        return _pillow_has_middle_dot(get_font(size))
+
+    @lru_cache(maxsize=None)
+    def glyph_box(size, char, stroke):
+        return _ink_box(get_font(size), char, stroke)
+
+    return get_font, has_middle_dot, glyph_box
+
+
+def _vertical_metrics(glyphs, size, stroke, glyph_box):
+    boxes = {char: glyph_box(size, char, stroke) for char in glyphs}
+    glyph_w = max(right - left for left, _, right, _ in boxes.values())
+    glyph_h = max(bottom - top for _, top, _, bottom in boxes.values())
+    row_pitch = max(size, glyph_h) + max(1, round(size * 0.10))
+    col_pitch = max(size, glyph_w) + max(1, round(size * 0.15))
+    return boxes, glyph_w, glyph_h, row_pitch, col_pitch
+
+
 def _fit_vertical_at_size(
-    glyphs: str,
+    text: str,
     font_path: str,
     size: int,
     bounds: tuple[int, int, int, int],
     source_glyph_size: float | None,
     min_size: int,
+    *,
+    allow_split: bool = False,
+    ignore_width: bool = False,
+    measurements=None,
 ):
+    if not text.strip():
+        return None
     x1, y1, x2, y2 = bounds
     box_w, box_h = x2 - x1, y2 - y1
-    font = ImageFont.truetype(font_path, size)
+    if measurements is None:
+        measurements = _vertical_measurements(lru_cache(maxsize=None)(partial(ImageFont.truetype, font_path)))
+    get_font, has_middle_dot, glyph_box = measurements
     stroke = min(3, size // 9)
-    boxes = {char: _ink_box(font, char, stroke) for char in set(glyphs)}
-    glyph_w = max(right - left for left, _, right, _ in boxes.values())
-    glyph_h = max(bottom - top for _, top, _, bottom in boxes.values())
-    if box_w < glyph_w or box_h < glyph_h:
+    value = _display_text(text, lambda: has_middle_dot(size))
+    units = _vertical_glyphs(value)
+    glyphs = set(units)
+    boxes, glyph_w, glyph_h, row_pitch, col_pitch = _vertical_metrics(glyphs, size, stroke, glyph_box)
+    if (box_w < glyph_w and not ignore_width) or box_h < glyph_h:
         return None
-    row_pitch = max(size, glyph_h) + max(1, round(size * 0.10))
-    col_pitch = max(size, glyph_w) + max(1, round(size * 0.15))
-    capacity = 1 + (box_h - glyph_h) // row_pitch
-    if capacity < 1:
-        return None
-    columns = [glyphs[start:start + capacity] for start in range(0, len(glyphs), capacity)]
-    width = glyph_w + (len(columns) - 1) * col_pitch
-    height = glyph_h + (max(map(len, columns)) - 1) * row_pitch
+    rows = 1 + (box_h - glyph_h) // row_pitch
+    max_cols = max(1, 1 + (box_w - glyph_w) // col_pitch)
     ink_size = max(glyph_w, glyph_h) - 2 * stroke
-    matches_source = source_glyph_size is None or size == min_size or ink_size <= source_glyph_size
-    if width <= box_w and height <= box_h and matches_source:
-        return font, stroke, boxes, columns, row_pitch, col_pitch, glyph_w, glyph_h, width, height
+    if source_glyph_size is not None and size > min_size and ink_size > source_glyph_size:
+        return None
+    if not ignore_width and len(units) > rows * max_cols:
+        return None
+    floor_rows = rows
+    if size > min_size:
+        floor_value = _display_text(text, lambda: has_middle_dot(min_size))
+        floor_glyphs = glyphs if floor_value == value else set(_vertical_glyphs(floor_value))
+        _, _, floor_h, floor_pitch, _ = _vertical_metrics(
+            floor_glyphs, min_size, min(3, min_size // 9), glyph_box,
+        )
+        floor_rows = max(0, 1 + (box_h - floor_h) // floor_pitch)
+    columns = _vertical_columns(
+        value, rows, max_cols, allow_split=allow_split, require_whole_words=size > min_size,
+        floor_rows=floor_rows,
+    )
+    if columns is None:
+        return None
+    width = glyph_w + (len(columns) - 1) * col_pitch
+    # Centering each glyph in a fixed cell keeps the ink extent plus the intervening row advances.
+    height = glyph_h + (max(1, max(map(len, columns))) - 1) * row_pitch
+    if (width <= box_w or ignore_width) and height <= box_h:
+        return get_font(size), stroke, boxes, columns, row_pitch, col_pitch, glyph_w, glyph_h, width, height
+    return None
+
+
+def _vertical_search_start(value, width, height, floor, start, *, square_cells=False):
+    # Even zero-ink glyphs advance by at least the font size plus spacing.
+    # Square cells in Qt also occupy one full cell at each edge.
+    glyph_count = len(_vertical_glyphs(value))
+    if "・" in value:
+        glyph_count = min(glyph_count, len(_vertical_glyphs(value.replace("・", "·"))))
+    low, high = floor, max(floor, start)
+    while low < high:
+        size = (low + high + 1) // 2
+        if square_cells:
+            capacity = (height // size) * (width // size)
+        else:
+            row_pitch = size + max(1, round(size * 0.10))
+            col_pitch = size + max(1, round(size * 0.15))
+            capacity = (1 + height // row_pitch) * (1 + width // col_pitch)
+        if capacity >= glyph_count:
+            low = size
+        else:
+            high = size - 1
+    return low
+
+
+def _find_vertical_fit(text, font_path, bounds, min_size, max_size, source_glyph_size, measurements):
+    x1, y1, x2, y2 = bounds
+    start = _vertical_search_start(text, x2 - x1, y2 - y1, min_size, max_size)
+    for size in range(start, min_size - 1, -1):
+        fit = _fit_vertical_at_size(
+            text, font_path, size, bounds, source_glyph_size, min_size,
+            allow_split=size == min_size, measurements=measurements,
+        )
+        if fit is not None:
+            return fit
     return None
 
 
@@ -577,50 +904,50 @@ def _draw_vertical_text(
     stroke_color: tuple[int, int, int],
     rtl: bool = False,
     allow_below_floor: bool = False,
+    measurements=None,
 ) -> bool:
     x1, y1, x2, y2 = bounds
     box_w, box_h = x2 - x1, y2 - y1
-    glyphs = "".join(text.split())
+    glyphs = _vertical_glyphs(text)
     if not glyphs:
         return False
     if box_w <= 0 or box_h <= 0:
         return True
 
-    best = None
-    lo, hi = min_size, max(min_size, max_size)
-    while lo <= hi:
-        size = (lo + hi) // 2
-        candidate = _fit_vertical_at_size(glyphs, font_path, size, bounds, source_glyph_size, min_size)
-        if candidate is not None:
-            best = candidate
-            lo = size + 1
-        else:
-            hi = size - 1
+    if measurements is None:
+        measurements = _vertical_measurements(lru_cache(maxsize=None)(partial(ImageFont.truetype, font_path)))
+    get_font, has_middle_dot, glyph_box = measurements
+    best = _find_vertical_fit(text, font_path, bounds, min_size, max_size, source_glyph_size, measurements)
 
     if best is None:
         if allow_below_floor and min_size > 1:
             return _draw_vertical_text(
                 draw, text, font_path, bounds, center, 1, min_size - 1,
-                source_glyph_size, fg_color, stroke_color, rtl, allow_below_floor=True,
+                source_glyph_size, fg_color, stroke_color, rtl, allow_below_floor=True, measurements=measurements,
             )
+        if allow_below_floor:
+            best = _fit_vertical_at_size(
+                text, font_path, 1, bounds, None, 1, allow_split=True, ignore_width=True, measurements=measurements,
+            )
+            if best is None:
+                return False
+    if best is None:
         # Keep the floor font size and clip cleanly inside bounds with an ellipsis when it fits.
-        font = ImageFont.truetype(font_path, min_size)
+        font = get_font(min_size)
         stroke = min(3, min_size // 9)
         ellipsis = "…"
-        boxes = {char: _ink_box(font, char, stroke) for char in set(glyphs) | {ellipsis}}
-        glyph_w = max(right - left for left, _, right, _ in boxes.values())
-        glyph_h = max(bottom - top for _, top, _, bottom in boxes.values())
-        row_pitch = max(min_size, glyph_h) + max(1, round(min_size * 0.10))
-        col_pitch = max(min_size, glyph_w) + max(1, round(min_size * 0.15))
+        value = _display_text(text, lambda: has_middle_dot(min_size))
+        boxes, glyph_w, glyph_h, row_pitch, col_pitch = _vertical_metrics(
+            set(_vertical_glyphs(value)) | {ellipsis}, min_size, stroke, glyph_box,
+        )
         max_rows = 0 if box_h < glyph_h else 1 + (box_h - glyph_h) // row_pitch
         max_cols = 0 if box_w < glyph_w else 1 + (box_w - glyph_w) // col_pitch
         max_chars = max_rows * max_cols
         cx, cy = center
         if max_chars >= 1:
-            visible = (glyphs[:max_chars - 1] + ellipsis) if max_chars > 1 else ellipsis
-            columns = [visible[start:start + max_rows] for start in range(0, len(visible), max_rows)]
+            columns = _vertical_columns(value, max_rows, max_cols, truncate=True)
             width = glyph_w + (len(columns) - 1) * col_pitch
-            height = glyph_h + (max(map(len, columns)) - 1) * row_pitch
+            height = glyph_h + (max(1, max(map(len, columns))) - 1) * row_pitch
             left = max(x1, min(round(cx - width / 2), x2 - width))
             top = max(y1, min(round(cy - height / 2), y2 - height))
             for column, chars in enumerate(reversed(columns) if rtl else columns):
@@ -651,9 +978,9 @@ def _draw_vertical_text(
         compact_size = min(best[0].size - 1, int(box_h / (desired_rows * 1.10)))
         if compact_size >= max(min_size, round(best[0].size * 0.85)):
             compact = _fit_vertical_at_size(
-                glyphs, font_path, compact_size, bounds, source_glyph_size, min_size,
+                text, font_path, compact_size, bounds, source_glyph_size, min_size, measurements=measurements,
             )
-            if compact is not None:
+            if compact is not None and len(compact[3]) < column_count:
                 best = compact
 
     font, stroke, boxes, columns, row_pitch, col_pitch, glyph_w, glyph_h, width, height = best
@@ -882,6 +1209,7 @@ def _truncate_lines_at_floor(
         visible_count += 1
         used_h = next_h
         if w > box_w:
+            # This line becomes the ellipsized tail; no later line can be retained.
             break
 
     while visible_count > 0:
@@ -898,8 +1226,9 @@ def _truncate_lines_at_floor(
 
         chosen_text: str | None = None
         chosen_box: tuple[int, int, int, int] | None = None
-        for end in range(len(raw_last), -1, -1):
-            prefix = raw_last[:end].rstrip()
+        units = _GRAPHEME.findall(raw_last)
+        for end in range(len(units), -1, -1):
+            prefix = "".join(units[:end]).rstrip()
             candidate = f"{prefix}{ellipsis}"
             cand_box = measure_line(floor, candidate, stroke)
             cw = cand_box[2] - cand_box[0]
@@ -951,6 +1280,17 @@ def _truncate_lines_at_floor(
     return HorizontalTextLayout(floor, stroke, (), truncated=True)
 
 
+def _estimate_horizontal_size(start, floor, box_width, box_height, text, measure_advance):
+    # Approximate paragraph area from its shaped advance and one em of height.
+    if start - floor < 8:
+        return start
+    advance = sum(measure_advance(start, line) for line in text.splitlines() if line)
+    if advance <= 0:
+        return start
+    estimate = int(math.sqrt(box_width * box_height * start / advance))
+    return max(floor + 1, min(start, estimate))
+
+
 def layout_horizontal_text(
     text: str,
     box: tuple[int, int, int, int],
@@ -964,12 +1304,15 @@ def layout_horizontal_text(
     fallback_start_size: int,
     stroke_for_size: Callable[[int], int],
     measure_ink_height: Callable[[int, str], int],
-    measure_advance: Callable[[int, str], int],
+    measure_advance: Callable[[int, str], float],
     measure_line: Callable[[int, str, int], tuple[int, int, int, int]],
     min_floor: int = MIN_LOGICAL_FONT_SIZE,
-    wrap_text: Callable[[int, str, int], list[str]] | None = None,
+    display_text: Callable[[int, str], str] = lambda _size, text: text,
+    measure_width: Callable[[int, str, int], float] | None = None,
+    measure_unit_advance: Callable[[int, str], float] | None = None,
 ) -> HorizontalTextLayout:
     """Place horizontal text inside a fixed box following the stage-2 layout policy."""
+    text = text.strip()
     x1, y1, x2, y2 = box
     box_w, box_h = x2 - x1, y2 - y1
     base_floor = max(1, min_floor)
@@ -992,35 +1335,108 @@ def layout_horizontal_text(
     source_pitch = None if (source is None or widen_horizontal) else source.median_row_pitch
     cy = (source.bounds[1] + source.bounds[3]) / 2 if source is not None else (y1 + y2) / 2
 
-    floor_attempt: tuple[list[str], list[tuple[int, int, int, int]], int] | None = None
-    for size in range(start_size, floor - 1, -1):
-        stroke = stroke_for_size(size)
-        wrap_width = max(1, box_w - 2 * stroke)
-        if wrap_text is not None:
-            lines = wrap_text(size, text, wrap_width)
-        else:
-            lines = _wrap_text_measured(text, lambda s, sz=size: measure_advance(sz, s), wrap_width)
-        boxes = [measure_line(size, line, stroke) for line in lines]
-        if size == floor:
-            floor_attempt = (lines, boxes, stroke)
-        max_w = max((b[2] - b[0] for b in boxes), default=0)
-        if max_w > box_w:
-            continue
+    def fit(boxes, size):
+        if any(b[2] - b[0] > box_w for b in boxes):
+            return None
         heights = [b[3] - b[1] for b in boxes]
-        tops = _place_lines_vertically(heights, y1, y2, cy, size, source_rows, source_pitch)
-        if tops is not None:
-            positioned = _position_lines(
-                lines, boxes, tops, box, stroke,
-                source, widen_horizontal, horizontal_alignment,
-            )
-            return HorizontalTextLayout(size, stroke, positioned, truncated=False)
+        return _place_lines_vertically(heights, y1, y2, cy, size, source_rows, source_pitch)
 
-    assert floor_attempt is not None
-    lines, boxes, stroke = floor_attempt
-    return _truncate_lines_at_floor(
-        lines, boxes, box, cy, floor, stroke,
-        source, source_rows, widen_horizontal, horizontal_alignment, measure_line,
-    )
+    floor_stroke = stroke_for_size(floor)
+
+    if measure_width is None:
+        @lru_cache(maxsize=None)
+        def measure_width(size, line, stroke):
+            return measure_advance(size, line) + 2 * stroke if line else 0
+
+    def fits_at_floor(word):
+        return measure_width(floor, display_text(floor, word), floor_stroke) <= box_w
+
+    use_prefix = measure_unit_advance is not None and len(text) >= 160
+
+    def truncate_visible_prefix():
+        lines, boxes = [], []
+        used_height = -MIN_LINE_GAP
+        for line in _visible_wrap_lines(
+            display_text(floor, text), max(1, box_w - 2 * floor_stroke),
+            lambda unit: measure_unit_advance(floor, unit),
+            lambda line: measure_width(floor, line, floor_stroke),
+        ):
+            bounds = measure_line(floor, line, floor_stroke)
+            used_height += bounds[3] - bounds[1] + MIN_LINE_GAP
+            if used_height > box_h:
+                break
+            lines.append(line)
+            boxes.append(bounds)
+            if bounds[2] - bounds[0] > box_w:
+                break
+        return _truncate_lines_at_floor(lines, boxes, box, cy, floor, floor_stroke,
+                                        source, source_rows, widen_horizontal,
+                                        horizontal_alignment, measure_line)
+
+    if use_prefix:
+        floor_text = display_text(floor, text)
+        # Ignore discardable whitespace and leave a wide margin for changes
+        # in shaping and line ink height before skipping the size search.
+        units = _GRAPHEME.findall(floor_text)
+        advance = sum(measure_unit_advance(floor, unit) for unit in units if not unit.isspace())
+        sample = "".join(unit for unit in units if not unit.isspace())[:32]
+        height = measure_ink_height(floor, sample)
+        if advance * (height + MIN_LINE_GAP) > 1.75 * box_w * box_h:
+            return truncate_visible_prefix()
+
+    def fit_at_size(size):
+        stroke = stroke_for_size(size)
+        value = display_text(size, text)
+        attempts = ((False, False), (True, False), (True, True)) if size == floor else ((False, False),)
+        preferred = None
+        for split_words, compact in attempts:
+            lines = _wrap_text_measured(value, lambda line: measure_width(size, line, stroke), box_w,
+                                        split_words=split_words, compact=compact,
+                                        require_whole_words=size > floor, fits_at_floor=fits_at_floor,
+                                        candidate_advance=(lambda unit: measure_unit_advance(size, unit))
+                                        if use_prefix else None,
+                                        candidate_width=box_w - 2 * stroke + 1)
+            if lines is None:
+                break
+            boxes = []
+            used_height = -MIN_LINE_GAP
+            for line in lines:
+                bounds = measure_line(size, line, stroke)
+                boxes.append(bounds)
+                used_height += bounds[3] - bounds[1] + MIN_LINE_GAP
+                if used_height > box_h or bounds[2] - bounds[0] > box_w:
+                    break
+            tops = fit(boxes, size) if len(boxes) == len(lines) else None
+            if tops is not None:
+                positioned = _position_lines(lines, boxes, tops, box, stroke, source,
+                                             widen_horizontal, horizontal_alignment)
+                return HorizontalTextLayout(size, stroke, positioned, truncated=False), preferred
+            if not split_words:
+                preferred = lines, boxes
+        return None, preferred
+
+    probe = _estimate_horizontal_size(start_size, floor, box_w, box_h, text, measure_advance)
+    estimated_fit = fit_at_size(probe)[0] if probe < start_size else None
+    # Fit is not monotone across sizes. Verify every size above a successful
+    # probe, including sizes that an area estimate would have ruled out.
+    for size in range(start_size, floor, -1):
+        if size == probe and probe < start_size:
+            if estimated_fit is not None:
+                return estimated_fit
+            continue
+        layout, _ = fit_at_size(size)
+        if layout is not None:
+            return layout
+
+    layout, preferred = fit_at_size(floor)
+    if layout is not None:
+        return layout
+    if preferred is None:
+        return truncate_visible_prefix()
+    lines, boxes = preferred
+    return _truncate_lines_at_floor(lines, boxes, box, cy, floor, floor_stroke,
+                                    source, source_rows, widen_horizontal,
+                                    horizontal_alignment, measure_line)
 
 
 def _fit_text_layout(
@@ -1033,26 +1449,42 @@ def _fit_text_layout(
     max_size: int,
     source_glyph_size: float | None,
 ) -> tuple[ImageFont.FreeTypeFont, list[str], list[tuple[int, int, int, int]], int] | None:
-    # Include the outline when fitting glyphs into the available space.
-    best = None
-    lo, hi = min_size, max_size
-    while lo <= hi:
-        size = (lo + hi) // 2
-        font = ImageFont.truetype(font_path, size)
+    floor_font = ImageFont.truetype(font_path, min_size)
+    floor_stroke = min(3, min_size // 9)
+
+    @lru_cache(maxsize=None)
+    def fits_at_floor(word):
+        word = _display_text(word, lambda: _pillow_has_middle_dot(floor_font))
+        return _pillow_line_width(floor_font, word) + 2 * floor_stroke <= box_w
+
+    for size in range(max_size, min_size - 1, -1):
+        font = floor_font if size == min_size else ImageFont.truetype(font_path, size)
         stroke = min(3, size // 9)
-        lines = _wrap_text(draw, text, font, max(1, box_w - 2 * stroke))
-        boxes = [_ink_box(font, line, stroke) for line in lines]
-        heights = [bottom - top for _, top, _, bottom in boxes]
+        value = _display_text(text, lambda: _pillow_has_middle_dot(font))
+
+        @lru_cache(maxsize=None)
+        def measure(line):
+            return _pillow_line_width(font, line) + 2 * stroke if line else 0
+
         gap = max(1, round(size * 0.18))
-        total_h = sum(heights) + gap * (len(lines) - 1)
-        max_width = max(right - left for left, _, right, _ in boxes)
-        matches_source = source_glyph_size is None or max(heights) - 2 * stroke <= source_glyph_size
-        if total_h <= box_h and max_width <= box_w and matches_source:
-            best = font, lines, boxes, gap
-            lo = size + 1
-        else:
-            hi = size - 1
-    return best
+        unit_advance = lru_cache(maxsize=None)(font.getlength) if len(value) >= 160 else None
+        attempts = ((False, False), (True, False), (True, True)) if size == min_size else ((False, False),)
+        for split_words, compact in attempts:
+            lines = _wrap_text_measured(
+                value, measure, box_w, fits_at_floor=fits_at_floor,
+                split_words=split_words, compact=compact, require_whole_words=size > min_size,
+                candidate_advance=unit_advance, candidate_width=box_w - 2 * stroke + 1,
+            )
+            if lines is None:
+                break
+            boxes = [_horizontal_ink_box(font, line, stroke) for line in lines]
+            heights = [bottom - top for _, top, _, bottom in boxes]
+            total_h = sum(heights) + gap * (len(lines) - 1)
+            max_width = max(right - left for left, _, right, _ in boxes)
+            matches_source = source_glyph_size is None or max(heights) - 2 * stroke <= source_glyph_size
+            if total_h <= box_h and max_width <= box_w and matches_source:
+                return font, lines, boxes, gap
+    return None
 
 
 
@@ -1073,12 +1505,12 @@ def contrast_outline(color: tuple[int, int, int]) -> tuple[int, int, int]:
 def _choose_text_colors(
     fg_rgb: tuple[int, int, int],
     bg_rgb: tuple[int, int, int],
-    inpainted_patch_rgb: np.ndarray,
+    inpainted_patch_bgr: np.ndarray,
     local_xyxy: tuple[int, int, int, int],
 ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
     """Choose crisp foreground & outline colors based on actual inpainted background."""
     x1, y1, x2, y2 = local_xyxy
-    crop = inpainted_patch_rgb[max(0, y1):max(1, y2), max(0, x1):max(1, x2)]
+    crop = inpainted_patch_bgr[max(0, y1):max(1, y2), max(0, x1):max(1, x2)]
     if crop.size > 0:
         mean_lum = float(np.mean(crop) / 255.0)
     else:
@@ -1122,9 +1554,11 @@ def build_overlay_patch(
     resolved_font = _resolve_font_path(font_path, target_language=target_language, override=overlay_font_path)
 
     # Alpha mask: cover erased text pixels (soft feathered) + area needed for Korean text
-    alpha_mask = np.zeros((h, w), dtype=np.uint8)
     if text_mask is not None and text_mask.shape[:2] == (h, w):
-        alpha_mask = np.maximum(alpha_mask, (text_mask > 0).astype(np.uint8) * 255)
+        alpha_mask = (text_mask > 0).astype(np.uint8)
+        alpha_mask *= 255
+    else:
+        alpha_mask = np.zeros((h, w), dtype=np.uint8)
 
     # Also ensure the inner box where original text lived is cleanly covered with inpainted bg
     for blk in blocks:
@@ -1141,10 +1575,11 @@ def build_overlay_patch(
     # Feather edges gently for seamless blend with underlying live window
     dilated = cv2.dilate(alpha_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
     feathered = cv2.GaussianBlur(dilated, (7, 7), 0)
-    alpha_mask = np.maximum(alpha_mask, feathered)
+    np.maximum(alpha_mask, feathered, out=alpha_mask)
 
-    rgb = cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)
-    pil_rgba = Image.fromarray(np.dstack([rgb, alpha_mask]), mode="RGBA")
+    rgba = cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGBA)
+    rgba[..., 3] = alpha_mask
+    pil_rgba = Image.fromarray(rgba, mode="RGBA")
     draw = ImageDraw.Draw(pil_rgba)
     font_cache: dict[int, ImageFont.FreeTypeFont] = {}
 
@@ -1154,6 +1589,25 @@ def build_overlay_patch(
             font = ImageFont.truetype(resolved_font, size)
             font_cache[size] = font
         return font
+
+    vertical_measurements = _vertical_measurements(_get_font)
+    _, vertical_has_middle_dot, vertical_glyph_box = vertical_measurements
+
+    @lru_cache(maxsize=None)
+    def measure_width(size, line, stroke):
+        return _pillow_line_width(_get_font(size), line) + 2 * stroke if line else 0
+
+    @lru_cache(maxsize=None)
+    def measure_unit_advance(size, unit):
+        return _get_font(size).getlength(unit)
+
+    @lru_cache(maxsize=None)
+    def measure_line(size, line, stroke):
+        return _horizontal_ink_box(_get_font(size), line, stroke)
+
+    @lru_cache(maxsize=None)
+    def has_middle_dot(size):
+        return _pillow_has_middle_dot(_get_font(size))
 
     # Convert logical font floor and configured sizes to physical capture pixels once.
     scale = float(dpr) if dpr and dpr > 0 else 1.0
@@ -1185,7 +1639,7 @@ def build_overlay_patch(
             max_size = max(vert_floor, round(glyph_size * 2))
 
         fg_color, stroke_color = _choose_text_colors(
-            blk.fg_rgb, blk.bg_rgb, rgb, (x1, y1, x2, y2)
+            blk.fg_rgb, blk.bg_rgb, inpainted_bgr, (x1, y1, x2, y2)
         )
         if blk.custom_color is not None or blk.preserve_color:
             fg_color = blk.custom_color if blk.custom_color is not None else blk.fg_rgb
@@ -1193,9 +1647,17 @@ def build_overlay_patch(
         if blk.display_bounds is not None:
             dx1, dy1, dx2, dy2 = blk.display_bounds
             x1, y1, x2, y2 = max(0, dx1), max(0, dy1), min(w, dx2), min(h, dy2)
+        if blk.widen_horizontal and visible_bounds is not None:
+            vx1, vy1, vx2, vy2 = visible_bounds
+            x1, y1, x2, y2 = max(x1, vx1), max(y1, vy1), min(x2, vx2), min(y2, vy2)
+            if x1 >= x2 or y1 >= y2:
+                continue
         if index in expanded_indices:
             blk.truncated = True
-            expanded_blocks.append((blk, (x1, y1, x2, y2), _get_font(min_size), fg_color, stroke_color))
+            left, top, right, bottom = blk.xyxy
+            anchor = (max(0, left), max(0, top), min(w, right), min(h, bottom))
+            if anchor[0] < anchor[2] and anchor[1] < anchor[3]:
+                expanded_blocks.append((blk, anchor, _get_font(min_size), fg_color, stroke_color))
             continue
         overflow_mode = allow_overflow and not blk.widen_horizontal
         if overflow_mode:
@@ -1207,6 +1669,11 @@ def build_overlay_patch(
                 y1 = max(0, min(round(cy - height / 2), h - height))
                 y2 = y1 + height
                 x1, x2 = 0, w
+                if _fit_vertical_at_size(
+                    blk.translated_text, resolved_font, max_size, (x1, y1, x2, y2),
+                    None, max_size, allow_split=True, measurements=vertical_measurements,
+                ) is None:
+                    y1, y2 = 0, h
             else:
                 width = min(w, max(x2 - x1, max_size * 4))
                 x1 = max(0, min(round(cx - width / 2), w - width))
@@ -1216,7 +1683,7 @@ def build_overlay_patch(
             blk.truncated = _draw_vertical_text(
                 draw, blk.translated_text, resolved_font, (x1, y1, x2, y2),
                 (cx, cy), min_size, max_size, glyph_size, fg_color, stroke_color,
-                blk.vertical_rtl, allow_below_floor=overflow_mode,
+                blk.vertical_rtl, allow_below_floor=overflow_mode, measurements=vertical_measurements,
             )
             continue
 
@@ -1273,23 +1740,41 @@ def build_overlay_patch(
             measure_ink_height=lambda sz, sample: (
                 (lambda b: b[3] - b[1])(_ink_box(_get_font(sz), sample, 0))
             ),
-            measure_advance=lambda sz, s: (
-                (lambda b: b[2] - b[0])(draw.textbbox((0, 0), s, font=_get_font(sz)))
-            ),
-            measure_line=lambda sz, s, st: _ink_box(_get_font(sz), s, st),
+            measure_advance=lambda sz, s: _pillow_line_width(_get_font(sz), s),
+            measure_line=measure_line,
+            measure_width=measure_width,
+            measure_unit_advance=measure_unit_advance,
+            display_text=lambda sz, s: _display_text(s, lambda: has_middle_dot(sz)),
         )
         blk.truncated = hlayout.truncated
         font = _get_font(hlayout.font_size)
-        for placed in hlayout.lines:
+        # Center the visible pixels, then constrain the drawing origin by the
+        # full measured bounds so bearings cannot extend beyond the box.
+        ink_lines = _position_lines(
+            [line.text for line in hlayout.lines],
+            [_ink_box(font, line.text, hlayout.stroke) for line in hlayout.lines],
+            [line.y for line in hlayout.lines],
+            (x1, y1, x2, y2), hlayout.stroke, source, blk.widen_horizontal, blk.horizontal_alignment,
+        )
+        for placed, fitted in zip(ink_lines, hlayout.lines):
             bx1, by1, _, _ = placed.ink_box
+            fit_left, _, fit_right, _ = fitted.ink_box
+            draw_x = max(x1 - fit_left, min(placed.x - bx1, x2 - fit_right))
             draw.text(
-                (placed.x - bx1, placed.y - by1),
+                (draw_x, placed.y - by1),
                 placed.text,
                 font=font,
                 fill=(*fg_color, 255),
                 stroke_width=hlayout.stroke,
                 stroke_fill=(*stroke_color, 255),
             )
+
+    # Reveal the source beneath failed translations before placing the expanded text.
+    for blk in blocks:
+        if blk.preserve_source:
+            x1, y1, x2, y2 = blk.xyxy
+            if max(0, x1) < min(w, x2) and max(0, y1) < min(h, y2):
+                pil_rgba.paste((0, 0, 0, 0), (max(0, x1), max(0, y1), min(w, x2), min(h, y2)))
 
     if expanded_blocks:
         visible = visible_bounds if visible_bounds is not None else (0, 0, w, h)
@@ -1300,9 +1785,14 @@ def build_overlay_patch(
                 stroke = min(3, font.size // 9)
                 bounds, glyphs = layout_expanded_text(
                     blk, anchor, visible, occupied, font.size,
-                    lambda s: _ink_box(font, s, stroke),
-                    font.getlength,
+                    lambda s: (vertical_glyph_box(font.size, s, stroke) if blk.vertical
+                               else measure_line(font.size, s, stroke)),
+                    lambda s: measure_width(font.size, s, 0),
+                    unit_advance=lambda s: measure_unit_advance(font.size, s),
                     scale=scale,
+                    has_middle_dot=lambda: (vertical_has_middle_dot(font.size) if blk.vertical
+                                            else has_middle_dot(font.size)),
+                    stroke=stroke,
                 )
                 x1, y1, x2, y2 = bounds
                 layer = Image.new("RGBA", (x2 - x1, y2 - y1))
@@ -1313,15 +1803,11 @@ def build_overlay_patch(
                 pil_rgba.alpha_composite(layer, (x1, y1))
 
     rgba_np = np.array(pil_rgba, dtype=np.uint8)
-    # Leave failed translations transparent, including when LaMa ran concurrently.
-    for blk in blocks:
-        if blk.preserve_source:
-            x1, y1, x2, y2 = blk.xyxy
-            rgba_np[max(0, y1):min(h, y2), max(0, x1):min(w, x2), 3] = 0
     rebuild = partial(
         build_overlay_patch, inpainted_bgr, text_mask, blocks, font_path,
         min_font_size, max_font_size, target_language, auto_font_size,
         overlay_font_path, allow_overflow,
     )
     truncated = tuple(index for index, blk in enumerate(blocks) if blk.truncated)
-    return OverlayPatch(x=0, y=0, rgba=rgba_np, truncated_indices=truncated, rebuild=rebuild, dpr=dpr)
+    return OverlayPatch(x=0, y=0, rgba=rgba_np, truncated_indices=truncated, rebuild=rebuild,
+                        dpr=dpr, visible_bounds=visible_bounds)
