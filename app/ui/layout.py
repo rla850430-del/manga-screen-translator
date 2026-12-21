@@ -1,7 +1,8 @@
 """Widget creation, layout, style, and basic/advanced display modes."""
 from __future__ import annotations
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSize, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, QTimer, Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QBoxLayout,
@@ -22,10 +23,12 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
+from app import diagnostics
 from app.config import MIN_LOGICAL_FONT_SIZE
 from app.languages import DETECTION_MODES, SOURCE_LANGUAGES, TARGET_LANGUAGES
 from app.embedded_engine import MODEL_DIR
@@ -124,6 +127,8 @@ class WindowLayoutMixin:
 
     def _build_header(self, header_layout: QVBoxLayout) -> None:
         update_row = QHBoxLayout()
+        self.btn_open_logs = self._build_log_button()
+        update_row.addWidget(self.btn_open_logs)
         self.lbl_version = QLabel(self._version_text())
         self.lbl_version.setToolTip(self._version_tooltip())
         update_row.addWidget(self.lbl_version)
@@ -199,6 +204,31 @@ class WindowLayoutMixin:
         self.btn_save_preset.clicked.connect(self._save_preset)
         self.btn_delete_preset.clicked.connect(self._delete_preset)
         header_layout.addLayout(language_form)
+
+    def _build_log_button(self) -> QPushButton:
+        session = diagnostics.current
+        notice = session.take_notice() if session is not None else None
+        message = {
+            "native": "지난번에 프로그램이 오류로 종료되었습니다.",
+            "unclean": "지난번에 프로그램이 비정상적으로 종료되었습니다.",
+        }.get(notice)
+        button = QPushButton()
+        icon = QStyle.StandardPixmap.SP_MessageBoxWarning if message else QStyle.StandardPixmap.SP_FileIcon
+        button.setIcon(self.style().standardIcon(icon))
+        button.setStyleSheet("padding: 7px 5px;")
+        button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        action = self._tr("로그 폴더 열기")
+        button.setToolTip(f"{self._tr(message)}\n{action}" if message else action)
+        button.clicked.connect(self._open_diagnostic_logs)
+        return button
+
+    def _open_diagnostic_logs(self) -> None:
+        session = diagnostics.current
+        if session is not None:
+            folder = session.share_folder()
+            if folder.is_dir() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                return
+        self._show_diagnostic_notice("로그 폴더를 열 수 없습니다.")
 
     def _build_target_controls(self, left_layout: QVBoxLayout) -> None:
         # 1. Target selection group

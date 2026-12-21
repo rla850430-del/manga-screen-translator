@@ -1,6 +1,10 @@
 """English interface strings."""
 
 MESSAGES = {
+    "로그 폴더 열기": "Open log folder",
+    "지난번에 프로그램이 오류로 종료되었습니다.": "The program closed due to an error last time.",
+    "지난번에 프로그램이 비정상적으로 종료되었습니다.": "The program closed unexpectedly last time.",
+    "로그 폴더를 열 수 없습니다.": "Could not open the log folder.",
     '번역 모델 준비 중…': 'Preparing the translation model…',
     'OCR 모델 준비 중…': 'Preparing OCR models…',
     '번역 모델을 준비하지 못했습니다. 설정을 확인한 뒤 F10으로 다시 시도하세요.': 'Could not prepare the translation model. Check your settings and press F10 to try again.',

@@ -97,7 +97,7 @@ class WindowSettingsMixin:
             self.txt_log.setPlaceholderText(tr(self.txt_log.placeholderText()))
             for widget in central.findChildren(QWidget):
                 if widget.toolTip():
-                    widget.setToolTip(tr(widget.toolTip(), widget is self.lbl_status))
+                    widget.setToolTip(tr(widget.toolTip(), widget in (self.lbl_status, self.btn_open_logs)))
             self.lbl_version.setText(self._version_text())
             self.lbl_version.setToolTip(self._version_tooltip())
             self.lbl_update_available.setText(tr(self.lbl_update_available.text()))
