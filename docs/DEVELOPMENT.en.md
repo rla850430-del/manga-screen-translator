@@ -181,7 +181,7 @@ Full Windows packaging, including an installer (adjust compiler path):
 
 ## 8. Upstream code and licensing
 
-The project is GPL-3.0. Retain original notices and licenses under `third_party/comic_text_detector` and `app/hayai_vendor`. Review the distribution conditions for new code and model weights independently, and update [third-party notices](../THIRD_PARTY_NOTICES.md).
+This project is licensed under AGPL-3.0. comic-text-detector retains its original GPL-3.0 license and is distributed with this project under section 13 of GPL-3.0. Retain original notices and licenses under `third_party/comic_text_detector` and `app/hayai_vendor`. Review the distribution conditions for new code and model weights independently, and update [third-party notices](../THIRD_PARTY_NOTICES.md).
 
 ## Repository-based revision updates (v0.8.6+)
 

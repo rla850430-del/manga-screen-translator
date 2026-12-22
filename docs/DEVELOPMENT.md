@@ -179,7 +179,7 @@ CUDA 환경에서는 `-Edition cuda`, AMD ROCm 환경에서는 `-Edition rocm`�
 
 ## 8. 외부 코드 및 라이선스
 
-프로젝트는 GPL-3.0입니다. `third_party/comic_text_detector` 및 `app/hayai_vendor`의 원저작자·라이선스 고지를 보존하세요. 새로운 라이브러리나 모델 가중치는 라이선스를 확인하고 [서드파티 고지](../THIRD_PARTY_NOTICES.md)를 갱신합니다.
+프로젝트는 AGPL-3.0입니다. comic-text-detector는 원래 라이선스인 GPL-3.0을 유지하며 GPL-3.0 제13조에 따라 이 프로젝트와 함께 배포합니다. `third_party/comic_text_detector` 및 `app/hayai_vendor`의 원저작자·라이선스 고지를 보존하세요. 새로운 라이브러리나 모델 가중치는 라이선스를 확인하고 [서드파티 고지](../THIRD_PARTY_NOTICES.md)를 갱신합니다.
 
 ## 저장소 기반 리비전 업데이트 (v0.8.6+)
 

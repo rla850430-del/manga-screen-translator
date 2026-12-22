@@ -68,7 +68,7 @@ Windows 배포본은 기본 OCR·감지·복원 모델과 llama.cpp CPU 및 Vulk
 
 ## 라이선스
 
-이 프로젝트는 GPL-3.0으로 공개합니다. [라이선스](LICENSE)와 [서드파티 고지](THIRD_PARTY_NOTICES.md)를 참고하세요.
+이 프로젝트는 AGPL-3.0으로 공개합니다. [라이선스](LICENSE)와 [서드파티 고지](THIRD_PARTY_NOTICES.md)를 참고하세요.
 
 ---
 
@@ -140,7 +140,7 @@ See the [third-party notices](THIRD_PARTY_NOTICES.md) for detailed attribution a
 
 ## License
 
-GPL-3.0. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+AGPL-3.0. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ### 업데이트
 

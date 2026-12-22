@@ -68,7 +68,7 @@ See the [third-party notices](THIRD_PARTY_NOTICES.md) for detailed attribution a
 
 ## License
 
-GPL-3.0. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+AGPL-3.0. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ### Updates
 
