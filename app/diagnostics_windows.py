@@ -50,23 +50,20 @@ def query_gpu_drivers():
     """Query adapter names and raw Windows driver versions off the GUI thread."""
     command = (
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-        "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion "
+        "Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object Name,DriverVersion "
         "| ConvertTo-Json -Compress"
     )
-    try:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-            capture_output=True, check=True, timeout=5, encoding="utf-8",
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        adapters = json.loads(result.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
-        return []
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True, check=True, timeout=4, encoding="utf-8-sig",
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    adapters = json.loads(result.stdout)
     if isinstance(adapters, dict):
         adapters = [adapters]
     return [
         {"name": adapter["Name"], "driver_version": adapter["DriverVersion"],
          "source": "Win32_VideoController"}
         for adapter in adapters or []
-        if isinstance(adapter.get("Name"), str) and isinstance(adapter.get("DriverVersion"), str)
+        if isinstance(adapter, dict) and isinstance(adapter.get("Name"), str) and isinstance(adapter.get("DriverVersion"), str)
     ]

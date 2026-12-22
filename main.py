@@ -108,6 +108,7 @@ def _run_app(session, smoke_output, handlers) -> int:
 
             edition = installed_edition()
             session.app_info(APP_VERSION, current_revision(), edition.edition if edition else "source/unknown")
+            session.start_gpu_query()
 
         stage("window", True)
         from app.main_window import MainWindow
@@ -125,6 +126,8 @@ def _run_app(session, smoke_output, handlers) -> int:
             app.aboutToQuit.connect(shutdown)
             win.show()
             result = app.exec()
+            if closed and session is not None:
+                diagnostics.event("event_loop.return", return_code=result)
         shutdown(result)
         return result
     finally:

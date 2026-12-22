@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 from collections import deque
+from contextvars import ContextVar
+from itertools import count
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,10 +26,108 @@ TOTAL_LIMIT = 8 * 1024 * 1024
 SESSION_NAME = re.compile(r"\d{8}T\d{12}Z-\d+")
 FAULT_FRAME = re.compile(rb'(?m)^(  File )"([^\r\n]*)"(, line \d+.*)$')
 STAGES = frozenset({"rocm", "qt.import", "qt.application", "window", "event_loop"})
-ERROR_STAGES = frozenset({"sys", "thread"})
+ERROR_STAGES = frozenset({
+    "sys", "thread", "prepare", "pool.result", "capture", "pipeline_result", "worker_fatal",
+    "candidate", "job", "hardware", "reader", "gpu.query",
+})
 QT_CATEGORIES = frozenset({"default", "qt.qpa", "qt.qpa.windows", "qt.core"})
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 current = None
+_attempt = ContextVar("diagnostic_attempt", default=None)
+_load_result = ContextVar("diagnostic_load_result", default=None)
+_ids = count(1)
+_EVENTS = frozenset("""
+    load.begin load.end load.failed prepare.begin prepare.success prepare.failed prepare.cancelled prepare.invalidated
+    ocr.begin ocr.end pool.begin pool.end embedded.prepare embedded.start embedded.reuse
+    candidate.begin candidate.failed cpu.fallback spawn.begin spawn.ok job.ok job.failed reader.failed
+    health.ready health.early_exit health.timeout health.cancelled stop.begin child.exit child.unexpected_exit
+    load.cancelled load.invalidated
+    ollama.ready ollama.post ollama.response ollama.retry ollama.done ollama.cancelled ollama.timeout
+    dxgi.begin dxgi.factory dxgi.adapter dxgi.describe dxgi.end devices.begin devices.end
+    child.init child.device child.loaded child.load_failed child.offload child.buffer child.summary
+    event_loop.return devices.failed spawn.failed
+""".split())
+_NUMBERS = frozenset("""
+    pid index initial saver layers total mib status adapters hresult unknown dropped return_code
+""".split())
+_CHOICES = {
+    "route": ("embedded", "ollama", "parallel"),
+    "compute": ("auto", "gpu", "cpu"),
+    "memory": ("auto", "normal", "saver"),
+    "ocr": ("auto", "gpu", "cpu", "cuda", "directml"),
+    "backend": ("cpu", "vulkan", "rocm"),
+}
+
+
+def event(name, **values):
+    session = current
+    if session is None or name not in _EVENTS:
+        return
+    fields = {k: v for k, v in values.items() if k in _NUMBERS and type(v) in (int, float, bool)}
+    for key, allowed in _CHOICES.items():
+        if key in values:
+            value = values[key]
+            fields[key] = value if type(value) is str and value in allowed else "unknown"
+    if _load_result.get() is not None and name in {"prepare.failed", "prepare.cancelled", "prepare.invalidated"}:
+        _load_result.set(name.replace("prepare.", "load."))
+    if type(fields.get("hresult")) is int:
+        fields["hresult_hex"] = f"0x{fields['hresult'] & 0xffffffff:08X}"
+    if type(fields.get("return_code")) is int:
+        fields["return_hex"] = f"0x{fields['return_code'] & 0xffffffff:08X}"
+    if _attempt.get() is not None:
+        fields["attempt"] = _attempt.get()
+    if name in {"dxgi.begin", "spawn.begin", "ocr.begin"}:
+        session.snapshot(name)
+    record = session._write(name, **fields)
+    if name in {"dxgi.end", "job.ok", "job.failed", "spawn.failed", "ocr.end"}:
+        session.snapshot(name)
+    return record
+
+
+def exception(stage, exc):
+    if current is not None:
+        current.record_exception(stage, type(exc), exc, exc.__traceback__)
+
+
+@contextmanager
+def ensure_attempt():
+    if current is None or _attempt.get() is not None:
+        yield
+        return
+    token = _attempt.set(next(_ids))
+    try:
+        yield
+    finally:
+        _attempt.reset(token)
+
+
+@contextmanager
+def loading(route, config, *, initial=True):
+    session = current
+    if session is None:
+        yield
+        return
+    token = _attempt.set(next(_ids))
+    result = _load_result.set("load.end")
+    try:
+        with session.sample_first_load():
+            if initial:
+                session.snapshot("load.before")
+            event("load.begin", route=route, initial=initial, compute=config.embedded_compute,
+                  memory=config.embedded_memory_mode, ocr=config.ocr_compute)
+            try:
+                yield
+            except Exception:
+                event("load.failed")
+                raise
+            else:
+                event(_load_result.get())
+            finally:
+                if initial:
+                    session.snapshot("load.after")
+    finally:
+        _load_result.reset(result)
+        _attempt.reset(token)
 
 
 def log_root():
@@ -44,6 +144,9 @@ def _timestamp():
 
 
 def _file_label(filename):
+    path = Path(filename)
+    if not path.anchor and ".." not in path.parts and path.parts[:1] in (("app",), ("deployment",), ("tests",)):
+        return path.as_posix()
     try:
         return Path(filename).relative_to(PROJECT_ROOT).as_posix()
     except ValueError:
@@ -103,12 +206,13 @@ def _replace(path, data):
             temporary.unlink(missing_ok=True)
 
 
-def _exit_event(path):
+def _session_status(path):
     terminal = None
+    engine_exit = False
     try:
         stream = path.open("rb")
     except FileNotFoundError:
-        return None
+        return None, False
     with stream:
         for line in stream:
             try:
@@ -117,7 +221,9 @@ def _exit_event(path):
                 continue
             if event in ("session.clean_exit", "duplicate_exit"):
                 terminal = event
-    return terminal
+            if event == "child.unexpected_exit":
+                engine_exit = True
+    return terminal, engine_exit
 
 
 def _sanitize_fault(path):
@@ -143,6 +249,8 @@ class DiagnosticSession:
         self.log_limit = log_limit
         self.started = time.monotonic()
         self.lock = threading.RLock()
+        self.snapshot_lock = threading.Lock()
+        self.finished = False
         self.sequence = 0
         self.pinned = {}
         self.open_stages = {}
@@ -181,6 +289,10 @@ class DiagnosticSession:
 
     def _write(self, event, *, pinned=None, **fields):
         with self.lock:
+            if self.finished:
+                return None
+            if event == "child.unexpected_exit":
+                pinned = "engine_exit"
             self.sequence += 1
             record = dict(
                 seq=self.sequence, utc=_timestamp().isoformat(),
@@ -206,7 +318,7 @@ class DiagnosticSession:
                 else:
                     self._rotate(record, line)
             except OSError:
-                pass
+                return None
             return record
 
     def _rotate(self, record, line):
@@ -247,7 +359,28 @@ class DiagnosticSession:
         if modules:
             self.snapshot(stage + (".before" if entering else ".after"))
 
+    def start_gpu_query(self):
+        def query():
+            try:
+                adapters = diagnostics_windows.query_gpu_drivers()
+                self._write("gpu.query", adapters=len(adapters))
+                for adapter in adapters:
+                    self._write("gpu.driver", **adapter)
+            except Exception as exc:
+                self.record_exception("gpu.query", type(exc), exc, exc.__traceback__)
+
+        try:
+            thread = threading.Thread(target=query, daemon=True, name="gpu-query")
+            thread.start()
+            return thread
+        except RuntimeError as exc:
+            self.record_exception("gpu.query", type(exc), exc, exc.__traceback__)
+
     def snapshot(self, reason):
+        with self.snapshot_lock:
+            self._snapshot(reason)
+
+    def _snapshot(self, reason):
         try:
             names, failures = diagnostics_windows.snapshot_modules()
         except (OSError, AttributeError):
@@ -278,7 +411,11 @@ class DiagnosticSession:
             self.sampling_users += 1
             if self.sampler is None and not self.sampling_finished:
                 self.sampler = threading.Thread(target=self._sample, daemon=True)
-                self.sampler.start()
+                try:
+                    self.sampler.start()
+                except RuntimeError:
+                    self.sampler = None
+                    self.sampling_finished = True
         try:
             yield
         finally:
@@ -298,9 +435,10 @@ class DiagnosticSession:
 
     def _write_repeated(self, event, **fields):
         with self.lock:
-            previous, count = self.repeated.get(event, (None, 0))
+            key = (event, fields.get("stage"))
+            previous, count = self.repeated.get(key, (None, 0))
             count = count + 1 if previous == fields else 1
-            self.repeated[event] = (fields, count)
+            self.repeated[key] = (fields, count)
             if count & (count - 1) == 0:
                 self._write(event, occurrences=count, **fields)
 
@@ -310,6 +448,8 @@ class DiagnosticSession:
         while trace is not None and trace.tb_next is not None:
             trace = trace.tb_next
         fields = {"stage": stage, "exception": kind.__name__}
+        if _attempt.get() is not None:
+            fields["attempt"] = _attempt.get()
         if trace is not None:
             code = trace.tb_frame.f_code
             fields.update(file=_file_label(code.co_filename), function=code.co_name, line=trace.tb_lineno)
@@ -369,6 +509,7 @@ class DiagnosticSession:
         kept = 1
         removable = []
         latest_fault = None
+        latest_engine = None
         for folder in folders:
             if folder == self.folder or not SESSION_NAME.fullmatch(folder.name) or folder.is_symlink():
                 continue
@@ -386,9 +527,9 @@ class DiagnosticSession:
                 except OSError:
                     has_fault = None
                 try:
-                    terminal = _exit_event(folder / "app.jsonl")
+                    terminal, engine_exit = _session_status(folder / "app.jsonl")
                 except OSError:
-                    terminal = None
+                    terminal, engine_exit = None, False
                 if has_fault:
                     with suppress(OSError):
                         _sanitize_fault(fault)
@@ -413,7 +554,11 @@ class DiagnosticSession:
                 kept += 1
                 size += folder_size
             else:
-                removable.append((folder, folder_size))
+                if engine_exit and latest_engine is None:
+                    latest_engine = folder
+                    removable.insert(0, (folder, folder_size))
+                else:
+                    removable.append((folder, folder_size))
         for folder, folder_size in removable:
             if kept < SESSION_LIMIT and size + folder_size <= TOTAL_LIMIT:
                 kept += 1
@@ -422,10 +567,14 @@ class DiagnosticSession:
                 shutil.rmtree(folder, ignore_errors=True)
 
     def finish(self, *, duplicate=False):
+        with self.lock:
+            if self.finished:
+                return
+            self._write("duplicate_exit" if duplicate else "session.clean_exit", pinned="exit")
+            self.finished = True
         self.sampler_stop.set()
         if self.sampler is not None:
             self.sampler.join(timeout=2)
-        self._write("duplicate_exit" if duplicate else "session.clean_exit")
         if self.owns_instance:
             self._prune()
         # Keep the fault handle and process lock alive through interpreter shutdown.
@@ -434,6 +583,8 @@ class DiagnosticSession:
     def close(self):
         """Release handles so a temporary smoke root can be removed on Windows."""
         global current
+        with self.lock:
+            self.finished = True
         self.sampler_stop.set()
         if self.sampler is not None:
             self.sampler.join()

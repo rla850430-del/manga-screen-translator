@@ -16,6 +16,8 @@ from typing import Callable
 import httpx
 import truststore
 
+from app import diagnostics as diag
+from app.diagnostics_server import ServerOutput
 from app.config import CONFIG_PATH, PROJECT_ROOT
 from app.local_hardware import GpuDevice, hardware_profile
 
@@ -157,6 +159,7 @@ class EmbeddedEngine:
         self.active_backend = ""
         self._process: subprocess.Popen | None = None
         self._process_job = None
+        self._output = None
         self._url = ""
         self._lock = threading.Lock()
         self._start_lock = threading.Lock()
@@ -171,28 +174,38 @@ class EmbeddedEngine:
         # Do not allow concurrent warm-up and translation requests to spawn two servers.
         with self._start_lock:
             if interrupted():
+                diag.event("health.cancelled")
                 raise RuntimeError("내장 번역 엔진이 중지되었습니다.")
             if self._process is not None and self._process.poll() is None:
+                diag.event("embedded.reuse", pid=self._process.pid)
                 return
-            self._stop_process()
-            if not model_available(self._model_selection):
-                raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
-            candidates = list(translation_gpu_candidates()) if self._compute != "cpu" else []
-            if self._compute == "gpu" and not candidates:
-                raise RuntimeError("No compatible ROCm or Vulkan GPU found.")
-            if self._compute != "gpu":
-                candidates.append(None)
-            for index, gpu in enumerate(candidates):
-                try:
-                    if cancelled is None:
-                        self._start_process(gpu)
-                    else:
-                        self._start_process(gpu, cancelled=interrupted)
-                    return
-                except (OSError, RuntimeError):
-                    if index == len(candidates) - 1 or interrupted():
-                        raise
-                    self._stop_process()
+            with diag.ensure_attempt():
+                diag.event("embedded.start")
+                self._stop_process()
+                if not model_available(self._model_selection):
+                    raise RuntimeError("내장 번역 모델을 먼저 다운로드하세요.")
+                candidates = list(translation_gpu_candidates()) if self._compute != "cpu" else []
+                if self._compute == "gpu" and not candidates:
+                    raise RuntimeError("No compatible ROCm or Vulkan GPU found.")
+                if self._compute != "gpu":
+                    candidates.append(None)
+                for index, gpu in enumerate(candidates):
+                    backend = "cpu" if gpu is None else ("rocm" if gpu.id.startswith(("ROCm", "HIP")) else "vulkan")
+                    if index and gpu is None:
+                        diag.event("cpu.fallback")
+                    diag.event("candidate.begin", index=index, backend=backend)
+                    try:
+                        if cancelled is None:
+                            self._start_process(gpu)
+                        else:
+                            self._start_process(gpu, cancelled=interrupted)
+                        return
+                    except (OSError, RuntimeError) as exc:
+                        diag.event("candidate.failed", index=index, backend=backend)
+                        diag.exception("candidate", exc)
+                        if index == len(candidates) - 1 or interrupted():
+                            raise
+                        self._stop_process()
 
     def _start_process(self, gpu: GpuDevice | None, *, cancelled: Callable[[], bool] | None = None) -> None:
         interrupted = cancelled or self._closed.is_set
@@ -208,22 +221,34 @@ class EmbeddedEngine:
             self._url = f"http://127.0.0.1:{port}"
             self.vram_saver = use_vram_saver(self._memory_mode, gpu)
             device_args = memory_runtime_args(self.vram_saver, gpu)
-            self._process = subprocess.Popen(
-                [
-                    str(binary), "--model", str(model_path(self._model_selection)), "--host", "127.0.0.1",
-                    "--port", str(port), "--api-key", self._key,
-                    "--parallel", "1", "--threads", str(min(6, os.cpu_count() or 1)),
-                    "--reasoning", "off", "--no-webui", *device_args,
-                ],
-                cwd=binary.parent,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            process = self._process
+            backend = "cpu" if gpu is None else ("rocm" if binary == ROCM_BINARY else "vulkan")
             try:
-                self._process_job = _attach_kill_on_close_job(process)
+                diag.event("spawn.begin", backend=backend, saver=self.vram_saver)
+                self._process = subprocess.Popen(
+                    [
+                        str(binary), "--model", str(model_path(self._model_selection)), "--host", "127.0.0.1",
+                        "--port", str(port), "--api-key", self._key,
+                        "--parallel", "1", "--threads", str(min(6, os.cpu_count() or 1)),
+                        "--reasoning", "off", "--no-webui", "--verbosity", "4", *device_args,
+                    ],
+                    cwd=binary.parent,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             except Exception:
-                # An untracked server must never survive its owner.
+                diag.event("spawn.failed", backend=backend)
+                raise
+            process = self._process
+            diag.event("spawn.ok", pid=process.pid, backend=backend, saver=self.vram_saver)
+            try:
+                self._output = ServerOutput(process)
+                self._process_job = _attach_kill_on_close_job(process)
+                diag.event("job.ok", pid=process.pid)
+            except Exception as exc:
+                stage = "job" if self._output is not None else "reader"
+                diag.event("job.failed" if stage == "job" else "reader.failed", pid=process.pid)
+                diag.exception(stage, exc)
+                diag.event("stop.begin", pid=process.pid)
                 try:
                     process.terminate()
                     process.wait(timeout=2)
@@ -232,23 +257,27 @@ class EmbeddedEngine:
                     process.wait()
                 finally:
                     self._process = None
+                    self._finish_output(process)
                 raise
         try:
             with httpx.Client(trust_env=False, verify=False, timeout=1) as client:
                 deadline = time.monotonic() + 75
                 while time.monotonic() < deadline and not interrupted():
                     if process.poll() is not None:
+                        diag.event("health.early_exit", pid=process.pid, return_code=process.returncode)
                         label = gpu.name if gpu else "CPU"
                         raise RuntimeError(f"{label} 번역 엔진 시작 실패 ({process.returncode}).")
                     try:
                         response = client.get(f"{self._url}/health", headers=self._headers)
                         if response.is_success and not interrupted():
                             self.active_backend = ("ROCm · " + gpu.name if gpu.id.startswith(("ROCm", "HIP")) else gpu.name) if gpu else "CPU"
+                            diag.event("health.ready", pid=process.pid)
                             return
                     except httpx.RequestError:
                         pass
                     if not interrupted():
                         self._closed.wait(0.2)
+            diag.event("health.cancelled" if interrupted() else "health.timeout", pid=process.pid)
             raise RuntimeError("내장 번역 엔진 준비가 끝나지 않았습니다.")
         except Exception:
             self._stop_process()
@@ -256,6 +285,7 @@ class EmbeddedEngine:
 
     def prepare(self, *, cancelled: Callable[[], bool] | None = None) -> None:
         """Load the model and wait for the health endpoint to report readiness."""
+        diag.event("embedded.prepare")
         self._start(cancelled)
 
     def chat(self, messages: list[dict], *, json_result: bool) -> str:
@@ -275,12 +305,26 @@ class EmbeddedEngine:
         self.request_stop()
         self._stop_process()
 
+    def _finish_output(self, process):
+        output, self._output = self._output, None
+        if output is not None:
+            output.finish()
+        elif process.stdout is not None:
+            process.stdout.close()
+        diag.event("child.exit", pid=process.pid, return_code=process.returncode)
+
     def _stop_process(self) -> None:
         with self._lock:
             process, self._process = self._process, None
             job, self._process_job = self._process_job, None
             try:
-                if process is not None and process.poll() is None:
+                if process is None:
+                    return
+                rc = process.poll()
+                if rc is not None:
+                    diag.event("child.unexpected_exit", pid=process.pid, return_code=rc)
+                else:
+                    diag.event("stop.begin", pid=process.pid)
                     process.terminate()
                     try:
                         process.wait(timeout=2)
@@ -288,5 +332,9 @@ class EmbeddedEngine:
                         process.kill()
                         process.wait()
             finally:
-                if job is not None:
-                    job.Close()
+                try:
+                    if job is not None:
+                        job.Close()
+                finally:
+                    if process is not None:
+                        self._finish_output(process)

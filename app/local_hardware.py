@@ -8,6 +8,8 @@ from ctypes import wintypes as w
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+
+from app import diagnostics as diag
 from uuid import UUID
 
 
@@ -36,23 +38,37 @@ def _dedicated_memory() -> Iterator[tuple[str, int]]:
     guid = (c.c_ubyte * 16).from_buffer_copy(UUID("770aae78-f26f-4dba-a829-253c83d1b387").bytes_le)
     create = c.windll.dxgi.CreateDXGIFactory1
     create.argtypes = [c.c_void_p, c.POINTER(c.c_void_p)]
-    if create(guid, c.byref(factory)) != 0:
+    diag.event("dxgi.begin")
+    hr = create(guid, c.byref(factory))
+    if hr != 0:
+        diag.event("dxgi.end", hresult=hr, adapters=0)
         return
+    diag.event("dxgi.factory")
+    count = 0
+    enum_hr = 0
     try:
         enum = _method(factory, 12, c.c_long, w.UINT, c.POINTER(c.c_void_p))
         for index in range(32):
             adapter = c.c_void_p()
-            if enum(factory, index, c.byref(adapter)) != 0:
+            enum_hr = enum(factory, index, c.byref(adapter))
+            if enum_hr != 0:
+                if (enum_hr & 0xffffffff) == 0x887A0002:  # DXGI_ERROR_NOT_FOUND
+                    enum_hr = 0
                 break
+            count += 1
+            diag.event("dxgi.adapter", adapters=count)
             try:
                 desc = AdapterDescription()
                 describe = _method(adapter, 10, c.c_long, c.POINTER(AdapterDescription))
-                if describe(adapter, c.byref(desc)) == 0:
+                describe_hr = describe(adapter, c.byref(desc))
+                diag.event("dxgi.describe", adapters=count, hresult=describe_hr)
+                if describe_hr == 0:
                     yield desc.name, desc.dedicated
             finally:
                 _method(adapter, 2, w.ULONG)(adapter)
     finally:
         _method(factory, 2, w.ULONG)(factory)
+        diag.event("dxgi.end", adapters=count, hresult=enum_hr)
 
 
 def _name_key(name: str) -> str:
@@ -80,14 +96,21 @@ def hardware_profile(vulkan_binary: Path) -> HardwareProfile:
     if not vulkan_binary.is_file():
         return HardwareProfile(ram, None)
 
+    probing_devices = False
     try:
         dedicated = {_name_key(name): size for name, size in _dedicated_memory()}
+        probing_devices = True
+        diag.event("devices.begin", backend="rocm" if "rocm" in vulkan_binary.parent.name else "vulkan")
         result = subprocess.run(
             [str(vulkan_binary), "--list-devices"], cwd=vulkan_binary.parent,
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True,
         )
-    except (OSError, subprocess.SubprocessError):
+        diag.event("devices.end", return_code=result.returncode)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if probing_devices:
+            diag.event("devices.failed", return_code=getattr(exc, "returncode", None))
+        diag.exception("hardware", exc)
         return HardwareProfile(ram, None)
 
     devices = []

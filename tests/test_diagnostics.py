@@ -87,8 +87,9 @@ class DiagnosticTests(unittest.TestCase):
         modules["app.single_instance"].SingleInstance.return_value = instance
         modules["PySide6.QtWidgets"].QApplication.return_value = app
         modules["PySide6.QtCore"].qInstallMessageHandler = install
-        with patch.dict(sys.modules, modules):
+        with patch.dict(sys.modules, modules), patch.object(diagnostics, "current", session):
             self.assertEqual(main._run(session, None), 0)
+            session._write.assert_called_with("event_loop.return", return_code=0, return_hex="0x00000000")
             calls.clear()
             session.inspect_previous.side_effect = SystemExit(1)
             with self.assertRaises(SystemExit):
@@ -102,6 +103,19 @@ class DiagnosticTests(unittest.TestCase):
         if terminal:
             (folder / "app.jsonl").write_text(json.dumps({"event": terminal}))
         return folder
+
+    def test_latest_engine_exit_has_priority_without_app_notice(self):
+        session = self.start()
+        folders = [self.old_folder(i, "session.clean_exit") for i in range(6)]
+        for folder in folders[:2]:
+            log = folder / "app.jsonl"
+            log.write_text('{"event":"child.unexpected_exit"}\n' + log.read_text())
+        session._prune(notify=True)
+        self.assertIsNone(session.notice)
+        self.assertEqual([f for f in folders if f.exists()], [folders[1], *folders[-2:]])
+        with patch.object(diagnostics, "TOTAL_LIMIT", session.size):
+            session._prune()
+        self.assertFalse(folders[1].exists())
 
     def test_missing_log_and_failed_replace_still_notify_and_count(self):
         session = self.start()

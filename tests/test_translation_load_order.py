@@ -451,6 +451,53 @@ class WorkerPreparationTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertEqual(self.calls[-1], ("frame", 20))
 
+    def test_parallel_diagnostic_attempt_survives_future_error(self):
+        import tempfile
+        from app import diagnostics as diag
+
+        worker = self.make_worker("parallel")
+        self.pipeline.embedded.prepare.side_effect = RuntimeError("PRIVATE_MODEL_KEY")
+        with tempfile.TemporaryDirectory() as root:
+            session = diag.initialize(root)
+            try:
+                thread = self.run_in_thread(worker)
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                data = session.log_path.read_text(encoding="utf8")
+            finally:
+                session.close()
+        self.assertNotIn("PRIVATE_MODEL_KEY", data)
+        rows = [json.loads(line) for line in data.splitlines()]
+        events = {row["event"]: row for row in rows}
+        names = ("load.begin", "pool.begin", "pool.end", "ocr.begin", "ocr.end", "exception")
+        self.assertEqual(len({events[name]["attempt"] for name in names}), 1)
+        self.assertNotEqual(events["pool.begin"]["thread_id"], events["ocr.begin"]["thread_id"])
+        self.assertEqual(events["exception"]["stage"], "pool.result")
+
+    def test_first_ocr_failure_preserves_worker_exit_and_last_step(self):
+        import tempfile
+        from app import diagnostics as diag
+
+        worker = self.make_worker("embedded")
+        self.pipeline.embedded.prepare.side_effect = None
+        self.pipeline.ensure_loaded.side_effect = RuntimeError("PRIVATE_OCR")
+        with tempfile.TemporaryDirectory() as root:
+            session = diag.initialize(root)
+            try:
+                thread = self.run_in_thread(worker)
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                data = session.log_path.read_text(encoding="utf8")
+            finally:
+                session.close()
+        self.assertNotIn("PRIVATE_OCR", data)
+        rows = [json.loads(line) for line in data.splitlines()]
+        events = {row["event"]: row for row in rows}
+        self.assertEqual(events["prepare.success"]["attempt"], events["ocr.begin"]["attempt"])
+        self.assertNotIn("ocr.end", events)
+        self.assertEqual(events["exception"]["stage"], "worker_fatal")
+        self.assertIn("load.failed", events)
+
     def test_parallel_path_keeps_old_order_and_does_not_warm_ollama(self):
         worker = self.make_worker("parallel")
         thread = self.run_in_thread(worker)

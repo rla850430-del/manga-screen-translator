@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app import diagnostics as diag
 from app.ollama_connection import authorization_headers, ollama_base_url
 
 OLLAMA_NUM_CTX = 4096
@@ -124,15 +125,21 @@ async def _prepare_model(url: str, model: str, api_key: str, on_warmup: Callable
                         and entry.get("context_length") == OLLAMA_NUM_CTX
                         for entry in models
                     ):
+                        diag.event("ollama.ready")
                         return
             except (httpx.HTTPError, TimeoutError, ValueError, TypeError, AttributeError):
                 pass
 
         on_warmup()
         body = _generation_body({"model": model, "prompt": "", "stream": False})
+        diag.event("ollama.post")
         response = await client.post(f"{url}/api/generate", json=body, headers=headers)
+        diag.event("ollama.response", status=response.status_code)
         if (retry := _without_rejected_think(response, body)) is not None:
+            diag.event("ollama.retry")
+            diag.event("ollama.post")
             response = await client.post(f"{url}/api/generate", json=retry, headers=headers)
+            diag.event("ollama.response", status=response.status_code)
         response.raise_for_status()
         result = response.json()
         if not isinstance(result, dict) or result.get("done") is not True or result.get("error"):
@@ -148,21 +155,28 @@ def prepare_model(
 
     async def run() -> None:
         if cancelled():
+            diag.event("ollama.cancelled")
             return
         request = asyncio.create_task(request_with_deadline())
         try:
             while not request.done():
                 if cancelled():
+                    diag.event("ollama.cancelled")
                     return
                 await asyncio.wait({request}, timeout=0.05)
             await request
+            diag.event("ollama.done")
         finally:
             if not request.done():
                 request.cancel()
                 with suppress(asyncio.CancelledError):
                     await request
 
-    asyncio.run(run())
+    try:
+        asyncio.run(run())
+    except (TimeoutError, httpx.TimeoutException):
+        diag.event("ollama.timeout")
+        raise
 
 
 def list_ollama_model_infos(

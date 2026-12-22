@@ -3,11 +3,13 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
+from app import diagnostics as diag
 from app.capture import (
     FrameSignature, Rect, ScreenCapturer, WindowCaptureBlockedError, frame_signature,
     get_window_rect, is_foreground_window, monitor_scale_for_rect, signature_diff,
@@ -195,9 +197,11 @@ class MonitorWorker(QThread):
 
         def prepare_translation(route: str, *, initial: bool = False) -> bool:
             nonlocal preparation_failed
+            diag.event("prepare.begin", initial=initial, route=route)
             with self._lock:
                 generation = self._backend_generation
                 if preparation_settings(self._config) != preparation_settings(pipeline_config):
+                    diag.event("prepare.invalidated")
                     return False
 
             def cancelled() -> bool:
@@ -205,7 +209,13 @@ class MonitorWorker(QThread):
                     return (generation != self._backend_generation or self._stop_event.is_set()
                             or not self._overlay_enabled)
 
+            def record_cancel():
+                with self._lock:
+                    changed = generation != self._backend_generation
+                diag.event("prepare.invalidated" if changed else "prepare.cancelled")
+
             if cancelled():
+                record_cancel()
                 return False
             if initial:
                 translation_preparing()
@@ -218,14 +228,43 @@ class MonitorWorker(QThread):
                             translation_preparing()
 
                     self._pipeline.prepare_ollama(cancelled, on_warmup)
-            except Exception:
+            except Exception as exc:
+                diag.exception("prepare", exc)
                 if not cancelled():
+                    diag.event("prepare.failed")
                     preparation_failed = True
                     message = self._tr(_PREPARATION_FAILED)
                     self.status_changed.emit(message)
                     self.error_occurred.emit(message)
+                else:
+                    record_cancel()
                 return False
-            return not cancelled()
+            if cancelled():
+                record_cancel()
+                return False
+            diag.event("prepare.success")
+            return True
+
+        def load_ocr():
+            diag.event("ocr.begin")
+            self._pipeline.ensure_loaded()
+            device = "unknown"
+            if diag.current is not None:
+                recognizer = getattr(self._pipeline, "manga_ocr", None)
+                # Hayai's fallback device property can initialize a model.
+                if recognizer is not None and getattr(recognizer, "using_hayai", True):
+                    try:
+                        device = recognizer.device
+                    except Exception:
+                        pass
+            diag.event("ocr.end", ocr=device)
+
+        def prepare_in_pool(engine):
+            diag.event("pool.begin")
+            try:
+                return engine.prepare()
+            finally:
+                diag.event("pool.end")
 
         def invalidate() -> None:
             nonlocal reference_frame, reference
@@ -297,28 +336,35 @@ class MonitorWorker(QThread):
                 route = preparation_key[0]
                 if (prepared_key != preparation_key and (cfg.automatic_translation or refresh)
                         and (hwnd or static_rect is not None)):
-                    if route in ("embedded", "ollama"):
-                        if translation_ready_key != preparation_key:
-                            if not prepare_translation(route, initial=True):
+                    with diag.loading(route, pipeline_config):
+                        if route in ("embedded", "ollama"):
+                            if translation_ready_key != preparation_key:
+                                if not prepare_translation(route, initial=True):
+                                    continue
+                                translation_ready_key = preparation_key
+                            if not preparation_is_current():
+                                diag.event("prepare.invalidated")
                                 continue
-                            translation_ready_key = preparation_key
-                        if not preparation_is_current():
-                            continue
-                        self.status_changed.emit(self._tr("OCR 모델 준비 중…"))
-                        self._pipeline.ensure_loaded()
-                    else:
-                        if not capture_blocked:
-                            self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
-                        engine = self._pipeline.embedded
-                        preparation = pool.submit(engine.prepare) if engine is not None else None
-                        self._pipeline.ensure_loaded()
-                        if preparation is not None:
-                            try:
-                                preparation.result()
-                            except (OSError, RuntimeError) as exc:
-                                if preparation_is_current():
-                                    self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
-                    prepared_key = preparation_key
+                            self.status_changed.emit(self._tr("OCR 모델 준비 중…"))
+                            load_ocr()
+                        else:
+                            if not capture_blocked:
+                                self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
+                            engine = self._pipeline.embedded
+                            preparation = (pool.submit(copy_context().run, prepare_in_pool, engine)
+                                           if engine is not None else None)
+                            load_ocr()
+                            if preparation is not None:
+                                try:
+                                    preparation.result()
+                                except Exception as exc:
+                                    diag.exception("pool.result", exc)
+                                    diag.event("prepare.failed")
+                                    if not isinstance(exc, (OSError, RuntimeError)):
+                                        raise
+                                    if preparation_is_current():
+                                        self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
+                        prepared_key = preparation_key
                     continue
                 if force:
                     invalidate()
@@ -356,6 +402,7 @@ class MonitorWorker(QThread):
                 try:
                     frame = capturer.grab_selected_window(hwnd, rect) if hwnd else capturer.grab(rect)
                 except Exception as exc:
+                    diag.exception("capture", exc)
                     ollama_ready_for_frame = False
                     invalidate()
                     if hwnd and last_rect is not None:
@@ -453,6 +500,7 @@ class MonitorWorker(QThread):
                                     )
                                 )
                         except Exception as exc:
+                            diag.exception("pipeline_result", exc)
                             self.error_occurred.emit(self._tr("번역 파이프라인 오류: ") + str(exc))
                             self.status_changed.emit(self._tr("오류 발생 (감시 계속 중)"))
 
@@ -466,7 +514,8 @@ class MonitorWorker(QThread):
                     else:
                         if route == "ollama" and not ollama_ready_for_frame:
                             # Check again after initial OCR setup and after every submitted frame.
-                            ollama_ready_for_frame = prepare_translation(route)
+                            with diag.loading(route, pipeline_config, initial=False):
+                                ollama_ready_for_frame = prepare_translation(route)
                             continue
                         if (route == "ollama" and preparation_is_current()
                                 and self._pipeline.load_auto_ocr_for_frame(frame)):
@@ -494,6 +543,7 @@ class MonitorWorker(QThread):
                     next_capture = min(next_capture, settle_at)
                 self._wake.wait(max(0, next_capture - time.monotonic()))
         except Exception as exc:
+            diag.exception("worker_fatal", exc)
             if not self._stop_event.is_set():
                 self.error_occurred.emit(self._tr("워커 치명적 오류: ") + str(exc))
         finally:
