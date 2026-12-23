@@ -107,5 +107,123 @@ class UpdateTests(unittest.TestCase):
                     safe_path(Path(tmp),name)
 
 
+class AboutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def dialog(self, language="ko"):
+        from app.localization import localize
+        from app.ui.updates import AboutDialog
+        from PySide6.QtWidgets import QPushButton
+        dialog = AboutDialog(lambda key: localize(language, key))
+        self.addCleanup(dialog.close)
+        dialog.show()
+        return dialog, {b.text(): b for b in dialog.findChildren(QPushButton)}
+
+    def test_about_offline_and_translated(self):
+        from app.i18n import en, zh
+        from app.ui.updates import AboutDialog
+        from app.localization import localize
+        from PySide6.QtWidgets import QPushButton
+        keys = set()
+        with patch("socket.socket.connect") as connect, patch("PySide6.QtNetwork.QNetworkAccessManager.get") as get, \
+                patch("PySide6.QtGui.QDesktopServices.openUrl") as opened:
+            for lang in ("ko", "en", "zh"):
+                dialog = AboutDialog(lambda key: keys.add(key) or localize(lang, key))
+                dialog.show()
+                self.assertEqual(dialog.windowTitle(), localize(lang, "앱 정보"))
+                self.assertIn(localize(lang, "닫기"), [b.text() for b in dialog.findChildren(QPushButton)])
+                dialog.close()
+            connect.assert_not_called()
+            get.assert_not_called()
+            opened.assert_not_called()
+        for key in keys | {"정보"}:
+            self.assertEqual(localize("ko", key), key)
+            for messages in (en.MESSAGES, zh.MESSAGES):
+                self.assertTrue(messages[key])
+
+    def test_about_missing_files(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("app.ui.updates.PROJECT_ROOT", Path(tmp)):
+            dialog, buttons = self.dialog()
+            for name in ("라이선스 전문 보기", "서드파티 고지 보기", "라이선스 폴더 열기"):
+                self.assertFalse(buttons[name].isEnabled())
+            with patch("PySide6.QtGui.QDesktopServices.openUrl", return_value=False):
+                next(b for text, b in buttons.items() if text.startswith("https://")).click()
+                self.assertTrue(dialog.error.isVisible())
+
+    def test_about_unreadable_text(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("app.ui.updates.PROJECT_ROOT", Path(tmp)), \
+                patch("PySide6.QtGui.QDesktopServices.openUrl") as opened:
+            path = Path(tmp) / "LICENSE"
+            path.write_bytes(b"\xff")
+            dialog, buttons = self.dialog()
+            buttons["라이선스 전문 보기"].click()
+            self.assertTrue(dialog.error.isVisible())
+            dialog.error.hide()
+            with patch.object(Path, "read_text", side_effect=PermissionError):
+                buttons["라이선스 전문 보기"].click()
+            self.assertTrue(dialog.error.isVisible())
+            opened.assert_not_called()
+
+    def test_about_frozen_without_valid_marker(self):
+        from app.updates import APP_VERSION, MARKER_FILE, REVISION_FILE
+        from PySide6.QtWidgets import QLabel
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.frozen", True, create=True), \
+                patch("sys.executable", str(Path(tmp) / "app.exe")), \
+                patch("PySide6.QtGui.QDesktopServices.openUrl") as opened:
+            revision = Path(tmp) / REVISION_FILE
+            revision.parent.mkdir()
+            for rev, suffix in ((1, ""), (2, "-r2")):
+                if rev == 2:
+                    (Path(tmp) / MARKER_FILE).write_text("{", encoding="utf-8")
+                revision.write_text(json.dumps({"revision": rev}), encoding="utf-8")
+                dialog, buttons = self.dialog()
+                header = dialog.findChildren(QLabel)[0].text()
+                self.assertTrue(header.endswith(f"v{APP_VERSION} (r{rev})"), header)
+                tag = f"v{APP_VERSION}{suffix}"
+                buttons[tag].click()
+                self.assertTrue(opened.call_args.args[0].toString().endswith("/tree/" + tag))
+
+    def test_about_source_and_distribution(self):
+        from PySide6.QtWidgets import QPlainTextEdit
+        from app.editions import SOURCE_REPOSITORY
+        from app.updates import APP_VERSION
+        from PySide6.QtWidgets import QLabel
+        repo = "https://github.com/" + SOURCE_REPOSITORY
+        tag = "v" + APP_VERSION
+        with tempfile.TemporaryDirectory() as tmp, patch("PySide6.QtGui.QDesktopServices.openUrl") as opened:
+            source, build = Path(tmp) / "src", Path(tmp) / "dist"
+            for root in (source, build):
+                (root / "licenses").mkdir(parents=True)
+                for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+                    (root / name).write_text(f"전문 <{root.name}> {name}", encoding="utf-8")
+            for edition, label in ((None, ""), ("standard", "Standard"), ("cuda", "NVIDIA"), ("rocm", "AMD ROCm")):
+                root = build if edition else source
+                (build / "release-info.json").write_text(json.dumps({"version": tag, "edition": edition}))
+                with patch("sys.frozen", bool(edition), create=True), patch("sys.executable", str(build / "app.exe")), \
+                        patch("app.ui.updates.PROJECT_ROOT", source):
+                    dialog, buttons = self.dialog()
+                buttons[repo].click()
+                self.assertEqual(opened.call_args.args[0].toString(), repo)
+                if edition:
+                    self.assertTrue(any(label in item.text() for item in dialog.findChildren(QLabel)))
+                    buttons[tag].click()
+                    self.assertEqual(opened.call_args.args[0].toString(), repo + "/tree/" + tag)
+                else:
+                    self.assertNotIn(tag, buttons)
+                opened.reset_mock()
+                for title, path in (("라이선스 전문 보기", "LICENSE"), ("서드파티 고지 보기", "THIRD_PARTY_NOTICES.md")):
+                    buttons[title].click()
+                    editor = next(e for e in dialog.findChildren(QPlainTextEdit) if e.isVisible())
+                    self.assertTrue(editor.isReadOnly())
+                    self.assertEqual(editor.toPlainText(), f"전문 <{root.name}> {path}")
+                    editor.window().close()
+                opened.assert_not_called()
+                buttons["라이선스 폴더 열기"].click()
+                self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), root / "licenses")
+
+
 if __name__=="__main__":
     unittest.main()

@@ -20,7 +20,7 @@ UPDATER_EXE = "MangaScreenTranslatorUpdater.exe"
 DEFAULT_EDITION = "standard"
 
 
-def _app_root() -> Path:
+def app_root() -> Path:
     return Path(sys.executable).resolve().parent
 
 
@@ -32,7 +32,8 @@ def read_release_info(root: Path) -> dict | None:
         return None
     if not isinstance(info, dict) or info.get("version") != "v" + APP_VERSION:
         return None
-    if (info.get("product", DEFAULT_PRODUCT), info.get("edition")) not in EDITIONS:
+    product, edition = info.get("product", DEFAULT_PRODUCT), info.get("edition")
+    if not isinstance(product, str) or not isinstance(edition, str) or (product, edition) not in EDITIONS:
         return None
     return info
 
@@ -41,7 +42,7 @@ def installed_edition() -> Edition | None:
     """The edition this frozen build was made as, or None when running from source."""
     if not getattr(sys, "frozen", False):
         return None
-    info = read_release_info(_app_root())
+    info = read_release_info(app_root())
     return lookup(info["edition"], info.get("product", DEFAULT_PRODUCT)) if info else None
 
 
@@ -53,9 +54,9 @@ def update_edition() -> Edition:
 def installed_release() -> tuple[Path, str] | None:
     """Root and edition of a build that can apply incremental updates by itself."""
     edition = installed_edition()
-    if edition is None or not (_app_root() / UPDATER_EXE).is_file():
+    if edition is None or not (app_root() / UPDATER_EXE).is_file():
         return None
-    return _app_root(), edition.edition
+    return app_root(), edition.edition
 
 
 def available_update(release: dict, edition: str = DEFAULT_EDITION) -> tuple[str, dict[str, str]] | None:
@@ -100,13 +101,18 @@ def incremental_asset(release: dict, tag: str, edition: str) -> tuple[str, str, 
 def current_revision() -> int:
     if getattr(sys, "frozen", False):
         try:
-            value = json.loads((_app_root() / REVISION_FILE).read_text(encoding="utf-8"))
+            value = json.loads((app_root() / REVISION_FILE).read_text(encoding="utf-8"))
             revision = value["revision"]
             if type(revision) is int and 1 <= revision <= 999999:
                 return revision
         except (OSError, ValueError, KeyError, TypeError):
             return 1
     return APP_REVISION
+
+
+def source_tag() -> str:
+    revision = current_revision()
+    return f"v{APP_VERSION}" + (f"-r{revision}" if revision >= 2 else "")
 
 
 def version_label() -> str:

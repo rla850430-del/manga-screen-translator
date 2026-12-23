@@ -1,6 +1,17 @@
 """English interface strings."""
 
 MESSAGES = {
+    "정보": "About",
+    "앱 정보": "About this app",
+    "라이선스 조건에 따라 사용, 수정, 재배포할 수 있습니다.": "You may use, modify and redistribute this app under the license terms.",
+    "라이선스 전문 보기": "View full license",
+    "소스 코드": "Source code",
+    "서드파티 고지 보기": "View third-party notices",
+    "라이선스 폴더 열기": "Open licenses folder",
+    "GPL-3.0 제13조에 따라 comic-text-detector를 GPL-3.0으로 함께 배포합니다.": "Combined under section 13 of GPL-3.0, comic-text-detector remains licensed under GPL-3.0.",
+    "jakoTrans J2K DLL은 별도로 내려받는 엔진으로, 이 앱의 AGPL-3.0 적용 대상에서 제외되며 자체 조건을 따릅니다. 이 엔진의 모델 가중치는 비상업적 사용만 허용됩니다.": "The separately downloaded jakoTrans J2K DLL engine is governed by its own terms and is outside the scope of this app’s AGPL-3.0 license. This engine’s model weights are for non-commercial use only.",
+    "열 수 없습니다.": "Unable to open this item.",
+    "닫기": "Close",
     "설정을 읽지 못해 원본을 별도 보관하고 기본값으로 시작했습니다.": "Could not read settings. The original file was backed up and defaults were loaded.",
     "설정을 읽지 못해 기본값으로 시작했습니다. 원본 보호를 위해 저장을 중지했습니다.": "Could not read settings. Defaults were loaded and saving was paused to protect the original file.",
     "로그 폴더 열기": "Open log folder",

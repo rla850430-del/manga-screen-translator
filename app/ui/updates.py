@@ -6,15 +6,21 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
-from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout
 
+from app.config import PROJECT_ROOT
+from app.editions import SOURCE_REPOSITORY
 from app.ui.downloads import UpdateDownloadThread
 from app.updates import (
+    app_root,
+    source_tag,
+    version_label,
     repository_update,
     available_update,
     installed_release,
@@ -23,12 +29,96 @@ from app.updates import (
 )
 
 
+class AboutDialog(QDialog):
+    def __init__(self, tr, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("앱 정보"))
+        frozen = getattr(sys, "frozen", False)
+        root = app_root() if frozen else PROJECT_ROOT
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        def paragraph(text):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+
+        def action(row, title, target):
+            button = QPushButton(title)
+            button.setAutoDefault(False)
+            if isinstance(target, Path):
+                button.clicked.connect(lambda: self._show_text(title, target))
+            else:
+                button.clicked.connect(lambda: self._open(target))
+            row.addWidget(button)
+            return button
+
+        version = version_label()
+        if not frozen:
+            version += " · " + tr("로컬 테스트")
+        layout.addWidget(QLabel(f"<b>{tr('실시간 다국어 화면 번역기')}</b> · {version}"))
+        layout.addWidget(QLabel("GNU Affero General Public License v3.0 (AGPL-3.0)"))
+        paragraph(tr("라이선스 조건에 따라 사용, 수정, 재배포할 수 있습니다."))
+        license_file = root / "LICENSE"
+        action(layout, tr("라이선스 전문 보기"), license_file).setEnabled(license_file.is_file())
+
+        layout.addWidget(QLabel(tr("소스 코드")))
+        source = QHBoxLayout()
+        layout.addLayout(source)
+        repository = f"https://github.com/{SOURCE_REPOSITORY}"
+        action(source, repository, QUrl(repository))
+        if frozen:
+            tag = source_tag()
+            action(source, tag, QUrl(f"{repository}/tree/{tag}"))
+
+        paragraph(tr("GPL-3.0 제13조에 따라 comic-text-detector를 GPL-3.0으로 함께 배포합니다."))
+        paragraph(tr("jakoTrans J2K DLL은 별도로 내려받는 엔진으로, 이 앱의 AGPL-3.0 적용 대상에서 제외되며 자체 조건을 따릅니다. 이 엔진의 모델 가중치는 비상업적 사용만 허용됩니다."))
+        notices = QHBoxLayout()
+        layout.addLayout(notices)
+        notice = root / "THIRD_PARTY_NOTICES.md"
+        folder = root / "licenses"
+        action(notices, tr("서드파티 고지 보기"), notice).setEnabled(notice.is_file())
+        action(notices, tr("라이선스 폴더 열기"), QUrl.fromLocalFile(str(folder))).setEnabled(folder.is_dir())
+        self.error = QLabel(tr("열 수 없습니다."))
+        self.error.hide()
+        layout.addWidget(self.error)
+        close = QPushButton(tr("닫기"))
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        layout.addWidget(close)
+
+    def _show_text(self, title, path):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            self.error.show()
+            return
+        self.error.hide()
+        viewer = QDialog(self)
+        viewer.setWindowTitle(title)
+        viewer.resize(760, 540)
+        editor = QPlainTextEdit(viewer)
+        editor.setReadOnly(True)
+        editor.setPlainText(text)
+        QVBoxLayout(viewer).addWidget(editor)
+        viewer.finished.connect(viewer.deleteLater)
+        viewer.open()
+
+    def _open(self, url):
+        self.error.setVisible(not QDesktopServices.openUrl(url))
+
+
 class WindowUpdateMixin:
     """Coordinate a release check, download and restart handoff.
 
     Every edition (Standard / NVIDIA / AMD ROCm) asks only its own repository, so the
     dialog never offers another edition's files.
     """
+
+    def _show_about(self):
+        dialog = AboutDialog(self._tr, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _check_for_updates(self, checked=False, *, manual=True) -> None:
         if self._update_reply is not None or self._update_job is not None:
