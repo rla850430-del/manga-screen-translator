@@ -474,29 +474,78 @@ class WorkerPreparationTests(unittest.TestCase):
         self.assertNotEqual(events["pool.begin"]["thread_id"], events["ocr.begin"]["thread_id"])
         self.assertEqual(events["exception"]["stage"], "pool.result")
 
-    def test_first_ocr_failure_preserves_worker_exit_and_last_step(self):
+    def test_first_ocr_failure_waits_for_retry_and_records_last_step(self):
         import tempfile
         from app import diagnostics as diag
 
         worker = self.make_worker("embedded")
         self.pipeline.embedded.prepare.side_effect = None
-        self.pipeline.ensure_loaded.side_effect = RuntimeError("PRIVATE_OCR")
+        self.pipeline.ensure_loaded.side_effect = [RuntimeError("PRIVATE_OCR"), None]
+        errors = []
+        worker.error_occurred.connect(errors.append)
+
+        waits = []
+
+        def retry(timeout):
+            if len(waits) < 3:
+                waits.append((timeout, self.pipeline.ensure_loaded.call_count))
+                worker.request_refresh(retry_preparation=len(waits) == 3)
+            else:
+                worker.stop()
+
         with tempfile.TemporaryDirectory() as root:
             session = diag.initialize(root)
             try:
-                thread = self.run_in_thread(worker)
-                thread.join(3)
-                self.assertFalse(thread.is_alive())
+                with patch.object(worker._wake, "wait", side_effect=retry):
+                    worker.run()
+                self.assertEqual(waits, [(0.2, 1)] * 3)
+                self.assertEqual(self.pipeline.ensure_loaded.call_count, 2)
+                self.assertEqual(len(errors), 1)
                 data = session.log_path.read_text(encoding="utf8")
             finally:
                 session.close()
         self.assertNotIn("PRIVATE_OCR", data)
         rows = [json.loads(line) for line in data.splitlines()]
         events = {row["event"]: row for row in rows}
-        self.assertEqual(events["prepare.success"]["attempt"], events["ocr.begin"]["attempt"])
-        self.assertNotIn("ocr.end", events)
-        self.assertEqual(events["exception"]["stage"], "worker_fatal")
+        self.assertEqual(events["prepare.success"]["attempt"], events["exception"]["attempt"])
+        self.assertIn("ocr.end", events)
+        self.assertEqual(events["exception"]["stage"], "ocr.prepare")
         self.assertIn("load.failed", events)
+
+    def test_auto_ocr_failure_waits_for_f10(self):
+        worker = self.make_worker("ollama")
+        self.pipeline.load_auto_ocr_for_frame.side_effect = [RuntimeError(), False]
+        errors = []
+        worker.error_occurred.connect(errors.append)
+        waits = []
+
+        def retry(timeout):
+            if errors and self.pipeline.load_auto_ocr_for_frame.call_count == 1:
+                waits.append(timeout)
+                worker.request_refresh(retry_preparation=len(waits) == 2)
+            if len(waits) > 2 or self.pipeline.load_auto_ocr_for_frame.call_count > 1:
+                worker.stop()
+
+        with patch.object(worker._wake, "wait", side_effect=retry):
+            worker.run()
+        self.assertEqual(waits, [0.2, 0.2])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.pipeline.load_auto_ocr_for_frame.call_count, 2)
+        self.pipeline.ensure_loaded.assert_called_once()
+
+    def test_parallel_ocr_failure_stops_and_restarts_monitoring(self):
+        worker = self.make_worker("parallel")
+        self.pipeline.ensure_loaded.side_effect = ValueError()
+        errors = []
+        worker.error_occurred.connect(errors.append)
+        with patch.object(worker._wake, "wait", side_effect=lambda _: worker.stop()):
+            worker.run()
+        self.assertEqual(len(errors), 1)
+        self.pipeline.ensure_loaded.assert_called_once()
+        restarted = self.make_worker("parallel")
+        thread = self.run_in_thread(restarted)
+        thread.join(3)
+        self.assertIn(("frame", 20), self.calls)
 
     def test_parallel_path_keeps_old_order_and_does_not_warm_ollama(self):
         worker = self.make_worker("parallel")

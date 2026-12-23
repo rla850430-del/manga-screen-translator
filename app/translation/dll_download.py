@@ -10,6 +10,7 @@ import httpx
 import truststore
 
 from app.config import CONFIG_PATH
+from app.installation import publish_installation
 
 ENGINES = {
     "j2k": (
@@ -61,17 +62,22 @@ def download_dll_engine(selection, progress, cancelled, root=None):
     base = Path(root) if root is not None else CONFIG_PATH.parent / "dll-engines"
     target = base / folder
     dll = target / "J2KEngine.dll"
-    if dll.is_file():
+
+    def verified(path):
+        if not path.is_file() or path.stat().st_size != expected_size:
+            return False
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == expected_hash
+
+    if verified(dll):
         progress(100)
         return dll
     if selection == "j2k" and root is None:
         # Reuse the known local engine while testing source builds.
         local = CONFIG_PATH.parent / "j2k" / "J2KEngine.dll"
-        if local.is_file() and local.stat().st_size == expected_size:
-            with local.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() == expected_hash:
-                    progress(100)
-                    return local
+        if verified(local):
+            progress(100)
+            return local
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="engine-", dir=base) as temp:
         staging = Path(temp) / "installed"
@@ -99,6 +105,7 @@ def download_dll_engine(selection, progress, cancelled, root=None):
         if cancelled():
             return None
         # Keep existing user installations intact.
-        staging.rename(target)
+        if not verified(dll):
+            publish_installation(staging, target)
         progress(100)
         return dll

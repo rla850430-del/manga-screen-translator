@@ -100,6 +100,8 @@ class MainWindow(
         self._refresh_windows()
         self._register_hotkeys()
         self._setup_tray()
+        if self.config.load_notice:
+            self.lbl_status.setText(self._tr(self.config.load_notice))
         if getattr(sys, "frozen", False) and "--smoke-test" not in sys.argv:
             QTimer.singleShot(1500, lambda: self._check_for_updates(manual=False))
 
@@ -169,11 +171,11 @@ class MainWindow(
             self.hide()
             event.ignore()
             return
-        if self._update_job is not None and self._update_job.isRunning():
+        self._exit_requested = True
+        if self._update_job is not None:
             self._update_job.requestInterruption()
             event.ignore()
             return
-        self._exit_requested = True
         if self._model_download is not None:
             self._close_after_download = True
             self._model_download.requestInterruption()

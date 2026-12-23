@@ -245,9 +245,29 @@ class MonitorWorker(QThread):
             diag.event("prepare.success")
             return True
 
-        def load_ocr():
+        def ocr_failed(exc):
+            nonlocal preparation_failed
+            diag.exception("ocr.prepare", exc)
+            with self._lock:
+                cancelled = self._stop_event.is_set() or not self._overlay_enabled
+                invalidated = self._invalidate_requested
+            if cancelled or invalidated:
+                diag.event("prepare.cancelled" if cancelled else "prepare.invalidated")
+                return
+            diag.event("prepare.failed")
+            if preparation_is_current():
+                preparation_failed = True
+                message = self._tr("OCR 모델을 준비하지 못했습니다. F10으로 다시 시도하거나 감시를 다시 시작하세요.")
+                self.status_changed.emit(message)
+                self.error_occurred.emit(message)
+
+        def load_ocr() -> bool:
             diag.event("ocr.begin")
-            self._pipeline.ensure_loaded()
+            try:
+                self._pipeline.ensure_loaded()
+            except Exception as exc:
+                ocr_failed(exc)
+                return False
             device = "unknown"
             if diag.current is not None:
                 recognizer = getattr(self._pipeline, "manga_ocr", None)
@@ -258,6 +278,7 @@ class MonitorWorker(QThread):
                     except Exception:
                         pass
             diag.event("ocr.end", ocr=device)
+            return True
 
         def prepare_in_pool(engine):
             diag.event("pool.begin")
@@ -346,24 +367,28 @@ class MonitorWorker(QThread):
                                 diag.event("prepare.invalidated")
                                 continue
                             self.status_changed.emit(self._tr("OCR 모델 준비 중…"))
-                            load_ocr()
+                            if not load_ocr():
+                                continue
                         else:
                             if not capture_blocked:
                                 self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
                             engine = self._pipeline.embedded
                             preparation = (pool.submit(copy_context().run, prepare_in_pool, engine)
                                            if engine is not None else None)
-                            load_ocr()
+                            ocr_ready = load_ocr()
                             if preparation is not None:
                                 try:
                                     preparation.result()
                                 except Exception as exc:
                                     diag.exception("pool.result", exc)
-                                    diag.event("prepare.failed")
-                                    if not isinstance(exc, (OSError, RuntimeError)):
-                                        raise
-                                    if preparation_is_current():
-                                        self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
+                                    if ocr_ready:
+                                        diag.event("prepare.failed")
+                                        if not isinstance(exc, (OSError, RuntimeError)):
+                                            raise
+                                        if preparation_is_current():
+                                            self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
+                            if not ocr_ready:
+                                continue
                         prepared_key = preparation_key
                     continue
                 if force:
@@ -517,8 +542,14 @@ class MonitorWorker(QThread):
                             with diag.loading(route, pipeline_config, initial=False):
                                 ollama_ready_for_frame = prepare_translation(route)
                             continue
-                        if (route == "ollama" and preparation_is_current()
-                                and self._pipeline.load_auto_ocr_for_frame(frame)):
+                        try:
+                            added_ocr = (route == "ollama" and preparation_is_current()
+                                         and self._pipeline.load_auto_ocr_for_frame(frame))
+                        except Exception as exc:
+                            ollama_ready_for_frame = False
+                            ocr_failed(exc)
+                            continue
+                        if added_ocr:
                             # Auto mode chooses its OCR model from the screen. Loading it can
                             # take long enough for Ollama to unload the translation model.
                             ollama_ready_for_frame = False

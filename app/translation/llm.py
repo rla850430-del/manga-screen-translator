@@ -91,6 +91,8 @@ class GemmaTranslator:
         return None
 
     def _put_cached(self, text: str, translated: str) -> None:
+        if not translated.strip():
+            return
         key = (self.model_name, self.source_language, self.target_language, text)
         self._cache[key] = translated
         self._cache.move_to_end(key)
@@ -172,9 +174,10 @@ class GemmaTranslator:
 
         for idx in uncached_indices:
             if not results[idx]:
-                results[idx] = self._translate_single_fallback(raw_list[idx])
-                if results[idx]:
-                    self._put_cached(raw_list[idx], results[idx])
+                translated = self._translate_single_fallback(raw_list[idx])
+                results[idx] = translated or raw_list[idx]
+                if translated is not None:
+                    self._put_cached(raw_list[idx], translated)
 
         return results
 
@@ -190,7 +193,7 @@ class GemmaTranslator:
         except Exception as exc:
             raise RuntimeError(f"Ollama 요청 실패 ({self.model_name}): {exc}") from exc
 
-    def _translate_single_fallback(self, text: str) -> str:
+    def _translate_single_fallback(self, text: str) -> str | None:
         src_desc = _describe_source_language(self.source_language)
         body = {
             "model": self.model_name,
@@ -208,14 +211,14 @@ class GemmaTranslator:
             "options": {"temperature": 0.2},
         }
 
-        if self.embedded is not None:
-            return _strip_thinking(self.embedded.chat(body["messages"], json_result=False)) or text.strip()
-
         try:
-            content = request_chat(self.ollama_url, body, self.api_key, timeout=30.0)
-            return _strip_thinking(content) or text
+            if self.embedded is not None:
+                content = self.embedded.chat(body["messages"], json_result=False)
+            else:
+                content = request_chat(self.ollama_url, body, self.api_key, timeout=30.0)
+            return _strip_thinking(content) or None
         except Exception:
-            return text
+            return None
 
 
 # Historical names are kept as compatibility aliases.

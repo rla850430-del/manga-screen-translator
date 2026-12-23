@@ -1,12 +1,15 @@
 """English interface strings."""
 
 MESSAGES = {
+    "설정을 읽지 못해 원본을 별도 보관하고 기본값으로 시작했습니다.": "Could not read settings. The original file was backed up and defaults were loaded.",
+    "설정을 읽지 못해 기본값으로 시작했습니다. 원본 보호를 위해 저장을 중지했습니다.": "Could not read settings. Defaults were loaded and saving was paused to protect the original file.",
     "로그 폴더 열기": "Open log folder",
     "지난번에 프로그램이 오류로 종료되었습니다.": "The program closed due to an error last time.",
     "지난번에 프로그램이 비정상적으로 종료되었습니다.": "The program closed unexpectedly last time.",
     "로그 폴더를 열 수 없습니다.": "Could not open the log folder.",
     '번역 모델 준비 중…': 'Preparing the translation model…',
     'OCR 모델 준비 중…': 'Preparing OCR models…',
+    'OCR 모델을 준비하지 못했습니다. F10으로 다시 시도하거나 감시를 다시 시작하세요.': 'Could not prepare the OCR model. Press F10 to retry or restart monitoring.',
     '번역 모델을 준비하지 못했습니다. 설정을 확인한 뒤 F10으로 다시 시도하세요.': 'Could not prepare the translation model. Check your settings and press F10 to try again.',
     '오버레이 숨김 상태에서도 번역 계속': 'Continue translating with overlay hidden',
     '번역 오버레이 표시 (끄면 기본적으로 일시정지)': 'Show overlay (off pauses by default)',

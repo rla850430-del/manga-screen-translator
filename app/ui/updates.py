@@ -158,6 +158,14 @@ class WindowUpdateMixin:
         self.btn_check_update.setText(self._tr("업데이트 확인"))
         archive = job.archive
         job.deleteLater()
+        if self._exit_requested:
+            if archive is not None:
+                try:
+                    archive.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.close()
+            return
         if archive is None:
             if self._update_error:
                 QMessageBox.warning(self, self._tr("업데이트 확인"), self._update_error)

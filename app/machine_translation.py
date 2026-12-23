@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from app.config import CONFIG_PATH
+from app.installation import publish_installation
 from app.embedded_engine import download_verified_model_file
 
 MODEL_DIR = CONFIG_PATH.parent / "machine-translation-model"
@@ -54,7 +55,7 @@ def download_machine_model(progress, cancelled) -> None:
                 with package.open(name) as source, (staged / name).open("wb") as target:
                     copyfileobj(source, target, 1024 * 1024)
         if not cancelled() and not model_ready():
-            staged.replace(MODEL_DIR)
+            publish_installation(staged, MODEL_DIR)
 
 
 def language_pair(source: str, target: str) -> tuple[str, str]:

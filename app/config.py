@@ -3,9 +3,15 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
+from time import time_ns
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from app import diagnostics as diag
+
+_protected_paths: set[Path] = set()
 
 # Re-export persisted identifiers for compatibility with existing app modules.
 from app.languages import AUTO_DETECTION_MODE, SOURCE_LANGUAGES, TARGET_LANGUAGES, DETECTION_MODES
@@ -28,6 +34,9 @@ else:
 
 @dataclass
 class AppConfig:
+    # Runtime-only notice, excluded from dataclass serialization and presets.
+    load_notice = ""
+
     ui_language: str = "ko"
     advanced_mode: bool = False
     selected_preset: str = ""
@@ -83,9 +92,16 @@ class AppConfig:
 
     @classmethod
     def load(cls, path: Path = CONFIG_PATH) -> "AppConfig":
-        if path.exists():
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            _protected_paths.discard(path.absolute())
+            return cls()
+        except (OSError, UnicodeError):
+            diag.event("config.read_failed")
+        else:
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(raw)
                 _migrate_render_settings(data)
                 presets = data.get("user_presets")
                 if isinstance(presets, dict):
@@ -112,17 +128,49 @@ class AppConfig:
                 filtered["click_through"] = True
                 if filtered.get("embedded_model") == "deepseek":
                     filtered["embedded_model"] = ""
-                return cls(**filtered)
+                config = cls(**filtered)
             except Exception:
-                pass
-        return cls()
+                diag.event("config.parse_failed")
+            else:
+                _protected_paths.discard(path.absolute())
+                return config
+        config = cls()
+        try:
+            if not path.is_file():
+                raise OSError
+            path.rename(path.with_name(f"{path.name}.broken-{time_ns()}"))
+            _protected_paths.discard(path.absolute())
+            config.load_notice = "설정을 읽지 못해 원본을 별도 보관하고 기본값으로 시작했습니다."
+        except OSError:
+            _protected_paths.add(path.absolute())
+            diag.event("config.backup_failed")
+            config.load_notice = "설정을 읽지 못해 기본값으로 시작했습니다. 원본 보호를 위해 저장을 중지했습니다."
+        return config
 
-    def save(self, path: Path = CONFIG_PATH) -> None:
+    def save(self, path: Path = CONFIG_PATH) -> bool:
+        if path.absolute() in _protected_paths:
+            try:
+                if not path.is_file():
+                    raise OSError
+                path.rename(path.with_name(f"{path.name}.broken-{time_ns()}"))
+            except OSError:
+                diag.event("config.save_blocked")
+                return False
+            _protected_paths.discard(path.absolute())
+            self.load_notice = ""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(asdict(self), ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        temporary = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False,
         )
+        try:
+            with temporary:
+                json.dump(asdict(self), temporary, ensure_ascii=False, indent=2)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary.name, path)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
+        return True
 
 
 def _migrate_render_settings(settings: dict) -> None:

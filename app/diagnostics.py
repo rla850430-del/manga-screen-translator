@@ -28,7 +28,7 @@ FAULT_FRAME = re.compile(rb'(?m)^(  File )"([^\r\n]*)"(, line \d+.*)$')
 STAGES = frozenset({"rocm", "qt.import", "qt.application", "window", "event_loop"})
 ERROR_STAGES = frozenset({
     "sys", "thread", "prepare", "pool.result", "capture", "pipeline_result", "worker_fatal",
-    "candidate", "job", "hardware", "reader", "gpu.query",
+    "candidate", "job", "hardware", "reader", "gpu.query", "ocr.prepare",
 })
 QT_CATEGORIES = frozenset({"default", "qt.qpa", "qt.qpa.windows", "qt.core"})
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +37,7 @@ _attempt = ContextVar("diagnostic_attempt", default=None)
 _load_result = ContextVar("diagnostic_load_result", default=None)
 _ids = count(1)
 _EVENTS = frozenset("""
+    config.read_failed config.parse_failed config.backup_failed config.save_blocked
     load.begin load.end load.failed prepare.begin prepare.success prepare.failed prepare.cancelled prepare.invalidated
     ocr.begin ocr.end pool.begin pool.end embedded.prepare embedded.start embedded.reuse
     candidate.begin candidate.failed cpu.fallback spawn.begin spawn.ok job.ok job.failed reader.failed
