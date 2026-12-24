@@ -47,10 +47,10 @@ class OllamaPreparationTests(unittest.TestCase):
             return httpx.Response(200, json={"models": []})
         if request.url.path == "/api/generate":
             return httpx.Response(200, json={"done": True, "response": ""})
-        if body.get("format") == "json":
+        if json.dumps([{"id": 0, "text": "b"}]) not in body["messages"][-1]["content"]:
             content = '<think>batch reasoning</think>{"0": "translation"}'
         else:
-            content = "<think>single reasoning</think>fallback"
+            content = '<think>single reasoning</think>{"0":"fallback"}'
         return httpx.Response(200, json={"message": {"content": content, "thinking": "separate reasoning"}})
 
     def prepare(self):
@@ -65,6 +65,7 @@ class OllamaPreparationTests(unittest.TestCase):
                          ["/api/ps", "/api/generate", "/api/chat", "/api/chat", "/api/chat"])
         self.assertEqual(self.calls[1][1]["prompt"], "")
         self.assertEqual(self.calls[2][1]["format"], "json")
+        self.assertEqual(self.calls[3][1]["format"], "json")
         self.assertEqual(self.calls[3][1]["options"]["temperature"], 0.2)
         for _, body in self.calls[1:]:
             self.assertEqual(body["options"]["num_ctx"], OLLAMA_NUM_CTX)

@@ -17,9 +17,9 @@ class FakeEmbedded:
 
     def chat(self, messages, *, json_result):
         self.requests.append((messages, json_result))
-        if json_result:
+        if len(self.requests) == 1:
             return '<think>private reasoning</think>```json\n{"0":"first"}\n```'
-        return "second"
+        return '{"0":"second"}'
 
 
 class TranslationBackendTests(unittest.TestCase):

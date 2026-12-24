@@ -43,6 +43,7 @@ from app.renderer import (
     measure_source_layout,
     parse_text_color,
 )
+from app.translation.batching import compact_translation_batches
 from app.translation.llm import GemmaTranslator
 from app.translation.ollama import OLLAMA_NUM_CTX
 from app.translation_backends import (
@@ -75,20 +76,6 @@ def preparation_settings(config: AppConfig) -> tuple:
     return (backend, model_settings, config.embedded_memory_mode, config.use_gpu,
             config.ocr_compute, config.ocr_profile, config.detection_mode,
             config.fast_text_overlay, "일본어" in config.source_language)
-
-
-def compact_translation_batches(texts: list[str], max_chars: int = 400, max_blocks: int = 4):
-    """Keep page batches small enough for the compact context, preserving order."""
-    batch = []
-    count = 0
-    for text in texts:
-        if batch and (len(batch) >= max_blocks or count + len(text) > max_chars):
-            yield batch
-            batch, count = [], 0
-        batch.append(text)
-        count += len(text)
-    if batch:
-        yield batch
 
 
 def _elapsed_ms(start: float) -> float:
@@ -429,6 +416,10 @@ class TranslationPipeline:
             return [], 0.0
         start = time.perf_counter()
         texts = [block.text for block in blocks]
+
+        if isinstance(self.translator, GemmaTranslator):
+            limits = dict(max_chars=400, max_blocks=4) if self.low_vram else {}
+            return self.translator.translate_batch(texts, cancelled=cancelled, **limits), _elapsed_ms(start)
         if not self.low_vram:
             return self.translator.translate_batch(texts), _elapsed_ms(start)
         translated: list[str] = []

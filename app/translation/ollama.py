@@ -89,14 +89,20 @@ def _without_rejected_think(response: httpx.Response, body: dict) -> dict | None
     return None
 
 
-def request_chat(url: str, request_body: dict, api_key: str, *, timeout: float) -> str:
+def request_chat(
+    url: str, request_body: dict, api_key: str, *, timeout: float, cancelled: Callable[[], bool] = lambda: False,
+) -> str:
     """Return plain response content; the caller chooses fallback/error policy."""
     url = ollama_base_url(url)
     headers = authorization_headers(url, api_key)
     body = _generation_body(request_body)
     with _ollama_client(url, timeout=timeout) as client:
+        if cancelled():
+            return ""
         response = client.post(f"{url}/api/chat", json=body, headers=headers)
         if (retry := _without_rejected_think(response, body)) is not None:
+            if cancelled():
+                return ""
             response = client.post(f"{url}/api/chat", json=retry, headers=headers)
         response.raise_for_status()
         return response.json().get("message", {}).get("content", "")
