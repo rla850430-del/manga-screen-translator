@@ -5,9 +5,10 @@ from ctypes import wintypes
 from functools import lru_cache, partial
 
 import numpy as np
+import pywintypes
 import win32api
 import win32con
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QGuiApplication, QImage, QPainter, QPen, QPicture, QPixmap, QRawFont
 from PySide6.QtWidgets import QWidget
 
@@ -33,13 +34,51 @@ WS_EX_TRANSPARENT = 0x00000020
 
 
 def _screen_for_physical_point(px: int, py: int):
-    monitor = win32api.MonitorFromPoint((px, py), win32con.MONITOR_DEFAULTTONEAREST)
-    info = win32api.GetMonitorInfo(monitor)
-    for screen in QGuiApplication.screens():
-        if screen.name().casefold() == info["Device"].casefold():
-            return screen, info["Monitor"][:2]
-    screen = QGuiApplication.primaryScreen()
-    return screen, (screen.geometry().x(), screen.geometry().y()) if screen else (0, 0)
+    try:
+        monitor = win32api.MonitorFromPoint((px, py), win32con.MONITOR_DEFAULTTONEAREST)
+        bounds = win32api.GetMonitorInfo(monitor)["Monitor"]
+    except (pywintypes.error, OSError):
+        return None, (0, 0)
+    return _match_screen(monitor, bounds, QGuiApplication.screens()), bounds[:2]
+
+
+def _screen_handle(screen):
+    try:
+        return int(screen.nativeInterface().handle())
+    except (AttributeError, TypeError, ValueError, RuntimeError, OSError, pywintypes.error):
+        return None
+
+
+def _same_display(geo, dpr, bounds):
+    left, top, right, bottom = bounds
+    return ((geo.x(), geo.y()) == (left, top)
+            and abs(geo.width() * dpr - (right - left)) <= 2
+            and abs(geo.height() * dpr - (bottom - top)) <= 2)
+
+
+def _match_screen(monitor, bounds, screens):
+    candidates = []
+    for screen in screens:
+        if _screen_handle(screen) == int(monitor):
+            return screen
+        try:
+            if _same_display(screen.geometry(), screen.devicePixelRatio(), bounds) or len(screens) == 1:
+                candidates.append(screen)
+        except RuntimeError:
+            continue
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _monitor_bounds(screen, monitors, single_screen):
+    handle = _screen_handle(screen)
+    for monitor, _, bounds in monitors:
+        if handle == int(monitor):
+            return bounds
+    if single_screen and len(monitors) == 1:
+        return monitors[0][2]
+    geo, dpr = screen.geometry(), screen.devicePixelRatio()
+    candidates = {bounds for _, _, bounds in monitors if _same_display(geo, dpr, bounds)}
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def _logical_rect_for_physical(rect: Rect, screen, origin: tuple[int, int]) -> tuple[QRect, float]:
@@ -120,6 +159,8 @@ class TranslationOverlayWindow(QWidget):
         self._font_id = -1
         self._custom_font: QFont | None = None
         self._dpr: float = 1.0
+        self.screen_matched = False
+        self._retry_rect: Rect | None = None
         self._click_through: bool = True
         self._affinity_applied: bool = False
 
@@ -158,8 +199,19 @@ class TranslationOverlayWindow(QWidget):
         except Exception:
             pass
 
+    def show(self) -> None:
+        if not self.screen_matched and self._retry_rect is not None:
+            self.update_geometry_physical(self._retry_rect)
+        if self.screen_matched:
+            super().show()
+
     def update_geometry_physical(self, rect: Rect) -> bool:
         screen, origin = _screen_for_physical_point(rect.left + rect.width // 2, rect.top + rect.height // 2)
+        self.screen_matched = screen is not None
+        self._retry_rect = None if self.screen_matched else rect
+        if not self.screen_matched:
+            self.hide()
+            return False
         geometry, dpr = _logical_rect_for_physical(rect, screen, origin)
         visible = geometry.intersected(screen.geometry()) if screen is not None else geometry
         visible.translate(-geometry.x(), -geometry.y())
@@ -256,7 +308,9 @@ class TranslationOverlayWindow(QWidget):
         if self._expanded:
             self.toggle_expansion()
 
-    def clear_patch(self, *, reset_expansion: bool = False) -> None:
+    def clear_patch(self, *, reset_expansion: bool = False, forget_rect: bool = False) -> None:
+        if reset_expansion or forget_rect:
+            self._retry_rect = None
         if reset_expansion:
             self._expanded = False
         self._folded_patch = None
@@ -628,21 +682,115 @@ class RegionOutlineWindow(TranslationOverlayWindow):
         painter.drawRect(self.rect().adjusted(1, 1, -2, -2))
 
 
-class RegionSelectorOverlay(QWidget):
-    """Fullscreen drag-to-select overlay returning physical screen coordinates."""
+def _selection_rect(start, end) -> Rect:
+    x, y = start
+    u, v = end
+    return Rect(min(x, u), min(y, v), abs(u - x) + 1, abs(v - y) + 1)
 
-    region_selected = Signal(object)  # Rect | None
+
+class RegionSelectorOverlay(QObject):
+    region_selected = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
-        self._origin: QPoint | None = None
-        self._physical_origin: tuple[int, int] | None = None
-        self._current: QPoint | None = None
-        self._virtual_rect = QRect()
+        self._windows = []
+        self._finished = False
+        self.open_failed = False
+        self._start = None
+        self._cursor = None
 
-        for screen in QGuiApplication.screens():
-            self._virtual_rect = self._virtual_rect.united(screen.geometry())
+    def show(self) -> None:
+        if self._finished or self._windows:
+            return
+        app = QGuiApplication.instance()
+        try:
+            screens = app.screens()
+            self._cursor = physical_cursor_position()
+            monitors = win32api.EnumDisplayMonitors()
+            if not screens:
+                self._fail_open()
+                return
+            app.screenAdded.connect(self._finish)
+            app.screenRemoved.connect(self._finish)
+            matched = set()
+            for screen in screens:
+                bounds = _monitor_bounds(screen, monitors, len(screens) == 1)
+                if bounds is None:
+                    self._fail_open()
+                    return
+                screen.geometryChanged.connect(self._finish)
+                screen.logicalDotsPerInchChanged.connect(self._finish)
+                screen.physicalDotsPerInchChanged.connect(self._finish)
+                if bounds not in matched:
+                    matched.add(bounds)
+                    self._windows.append(_RegionSelectorWindow(self, screen, bounds))
+        except (OSError, pywintypes.error, RuntimeError):
+            self._fail_open()
+            return
+        for window in self._windows:
+            window.show()
 
+    def raise_(self) -> None:
+        for window in self._windows:
+            window.raise_()
+
+    def _fail_open(self) -> None:
+        self.open_failed = True
+        self._finish()
+
+    def _cursor_window(self):
+        return next((window for window in self._windows if window.has_cursor()), None)
+
+    def activateWindow(self) -> None:
+        if self._windows:
+            (self._cursor_window() or self._windows[0]).activateWindow()
+
+    def close(self) -> None:
+        self._finish(notify=False)
+
+    def _finish(self, *_args, result=None, notify=True) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        for window in self._windows:
+            window.close()
+            window.deleteLater()
+        self._windows.clear()
+        if notify:
+            self.region_selected.emit(result)
+
+    def _track(self, *, start=False, release=False) -> None:
+        if self._finished:
+            return
+        previous = self._cursor_window() if self._start is None else None
+        try:
+            self._cursor = physical_cursor_position()
+        except OSError:
+            self._finish()
+            return
+        if start:
+            self._start = self._cursor
+        if release and self._start is not None:
+            rect = _selection_rect(self._start, self._cursor)
+            self._finish(result=rect if min(rect.width, rect.height) >= 40 else None)
+            return
+        if self._start is None:
+            current = self._cursor_window()
+            if previous is not current:
+                for window in (previous, current):
+                    if window is not None:
+                        window.update()
+            return
+        for window in self._windows:
+            window.update()
+
+
+class _RegionSelectorWindow(QWidget):
+    def __init__(self, controller, screen, bounds) -> None:
+        super().__init__()
+        self.controller = controller
+        self.bounds = bounds
+        self.dpr = screen.devicePixelRatio()
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -650,75 +798,61 @@ class RegionSelectorOverlay(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setCursor(Qt.CursorShape.CrossCursor)
-        self.setGeometry(self._virtual_rect)
+        self.setMouseTracking(True)
+        self.setGeometry(screen.geometry())
+
+    def has_cursor(self):
+        x, y = self.controller._cursor
+        left, top, right, bottom = self.bounds
+        return left <= x < right and top <= y < bottom
+
+    def closeEvent(self, event) -> None:
+        self.controller._finish()
+        event.accept()
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:
-            self.region_selected.emit(None)
-            self.close()
+            self.controller._finish()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            try:
-                self._physical_origin = physical_cursor_position()
-            except OSError:
-                self.region_selected.emit(None)
-                self.close()
-                return
-            self._origin = event.position().toPoint()
-            self._current = self._origin
-            self.update()
+            self.controller._track(start=True)
         elif event.button() == Qt.MouseButton.RightButton:
-            self.region_selected.emit(None)
-            self.close()
+            self.controller._finish()
 
     def mouseMoveEvent(self, event) -> None:
-        if self._origin is not None:
-            self._current = event.position().toPoint()
-            self.update()
+        self.controller._track()
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._origin is not None:
-            end = event.position().toPoint()
-            sel = QRect(self._origin, end).normalized()
-            self.close()
-            if sel.width() < 40 or sel.height() < 40:
-                self.region_selected.emit(None)
-                return
-
-            if self._physical_origin is None:
-                self.region_selected.emit(None)
-                return
-            x1, y1 = self._physical_origin
-            try:
-                x2, y2 = physical_cursor_position()
-            except OSError:
-                self.region_selected.emit(None)
-                return
-            rect = Rect(min(x1, x2), min(y1, y2), abs(x2 - x1) + 1, abs(y2 - y1) + 1)
-            self.region_selected.emit(rect)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.controller._track(release=True)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(0, 0, 0, 110))
-        if self._origin is not None and self._current is not None:
-            sel = QRect(self._origin, self._current).normalized()
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-            painter.fillRect(sel, Qt.GlobalColor.transparent)
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-            pen = QPen(QColor(80, 210, 255), 2)
-            painter.setPen(pen)
-            painter.drawRect(sel)
+        painter.setPen(QColor(255, 255, 255))
+        if self.controller._start is None:
+            if self.has_cursor():
+                painter.drawText(40, 50, "번역할 화면 영역을 마우스로 드래그하세요 (ESC 또는 우클릭: 취소)")
+            return
+
+        rect = _selection_rect(self.controller._start, self.controller._cursor)
+        left, top, right, bottom = self.bounds
+        if rect.right <= left or rect.bottom <= top or rect.left >= right or rect.top >= bottom:
+            return
+        # Clip the original outline, so monitor seams never become selection edges.
+        sel = QRectF((rect.left - left) / self.dpr, (rect.top - top) / self.dpr,
+                     rect.width / self.dpr, rect.height / self.dpr)
+        painter.setClipRect(QRectF(0, 0, (right - left) / self.dpr, (bottom - top) / self.dpr))
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        painter.fillRect(sel, Qt.GlobalColor.transparent)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        painter.setPen(QPen(QColor(80, 210, 255), 2))
+        painter.drawRect(sel)
+        if self.has_cursor():
+            text = f"{rect.width} x {rect.height} (드래그 후 놓으면 시작 / ESC 취소)"
+            metrics = painter.fontMetrics()
+            x = max(0, min(round(sel.left()) + 6, self.width() - metrics.horizontalAdvance(text)))
+            y = max(20, min(round(sel.top()) - 8, self.height() - metrics.descent()))
             painter.setPen(QColor(255, 255, 255))
-            painter.drawText(
-                sel.left() + 6,
-                max(20, sel.top() - 8),
-                f"{sel.width()} x {sel.height()} (드래그 후 놓으면 시작 / ESC 취소)",
-            )
-        else:
-            painter.setPen(QColor(255, 255, 255))
-            painter.drawText(
-                40,
-                50,
-                "번역할 화면 영역을 마우스로 드래그하세요 (ESC 또는 우클릭: 취소)",
-            )
+            painter.drawText(x, y, text)

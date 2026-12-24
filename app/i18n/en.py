@@ -195,6 +195,7 @@ MESSAGES = {
     '키 저장됨 · 변경할 때 새 키 입력': 'Key saved. Enter a new key to replace it.',
     'Cloud 번역 인증 성공': 'Cloud translation authorized',
     'Ollama 연결됨': 'Ollama connected',
+    '화면 정보를 읽지 못해 영역 선택을 열지 못했습니다. 다시 시도하세요.': 'Could not read display information to open region selection. Please try again.',
     '새 감시 영역을 선택하세요.': 'Select a new region to watch.',
     '내장 번역 엔진을 찾을 수 없습니다. 배포 ZIP 전체를 풀어 주세요.': 'Local engine not found. Extract all files from the ZIP.',
     '준비된 모델을 선택하거나 모델 다운로드를 눌러 주세요.': 'Select an available model or download one.',

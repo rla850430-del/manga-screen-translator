@@ -20,6 +20,7 @@ class WindowMonitoringMixin:
 
     _overlay_frame_event = None
     _restart_after_monitoring = False
+    _retry_outline = False
 
     def _on_watch_mode_toggled(self, _button, checked: bool) -> None:
         if checked:
@@ -41,10 +42,13 @@ class WindowMonitoringMixin:
         show_outline = (rect is not None and self.chk_watch_region.isChecked()
                         and self.chk_show_overlay.isChecked() and self._selector is None)
         self.chk_region_outline.setEnabled(rect is not None and self.chk_watch_region.isChecked())
+        self._retry_outline = False
         if show_outline and self.chk_region_outline.isChecked():
             self.region_outline.update_geometry_physical(rect)
-            self.region_outline.raise_()
-            self.region_outline.show()
+            self._retry_outline = not self.region_outline.screen_matched
+            if self.region_outline.screen_matched:
+                self.region_outline.raise_()
+                self.region_outline.show()
         else:
             self.region_outline.hide()
 
@@ -66,16 +70,20 @@ class WindowMonitoringMixin:
         self._selector = RegionSelectorOverlay()
         self._selector.region_selected.connect(self._on_region_selected)
         self._sync_region_outline()
-        self._selector.show()
-        self._selector.raise_()
-        self._selector.activateWindow()
+        selector = self._selector
+        selector.show()
+        selector.raise_()
+        selector.activateWindow()
 
     def _on_region_selected(self, rect: Rect | None) -> None:
+        open_failed = self._selector is not None and self._selector.open_failed
         if self._selector is not None:
             self._selector.close()
             self._selector.deleteLater()
             self._selector = None
         if rect is None:
+            if open_failed:
+                self.lbl_status.setText(self._tr("화면 정보를 읽지 못해 영역 선택을 열지 못했습니다. 다시 시도하세요."))
             self._sync_region_outline()
             return
         target_changed = self._watched_hwnd is not None or rect != self._selected_region
@@ -302,9 +310,11 @@ class WindowMonitoringMixin:
     def _on_rect_updated(self, rect: Rect | None) -> None:
         if rect is None or not self._target_is_active(rect):
             self._overlay_frame_event = None
-            self.overlay.clear_patch()
+            self.overlay.clear_patch(forget_rect=rect is None)
             self.overlay.hide()
             return
+        if self._selected_region is not None:
+            self._sync_region_outline()
         if self.overlay.update_geometry_physical(rect):
             self._refresh_overlay_reference()
         if self.chk_show_overlay.isChecked() and not self.overlay.isVisible():
@@ -323,6 +333,8 @@ class WindowMonitoringMixin:
         if (not self.chk_show_overlay.isChecked() and not self.config.background_translation) or (cancelled is not None and cancelled.is_set()):
             return
         display_started = time.perf_counter()
+        if self._retry_outline:
+            self._sync_region_outline()
         if result.text_overlay:
             self.overlay.set_text(
                 rect, result.blocks, auto=self.config.auto_font_size,
@@ -333,6 +345,7 @@ class WindowMonitoringMixin:
             )
         elif result.patch is None:
             self.overlay.clear_patch()
+            self.overlay.update_geometry_physical(rect)
         else:
             self.overlay.set_patch(rect, result.patch, source_frame=source_frame)
         self._overlay_frame_event = cancelled
