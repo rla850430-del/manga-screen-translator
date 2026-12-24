@@ -47,6 +47,36 @@ main.py
 
 UI는 감시 워커를 소유하고, 무거운 OCR 및 번역은 워커의 파이프라인에서 수행합니다. 화면 변경 시 취소 신호를 전달하여 이미 처리 중인 이전 프레임 결과가 새 화면에 표시되지 않도록 합니다. 실행 중인 모델이나 서버의 수명을 적절히 관리해야 합니다.
 
+### 용어 기준
+
+헷갈리기 쉬운 말만 둡니다. 문서, 작업 기록, 리뷰에서는 아래 이름을 사용합니다. 화면 문구에 이미 쓰는 말이 있으면 그 말을 따릅니다.
+
+| # | 부르는 말 | 코드 이름 | 뜻 | 피할 말 |
+|---|---|---|---|---|
+| 1 | 감시 대상 | `MonitorWorker._target_hwnd` / `_target_rect` (`app/worker.py`) | 번역하려고 계속 지켜보는 창 또는 화면 영역 | 캡처 대상 |
+| 2 | 감시 영역 | `Rect` (`app/capture.py`), `configure_region` | 감시 대상 중 사용자가 드래그로 지정한 사각형. 물리 좌표 | 번역 영역, 캡처 영역 |
+| 3 | 영역 선택 막 | `RegionSelectorOverlay`(관리), `_RegionSelectorWindow`(모니터별 창) (`app/overlay.py`) | 감시 영역을 드래그할 때 화면을 덮는 막 | 선택용 막, 그냥 "막" |
+| 4 | 감시 테두리 | `RegionOutlineWindow` (`app/overlay.py`) | 감시 영역을 표시하는 선 | 그냥 "테두리"(글자 외곽선과 헷갈림) |
+| 5 | 번역 오버레이 | `TranslationOverlayWindow` (`app/overlay.py`) | 번역 결과를 화면 위에 띄우는 투명 창 | 번역 창 |
+| 6 | 번역 패치 | `OverlayPatch` (`app/renderer.py`) | 번역 오버레이에 올릴 그림 조각과 위치 | 그냥 "패치"(증분 업데이트와 헷갈림) |
+| 7 | 프레임 | `frame`, `process_frame` | 감시 대상을 한 번 캡처한 이미지 | 화면 |
+| 8 | 감지 블록 | `DetectedBlock` (`app/ocr/common.py`) | 원문 글자가 있는 영역 하나. 말풍선이 아닐 수도 있음 | 말풍선, 박스 |
+| 9 | 번역 블록 | `RenderedBlock` (`app/renderer.py`) | 감지 블록에 번역문과 그리기 정보를 더한 것 | 감지 블록과 섞어 쓰기 |
+| 10 | 감지기 / 인식기 | `ComicDetector` / `ComicRecognizer`, `ScreenRecognizer` (`app/ocr/interfaces.py`) | 글자 위치를 찾는 것 / 글자를 읽는 것. 일반 화면 인식기(`ScreenRecognizer`)는 둘 다 한다 | 둘을 구분해야 할 때의 "OCR" |
+| 11 | 배경 복원 | `BackgroundRestorer` (`app/ocr/interfaces.py`) | 원문 글자를 지우고 배경을 메우는 것 | 없음(기술 설명에서는 "인페인팅"도 가능) |
+| 12 | 번역 엔진 | `TranslationBackend` (`app/translation_backends.py`) | 번역을 맡는 교체 가능한 부품 | 없음(기술 설명에서는 "번역 백엔드"도 가능) |
+| 13 | 내장 엔진 | `EmbeddedEngine` (`app/embedded_engine.py`) | 앱이 직접 띄우는 llama.cpp 서버를 관리하는 부품. 내장 모델로 번역할 때 쓴다 | 로컬 엔진(Ollama와 헷갈림) |
+| 14 | 인식 모드 | `detection_mode` (`app/config.py`), `DETECTION_MODES` (`app/languages.py`) | 만화 세로쓰기 / 만화 가로쓰기 / 일반 화면 / 자동 중 선택 | 화면 모드, 감지 모드 |
+| 15 | 글자 배치 | `layout_horizontal_text` 등 (`app/renderer.py`) | 번역문의 글자 크기·줄바꿈·위치를 정하는 것 | 식자. "레이아웃"은 UI 배치와 헷갈리지 않을 때만 |
+| 16 | 물리 좌표 / 논리 좌표 | `Rect` / `QRect` | 실제 화면 픽셀 / 배율을 적용한 Qt 좌표. 오버레이를 놓을 때 `_logical_rect_for_physical` (`app/overlay.py`)로 바꾼다 | 단위 없이 "좌표" |
+
+새 이름을 지을 때:
+
+1. 새 함수를 만들기 전에 같은 일을 하는 함수가 있는지 먼저 검색한다.
+2. 표에 있는 개념은 표의 코드 이름에 든 핵심 단어를 우선 쓴다(예: 감시 영역 = `region`).
+3. 이미 있는 이름은 이 표에 맞추려고 바꾸지 않는다. 저장된 설정 값도 마찬가지다.
+4. 새 핵심 개념이 생기거나 코드 이름이 바뀌면, 그 변경을 구현한 사람이 표도 같은 변경에서 고친다.
+
 ## 3. OCR 및 배경 복원 교체 방법
 
 | 모듈 (`app/ocr/`) | 역할 |
