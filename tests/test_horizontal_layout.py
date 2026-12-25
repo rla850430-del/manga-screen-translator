@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from statistics import median
 from time import perf_counter
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -18,7 +18,8 @@ from app.config import AppConfig
 from app.ocr.common import DetectedBlock
 from app.ocr.filtering import FrameOCRFilter
 from app.overlay import TranslationOverlayWindow, _qt_ink_box, _qt_line_width
-from app.pipeline import PipelineResult, TranslationPipeline
+from app.languages import AUTO_DETECTION_MODE
+from app.pipeline import COMIC_VERTICAL_MODE, DOCUMENT_MODE, PipelineResult, TranslationPipeline
 from app.worker import MonitorWorker
 from app.renderer import (
     MIN_LOGICAL_FONT_SIZE,
@@ -37,6 +38,7 @@ from app.renderer import (
     _wrap_text_measured,
     _wrap_text_verified,
     build_overlay_patch,
+    can_skip_outline,
     layout_horizontal_text,
     measure_source_layout,
 )
@@ -810,6 +812,297 @@ class HorizontalLayoutTests(unittest.TestCase):
         ):
             pipeline.process_frame(frame, dpr=2.0)
         self.assertEqual(seen_dprs, [2.0])
+
+    def test_masked_fast_alignment_uses_rows_only_for_text_overlay(self):
+        config = AppConfig(embedded_local=False)
+        pipeline = TranslationPipeline(config, translation_factory=lambda _: (Mock(), None))
+        self.addCleanup(pipeline.close)
+        for centered in (False, True):
+            mask = np.zeros((60, 240), np.uint8)
+            lines = []
+            for y, width in ((5, 200), (25, 120)):
+                x = (240 - width) // 2 if centered else 20
+                split = x + width * 7 // 10
+                for a, b in ((x, split), (split + 10, x + width)):
+                    lines.append(_quad(a, y, b, y + 14))
+                    mask[y + 2:y + 12, a:b] = 255
+            box = (20, 5, 220, 39)
+            block = DetectedBlock(box, lines, False, (0, 0, 0), (255, 255, 255), "sample")
+            for fast in (True, False):
+                config.fast_text_overlay = fast
+                rendered = pipeline._rendered_block(block, "sample", custom_color=None,
+                                                    source_mask=mask, comic_mode=False)
+                self.assertEqual(rendered.match_source_width, fast)
+                if fast:
+                    self.assertEqual(rendered.source_layout.left_aligned, not centered)
+                else:
+                    self.assertEqual(rendered.source_layout, measure_source_layout(mask, box, lines, False, True))
+                    self.assertFalse(rendered.source_layout.left_aligned)
+
+    def test_masked_fast_width_fits_without_changing_image_size(self):
+        mask = np.zeros((40, 500), np.uint8)
+        mask[2:12, :475] = mask[16:26, :475] = 255
+        box = (0, 0, 490, 28)
+        lines = [_quad(0, y, 475, y + 14) for y in (0, 14)]
+        source = measure_source_layout(mask, box, lines, False, True, align_rows=True)
+        # Fixed measurements keep this regression independent of installed fonts.
+        def width(size, text):
+            return (374 + 36 * (size - 10)) * len(text) / 68
+
+        for reference, expected in (("", 10), ("x" * 136, 12)):
+            result = layout_horizontal_text(
+                "x" * 68, box, auto=True, min_size=10, max_size=24,
+                source=source, width_reference=reference, widen_horizontal=False,
+                horizontal_alignment="left", fallback_start_size=14,
+                stroke_for_size=lambda size: 0, measure_ink_height=lambda size, text: size,
+                measure_advance=width,
+                measure_line=lambda size, text, stroke: (0, 0, round(width(size, text)), size),
+            )
+            self.assertEqual(result.font_size, expected)
+            self.assertFalse(result.truncated)
+
+    def test_restored_outline_checks_entire_display_and_draws_measured_stroke(self):
+        white = (255,) * 3
+        blue = (20, 103, 192)
+        frame = np.full((50, 160, 3), 255, np.uint8)
+        for case in ("flat", "edge", "picture", "pattern", "gradient", "custom", "low", "overflow"):
+            with self.subTest(case=case):
+                frame.fill(255)
+                if case == "edge":
+                    frame[10:40, 149] = 0
+                elif case == "picture":
+                    frame[20:23, 20:23] = 0
+                elif case == "pattern":
+                    frame[:, ::2] = 110
+                elif case == "gradient":
+                    frame[:] = np.arange(160)[None, :, None]
+                block = RenderedBlock(
+                    (60, 10, 90, 40), "src", "긴 글입니다 " * 100, False,
+                    (180,) * 3 if case == "low" else blue, white, preserve_color=True,
+                    custom_color=blue if case == "custom" else None,
+                    widen_horizontal=True, display_bounds=(10, 10, 150, 40),
+                )
+                expected = int(case != "flat")
+                with (patch("app.renderer._horizontal_ink_box", wraps=_horizontal_ink_box) as measured,
+                      patch.object(ImageDraw.ImageDraw, "text", autospec=True) as drawn):
+                    build_overlay_patch(frame, None, [block], FONT_PATH, max_font_size=10,
+                                        allow_overflow=case == "overflow")
+                self.assertTrue(block.truncated)
+                self.assertEqual({c.args[2] for c in measured.call_args_list}, {expected})
+                self.assertEqual({c.kwargs["stroke_width"] for c in drawn.call_args_list}, {expected})
+                self.assertTrue(drawn.call_args.args[2].endswith("…"))
+        for width in (0, 3):
+            self.assertFalse(can_skip_outline(blue, restored=frame[:3, :width]))
+        self.assertTrue(can_skip_outline((135,) * 3, background=white))
+        self.assertFalse(can_skip_outline((136,) * 3, background=white))
+
+    def test_restored_bgr_contrast_boundary(self):
+        # BGR gray is 120 (119 with channels reversed).
+        restored = np.full((4, 4, 3), (116, 119, 123), np.uint8)
+        self.assertTrue(can_skip_outline((0,) * 3, restored=restored))
+        self.assertFalse(can_skip_outline((0,) * 3, restored=restored[:, :, ::-1].copy()))
+
+    def test_outline_decision_excludes_vertical_overflow_and_expanded_text(self):
+        frame = np.full((120, 250, 3), 255, np.uint8)
+        for mode in ("vertical", "overflow", "expanded"):
+            block = RenderedBlock((10, 10, 80, 60), "src", "가나다", mode == "vertical",
+                                  (20, 103, 192), (255,) * 3, preserve_color=True)
+            with patch("app.renderer.can_skip_outline") as decision:
+                build_overlay_patch(frame, None, [block], FONT_PATH,
+                                    allow_overflow=mode == "overflow",
+                                    expanded_indices=(0,) if mode == "expanded" else ())
+                decision.assert_not_called()
+
+    def test_fast_preserved_color_uses_painted_bounds_and_source_pitch(self):
+        window = TranslationOverlayWindow()
+        self.addCleanup(window.close)
+        frame = np.full((60, 500, 3), 255, np.uint8)
+        blue = (20, 103, 192)
+        for count, case in ((1, "flat"), (2, "flat"), (3, "flat"),
+                            (1, "wide"), (1, "custom"), (1, "low"),
+                            (2, "custom"), (3, "custom"), (1, "overflow")):
+            with self.subTest(count=count, case=case):
+                mask = np.zeros(frame.shape[:2], np.uint8)
+                rows = []
+                for y in range(0, 14 * count, 14):
+                    mask[y + 2:y + 12, :475] = 255
+                    rows.append(_quad(0, y, 475, y + 14))
+                box = (0, 0, 475, 14 * count)
+                source = measure_source_layout(mask, box, rows, False, True, align_rows=True)
+                block = RenderedBlock(
+                    box, "x" * (50 * count), "\n".join(["가나다 ag"] * count), False,
+                    (180,) * 3 if case == "low" else blue, (255,) * 3,
+                    source_layout=source, match_source_width=True, preserve_color=True,
+                    custom_color=blue if case == "custom" else None, horizontal_alignment="left",
+                    widen_horizontal=case == "overflow",
+                    display_bounds=(0, 0, 500, 14) if case == "wide" else None,
+                )
+                results = []
+
+                def capture(*args, **kwargs):
+                    results.append(layout_horizontal_text(*args, **kwargs))
+                    return results[-1]
+
+                original_draw = QPainter.drawText
+                draws = []
+
+                def record_draw(painter, *args):
+                    draws.append(args[:2])
+                    return original_draw(painter, *args)
+
+                with (patch("app.overlay.layout_horizontal_text", capture),
+                      patch.object(QPainter, "drawText", record_draw)):
+                    window.set_text(Rect(0, 0, 500, 60), [block], auto=True, minimum=10,
+                                    maximum=24, font_path=FONT_PATH, source_frame=frame,
+                                    allow_overflow=case == "overflow")
+                    window.translated_frame()
+                layout = results[-1]
+                self.assertEqual(layout.stroke, int(case != "flat"))
+                self.assertEqual(len(draws), sum(len(r.lines) * (1 + 4 * r.stroke) for r in results))
+                if case == "flat":
+                    self.assertEqual(layout.font_size, 12)
+                if case in ("flat", "custom"):
+                    self.assertFalse(layout.truncated)
+                    self.assertEqual(len(layout.lines), count)
+                    bottom = 0
+                    for line in layout.lines:
+                        self.assertGreaterEqual(line.x, 0)
+                        self.assertLessEqual(line.x + line.ink_box[2] - line.ink_box[0], box[2])
+                        self.assertLessEqual(line.x, 1)
+                        self.assertGreaterEqual(line.y, bottom)
+                        bottom = line.y + line.ink_box[3] - line.ink_box[1]
+                    self.assertLessEqual(bottom, box[3])
+
+    def test_similar_masked_rows_keep_qt_size(self):
+        def metrics(size):
+            font = QFont(self.qt_font)
+            font.setPixelSize(size)
+            return QFontMetrics(font)
+
+        def ink_height(size, text):
+            bounds = _qt_ink_box(metrics(size), text, 0)
+            return bounds[3] - bounds[1]
+
+        for screen in range(36):
+            mask = np.zeros((60, 500), np.uint8)
+            sizes = []
+            for index in range(4):
+                y = 14 * index
+                width = 475 + (screen + index) % 5 - 2
+                mask[y + 2:y + 12, :width] = 255
+                box = (0, y, width, y + 14)
+                source = measure_source_layout(mask, box, [_quad(*box)], False, True, align_rows=True)
+                text = ("0123456789 " * 5) + f"{screen:02}{index:02}456789 ag"
+                layout = layout_horizontal_text(
+                    text, box, auto=True, min_size=10, max_size=24,
+                    source=source, width_reference=text, widen_horizontal=False,
+                    horizontal_alignment="left", fallback_start_size=14,
+                    stroke_for_size=lambda size: 0, measure_ink_height=ink_height,
+                    measure_advance=lambda size, line: _qt_line_width(metrics(size), line),
+                    measure_line=lambda size, line, stroke: _qt_ink_box(metrics(size), line, stroke),
+                )
+                sizes.append(layout.font_size)
+            self.assertEqual(sizes, [12] * 4)
+
+        # Exercise actual enlargement with both one and multiple source rows.
+        for count, padding, pitch in ((1, 0, 14), (1, 2, 14), (2, 1, 14), (3, 2, 28)):
+            mask = np.zeros((100, 500), np.uint8)
+            lines = []
+            for row in range(count):
+                y = 2 + row * pitch
+                mask[y:y + 10, :475] = 255
+                lines.append(_quad(0, y - padding, 475 + padding, y + 10 + padding))
+            box = (0, 0, 490, y + 12)
+            source = measure_source_layout(mask, box, lines, False, True, align_rows=True)
+            sizes = []
+            for reference in ("", "x" * (50 * count)):
+                layout = layout_horizontal_text(
+                    "\uac00\ub098\ub2e4 " * (8 * count), box, auto=True, min_size=10, max_size=24,
+                    source=source, width_reference=reference, widen_horizontal=False,
+                    horizontal_alignment="left", fallback_start_size=14,
+                    stroke_for_size=lambda size: 0, measure_ink_height=ink_height,
+                    measure_advance=lambda size, line: _qt_line_width(metrics(size), line),
+                    measure_line=lambda size, line, stroke: _qt_ink_box(metrics(size), line, stroke),
+                )
+                sizes.append(layout.font_size)
+            self.assertLess(sizes[0], sizes[1])
+            self.assertEqual(sizes[1], 12)
+
+    def test_frame_source_mask_by_overlay_and_resolved_mode(self):
+        frame = np.zeros((80, 160, 3), dtype=np.uint8)
+        mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        mask[24:36, 25:115] = 255
+        mask[0, 0] = 255
+        box = (20, 20, 120, 40)
+        block = DetectedBlock(box, [_quad(*box)], False, (0, 0, 0), (255, 255, 255), "hello")
+        config = AppConfig(embedded_local=False, fast_text_overlay=True)
+        pipeline = TranslationPipeline(config, translation_factory=lambda _: (Mock(), None))
+        self.addCleanup(pipeline.close)
+        pipeline.inpainter = Mock()
+        pipeline.inpainter.inpaint.side_effect = lambda image, m, **kw: (image, m)
+
+        def render_block(mode, document, source_mask, fast=True):
+            config.detection_mode = mode
+            config.fast_text_overlay = fast
+            recognize = "_recognize_screen" if document else "_recognize_comic"
+            with (
+                patch("app.pipeline.choose_document_mode", return_value=Mock(document=document)),
+                patch.object(pipeline, "ensure_loaded"),
+                patch.object(pipeline, recognize, return_value=(source_mask, [block], FrameOCRFilter([block]))),
+                patch.object(pipeline, "_translate", return_value=(["world"], 0.0)),
+                patch("app.pipeline.build_overlay_patch") as build,
+            ):
+                result = pipeline.process_frame(frame)
+                self.assertEqual(result.text_overlay, fast)
+                if not fast:
+                    expected = mask.copy()
+                    expected[0, 0] = 0
+                    np.testing.assert_array_equal(build.call_args.kwargs["text_mask"], expected)
+                return result.blocks[0]
+
+        def run(mode, document, source_mask, fast=True):
+            return render_block(mode, document, source_mask, fast).source_layout
+
+        measured = run(DOCUMENT_MODE, True, mask)
+        self.assertEqual(measured.rows[0].median_ink_height, 12)
+        self.assertEqual(measured.bounds, (25, 24, 115, 36))
+        self.assertEqual(run(AUTO_DETECTION_MODE, True, mask), measured)
+        self.assertEqual(run(DOCUMENT_MODE, True, mask, fast=False), measured)
+        for mode, document, candidate in (
+            (DOCUMENT_MODE, True, None),
+            (DOCUMENT_MODE, True, mask[:-1]),
+            (COMIC_VERTICAL_MODE, False, mask),
+            (AUTO_DETECTION_MODE, False, mask),
+        ):
+            with self.subTest(mode=mode, missing=candidate is None):
+                expected = measure_source_layout(None, box, block.lines, False, prefer_left=document)
+                self.assertEqual(run(mode, document, candidate), expected)
+
+        frame = np.zeros((160, 80, 3), dtype=np.uint8)
+        mask = mask.T.copy()
+        box = (20, 20, 40, 120)
+        block = DetectedBlock(box, [_quad(*box)], True, (0, 0, 0), (255, 255, 255), "hello")
+        config.force_horizontal_translation = True
+        measured = run(DOCUMENT_MODE, True, mask)
+        self.assertEqual(measured.glyph_size, 12)
+        self.assertEqual(measured, run(DOCUMENT_MODE, True, mask, fast=False))
+
+        config.force_horizontal_translation = False
+        window = TranslationOverlayWindow()
+        self.addCleanup(window.close)
+
+        def vertical_frame(source_mask):
+            rendered = render_block(DOCUMENT_MODE, True, source_mask)
+            self.assertTrue(rendered.vertical)
+            window.set_text(
+                Rect(0, 0, 80, 160), [rendered], auto=True, minimum=10, maximum=24,
+                font_path=FONT_PATH, source_frame=frame,
+            )
+            return window.translated_frame().copy()
+
+        masked = vertical_frame(mask)
+        self.assertTrue(masked.any())
+        np.testing.assert_array_equal(masked, vertical_frame(None))
 
     def test_qt_horizontal_preserves_a_word_in_a_box_with_room(self):
         text = "안녕 가나다라"

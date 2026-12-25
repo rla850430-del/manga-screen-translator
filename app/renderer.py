@@ -85,6 +85,7 @@ class RenderedBlock:
     vertical_rtl: bool = False
     truncated: bool = False
     full_translated_text: str | None = None
+    match_source_width: bool = False
 
 
 def _place_expanded_text(anchor, width, height, visible, occupied):
@@ -382,6 +383,7 @@ def measure_source_layout(
     vertical: bool,
     prefer_left: bool,
     frame_size: tuple[int, int] | None = None,
+    *, align_rows: bool = False,
 ) -> SourceLayout:
     if mask is not None:
         frame_h, frame_w = mask.shape[:2]
@@ -439,15 +441,21 @@ def measure_source_layout(
     left, top, right, bottom = np.asarray(bounds).T
     size = float(np.median(thicknesses))
     left_aligned = not vertical and prefer_left
-    if not vertical and len(bounds) > 1:
+    ink_bounds = (int(left.min()), int(top.min()), int(right.max()), int(bottom.max()))
+    if align_rows and rows:
+        # Use the same geometry and tolerance as the maskless path.
+        left, _, right, _ = np.asarray([row.bounds for row in rows]).T
+        tolerance = np.median([row.bounds[3] - row.bounds[1] for row in rows]) * 0.2
+    else:
+        tolerance = size * 0.2
+    if not vertical and len(left) > 1:
         centers = (left + right) / 2
-        if np.ptp(left) + size * 0.2 < np.ptp(centers):
+        if np.ptp(left) + tolerance < np.ptp(centers):
             left_aligned = True
-        elif np.ptp(centers) + size * 0.2 < np.ptp(left):
+        elif np.ptp(centers) + tolerance < np.ptp(left):
             left_aligned = False
 
-    return SourceLayout((int(left.min()), int(top.min()), int(right.max()), int(bottom.max())),
-                        size, left_aligned, rows, pitch)
+    return SourceLayout(ink_bounds, size, left_aligned, rows, pitch)
 
 
 def _resolve_font_path(preferred: str, target_language: str = "한국어", *, override: str = "") -> str:
@@ -1310,6 +1318,7 @@ def layout_horizontal_text(
     display_text: Callable[[int, str], str] = lambda _size, text: text,
     measure_width: Callable[[int, str, int], float] | None = None,
     measure_unit_advance: Callable[[int, str], float] | None = None,
+    width_reference: str = "",
 ) -> HorizontalTextLayout:
     """Place horizontal text inside a fixed box following the stage-2 layout policy."""
     text = text.strip()
@@ -1335,7 +1344,27 @@ def layout_horizontal_text(
     source_pitch = None if (source is None or widen_horizontal) else source.median_row_pitch
     cy = (source.bounds[1] + source.bounds[3]) / 2 if source is not None else (y1 + y2) / 2
 
+    ink_start = start_size
+    if auto and width_reference and source_rows:
+        # Compare the same source string in both fonts, so a shorter
+        # translation alone cannot cause enlargement.
+        widths = [row.bounds[2] - row.bounds[0] for row in source_rows]
+        # Bound growth by source ink, independent of OCR padding and row pitch.
+        height_limit = round(1.2 * target_ink)
+        wrap_width = min(box_w, max(widths))
+        reference = " ".join(width_reference.splitlines()).strip()
+        if reference and len(reference) <= sum(widths):
+            for candidate in range(ink_start + 1, int(height_limit) + 1):
+                if measure_advance(candidate, reference) > sum(widths):
+                    break
+                start_size = candidate
+
     def fit(boxes, size):
+        if size > ink_start:
+            if len(boxes) > len(widths):
+                return None
+            if any(b[2] - b[0] > wrap_width or b[3] - b[1] > height_limit for b in boxes):
+                return None
         if any(b[2] - b[0] > box_w for b in boxes):
             return None
         heights = [b[3] - b[1] for b in boxes]
@@ -1385,17 +1414,18 @@ def layout_horizontal_text(
             return truncate_visible_prefix()
 
     def fit_at_size(size):
+        line_width = wrap_width if size > ink_start else box_w
         stroke = stroke_for_size(size)
         value = display_text(size, text)
         attempts = ((False, False), (True, False), (True, True)) if size == floor else ((False, False),)
         preferred = None
         for split_words, compact in attempts:
-            lines = _wrap_text_measured(value, lambda line: measure_width(size, line, stroke), box_w,
+            lines = _wrap_text_measured(value, lambda line: measure_width(size, line, stroke), line_width,
                                         split_words=split_words, compact=compact,
                                         require_whole_words=size > floor, fits_at_floor=fits_at_floor,
                                         candidate_advance=(lambda unit: measure_unit_advance(size, unit))
                                         if use_prefix else None,
-                                        candidate_width=box_w - 2 * stroke + 1)
+                                        candidate_width=line_width - 2 * stroke + 1)
             if lines is None:
                 break
             boxes = []
@@ -1495,6 +1525,27 @@ def parse_text_color(value: str) -> tuple[int, int, int] | None:
         return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
     except ValueError:
         return None
+
+
+def _brightness(rgb):
+    return (299 * int(rgb[0]) + 587 * int(rgb[1]) + 114 * int(rgb[2])) / 1000
+
+
+def can_skip_outline(color, *, background=None, restored=None):
+    """Require contrast even at the least favorable end of the brightness range."""
+    if restored is not None:
+        if restored.size < 16 * 3:
+            return False
+        # Full range also bounds P90-P10 and catches even a one-pixel border.
+        low, high, _, _ = cv2.minMaxLoc(cv2.cvtColor(restored, cv2.COLOR_BGR2GRAY))
+        if high - low > 24:
+            return False
+    elif background is not None:
+        low = high = _brightness(background)
+    else:
+        return False
+    ink = _brightness(color)
+    return low - ink >= 120 or ink - high >= 120
 
 
 def contrast_outline(color: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -1725,6 +1776,11 @@ def build_overlay_patch(
                 cur_y += by2 - by1 + gap
             continue
 
+        omit_outline = (
+            blk.custom_color is None and not allow_overflow
+            and x1 < x2 and y1 < y2
+            and can_skip_outline(fg_color, restored=inpainted_bgr[y1:y2, x1:x2])
+        )
         hlayout = layout_horizontal_text(
             blk.translated_text,
             (x1, y1, x2, y2),
@@ -1736,7 +1792,7 @@ def build_overlay_patch(
             widen_horizontal=blk.widen_horizontal,
             horizontal_alignment=blk.horizontal_alignment,
             fallback_start_size=scaled_max_font,
-            stroke_for_size=lambda sz: min(3, sz // 9),
+            stroke_for_size=lambda sz: 0 if omit_outline else min(3, sz // 9),
             measure_ink_height=lambda sz, sample: (
                 (lambda b: b[3] - b[1])(_ink_box(_get_font(sz), sample, 0))
             ),

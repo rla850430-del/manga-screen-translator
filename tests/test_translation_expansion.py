@@ -12,8 +12,10 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 from PySide6.QtCore import QRect
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QApplication, QCheckBox
 
+from app import renderer as reference
 from app.capture import Rect
 from app.config import AppConfig
 from app.overlay import TranslationOverlayWindow
@@ -235,7 +237,9 @@ class TranslationExpansionTests(unittest.TestCase):
                                              maximum=16, font_path=self.font, source_frame=self.frame,
                                              allow_overflow=allow_overflow)
                     else:
-                        self.show_frame(backend, deepcopy(blocks))
+                        # Keep the original pixel comparison with the legacy stroke.
+                        with patch("app.renderer.can_skip_outline", return_value=False):
+                            self.show_frame(backend, deepcopy(blocks))
                     old_blocks = [renderer.RenderedBlock(
                         b.xyxy, b.source_text, b.translated_text, b.vertical, b.fg_rgb, b.bg_rgb,
                     ) for b in blocks]
@@ -251,6 +255,30 @@ class TranslationExpansionTests(unittest.TestCase):
                         baseline.set_patch(self.rect, old_patch, source_frame=self.frame)
                     np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
 
+    def test_folded_patch_matches_zero_horizontal_stroke(self):
+        baseline = TranslationOverlayWindow()
+        self.addCleanup(baseline.close)
+        blocks = [
+            self.block((5, 5, 42, 20), "Long horizontal translation"),
+            self.block((100, 50, 120, 75), "VERTICAL TEXT", vertical=True),
+            self.block((200, 80, 315, 120), "OK …"),
+        ]
+        for dpr in (1, 1.25, 2):
+            self.screen.devicePixelRatio.return_value = dpr
+            with self.subTest(dpr=dpr):
+                # Same uniform frame, with only the reference horizontal stroke changed.
+                self.show_frame("patch", deepcopy(blocks))
+                original_layout = reference.layout_horizontal_text
+                def without_outline(*args, **kwargs):
+                    kwargs["stroke_for_size"] = lambda size: 0
+                    return original_layout(*args, **kwargs)
+                with patch.object(reference, "layout_horizontal_text", without_outline):
+                    expected = reference.build_overlay_patch(
+                        self.frame, self.mask, deepcopy(blocks), self.font, min_font_size=10,
+                        max_font_size=16, auto_font_size=False, dpr=dpr,
+                    )
+                baseline.set_patch(self.rect, expected, source_frame=self.frame)
+                np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
     def test_wide_shallow_viewport_contains_the_last_glyph(self):
         rect = Rect(0, 0, self.rect.width, 19)
         for backend, module in (("Qt", "app.overlay"), ("patch", "app.renderer")):
@@ -307,6 +335,36 @@ class TranslationExpansionTests(unittest.TestCase):
                             self.assertEqual(ink_tops[0], 2 if backend == "Qt" else int(2 * dpr + 0.5))
                             self.assertGreaterEqual(ink_tops[1] - ink_tops[0], 2 * size)
 
+    def test_preserved_horizontal_outline_returns_on_expansion(self):
+        original_draw = QPainter.drawText
+        pens = []
+
+        def record_draw(painter, *args):
+            pens.append(painter.pen().color().getRgb()[:3])
+            return original_draw(painter, *args)
+
+        for backend in ("Qt", "patch"):
+            with self.subTest(backend=backend):
+                self.window.clear_patch(reset_expansion=True)
+                block = self.block((20, 20, 75, 40), "Long horizontal translation")
+                block.preserve_color = True
+                self.show_frame(backend, [block])
+                with patch.object(QPainter, "drawText", record_draw):
+                    pens.clear()
+                    folded = self.window.translated_frame().copy()
+                    self.assertTrue(block.truncated)
+                    if backend == "Qt":
+                        self.assertEqual(set(pens), {block.fg_rgb})
+                    self.assertTrue(self.window.toggle_expansion())
+                    pens.clear()
+                    expanded = self.window.translated_frame()
+                    self.assertFalse(np.array_equal(expanded, folded))
+                    if backend == "Qt":
+                        self.assertGreater(pens.count(block.fg_rgb), 0)
+                        self.assertEqual(pens.count((15, 15, 20)), 4 * pens.count(block.fg_rgb))
+                    self.assertTrue(self.window.toggle_expansion())
+                    np.testing.assert_array_equal(self.window.translated_frame(), folded)
+
     def test_both_backends_expand_only_omitted_text_and_restore_folded_pixels(self):
         for backend in ("Qt", "patch"):
             with self.subTest(backend=backend):
@@ -340,6 +398,42 @@ class TranslationExpansionTests(unittest.TestCase):
                 np.testing.assert_array_equal(expanded[400:, 800:], folded[400:, 800:])
                 self.assertTrue(self.window.toggle_expansion())
                 np.testing.assert_array_equal(self.window.translated_frame(), folded)
+
+    def test_qt_overlap_restores_only_paint_outline_without_moving_regular_text(self):
+        long = self.block((10, 10, 22, 24), "First long translation")
+        long.bg_rgb = (20, 20, 20)
+        regular = self.block((110, 100, 190, 140), "Fits")
+        distant = self.block((210, 100, 290, 140), "Away")
+        for block in (regular, distant):
+            block.bg_rgb = (255, 255, 255)
+            block.fg_rgb = (20, 20, 25)
+            block.preserve_color = True
+        self.show_frame("Qt", [long, regular, distant])
+        original = QPainter.drawText
+        draws = []
+
+        def record(painter, *args):
+            if args[-1] in ("Fits", "Away"):
+                draws.append((args, painter.font().pixelSize(), painter.pen().color().getRgb()[:3]))
+            return original(painter, *args)
+
+        with patch.object(QPainter, "drawText", record), patch(
+            "app.overlay.layout_expanded_text", return_value=((100, 65, 205, 150), [(10, 25, "FIRST")]),
+        ):
+            folded = self.window.translated_frame().copy()
+            baseline = draws.copy()
+            self.assertEqual(len(baseline), 2)
+            self.assertTrue(self.window.toggle_expansion())
+            draws.clear()
+            expanded = self.window.translated_frame()
+            self.assertEqual([d for d in draws if d[2] == regular.fg_rgb], baseline)
+            self.assertEqual([d[0][-1] for d in draws if d[2] == (255, 255, 255)], ["Fits"] * 4)
+            region = expanded[100:140, 110:190]
+            self.assertTrue(np.any(np.all(region > 200, axis=2)))
+            self.assertTrue(np.any(np.all(region == regular.fg_rgb[::-1], axis=2)))
+            np.testing.assert_array_equal(expanded[100:140, 210:290], folded[100:140, 210:290])
+            self.assertTrue(self.window.toggle_expansion())
+            np.testing.assert_array_equal(self.window.translated_frame(), folded)
 
     def test_qt_expansion_paints_backgrounds_before_overlapping_text(self):
         self.frame.fill(128)

@@ -408,7 +408,10 @@ class TranslationPipeline:
             return job.result()
 
         if self.config.fast_text_overlay:
-            return self._compose_text_overlay(bgr_img, blocks, block_filter, job)
+            # Fast comic detection skips mask refinement.
+            return self._compose_text_overlay(
+                bgr_img, blocks, block_filter, job, source_mask=None if comic_mode else mask,
+            )
         return self._compose_restored_patch(bgr_img, mask, blocks, block_filter, job, dpr=dpr)
 
     def _translate(self, blocks: list[DetectedBlock], cancelled: Cancelled) -> tuple[list[str], float]:
@@ -495,11 +498,12 @@ class TranslationPipeline:
         machine = isinstance(self.translator, MachineTranslator)
         effective_comic = self._is_comic_mode(detection_mode) if comic_mode is None else comic_mode
         layout = None
+        fast_document = self.config.fast_text_overlay and not effective_comic and source_mask is not None
         if source_mask is not None or (block.lines and not block.vertical):
             layout = measure_source_layout(
                 source_mask, block.xyxy, block.lines, block.vertical,
                 prefer_left=not effective_comic,
-                frame_size=frame_size,
+                frame_size=frame_size, align_rows=fast_document,
             )
         return RenderedBlock(
             xyxy=block.xyxy,
@@ -508,7 +512,7 @@ class TranslationPipeline:
             vertical=self._vertical_output(block, detection_mode=detection_mode),
             fg_rgb=block.fg_rgb,
             bg_rgb=block.bg_rgb,
-            source_layout=layout,
+            source_layout=layout, match_source_width=fast_document and not block.vertical,
             preserve_source=machine and translated == block.text,
             widen_horizontal=self.config.force_horizontal_translation and block.vertical,
             vertical_rtl=self.config.vertical_rtl,
@@ -546,6 +550,7 @@ class TranslationPipeline:
 
     def _compose_text_overlay(
         self, bgr_img: np.ndarray, blocks: list[DetectedBlock], block_filter: FrameOCRFilter, job: _FrameJob,
+        *, source_mask: np.ndarray | None = None,
     ) -> PipelineResult | None:
         if job.translations:
             translated, job.timings["translate"] = job.collect_translations()
@@ -555,9 +560,11 @@ class TranslationPipeline:
             return None
         self._record_translator_device(job.timings)
         h, w = bgr_img.shape[:2]
+        if source_mask is not None and source_mask.shape != (h, w):
+            source_mask = None
         return job.result(
             blocks=self._rendered_blocks(
-                blocks, translated, block_filter, w, h,
+                blocks, translated, block_filter, w, h, source_mask=source_mask,
                 detection_mode=job.detection_mode, comic_mode=job.comic_mode,
             ),
             text_overlay=True,
