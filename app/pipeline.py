@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import time
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -287,15 +288,17 @@ class TranslationPipeline:
         """Compatibility alias for older test and integration callers."""
         return self._get_multilingual_ocr(source_language, comic_mode=comic_mode)
 
+    def _rapid_key(self, language: str, comic: bool) -> tuple[str, bool, bool, bool, str]:
+        return (language, self.config.fast_general_ocr and not comic, comic,
+                self._ocr_prefers_gpu(), self.config.ocr_profile)
+
     def _get_multilingual_ocr(
         self, source_language: str, *, comic_mode: bool | None = None,
     ) -> ComicRecognizer | ScreenRecognizer:
         comic = self._is_comic_mode() if comic_mode is None else comic_mode
-        fast = self.config.fast_general_ocr and not comic
-        gpu = self._ocr_prefers_gpu()
-        profile = self.config.ocr_profile
-        key = (source_language, fast, comic, gpu, profile)
+        key = self._rapid_key(source_language, comic)
         if key not in self.rapid_ocrs:
+            _, fast, _, gpu, profile = key
             self.rapid_ocrs[key] = self._ocr_factory.create_multilingual_recognizer(
                 source_language, comic=comic, fast_detection=fast, profile=profile, prefer_gpu=gpu,
                 progress=self._ocr_progress, cancelled=self._closed.is_set,
@@ -327,6 +330,33 @@ class TranslationPipeline:
         if not self.config.fast_text_overlay and self.inpainter is None:
             self.inpainter = self._ocr_factory.create_restorer(self.device)
 
+    def _release_ocr(self, *, reset: bool) -> None:
+        comic = not reset and (self._is_auto_mode() or self._is_comic_mode())
+        manga = comic and self._use_manga_ocr(comic_mode=True)
+        keep = set()
+        if not reset and not self._is_comic_mode():
+            keep.add(self._rapid_key(self.config.source_language, False))
+        if comic and not manga:
+            keep.add(self._rapid_key(self.config.source_language, True))
+
+        drop_manga = not manga and self.manga_ocr is not None
+        # DirectML 세션을 일부만 해제하면 남은 세션 실행 시 접근 위반이 발생할 수 있다.
+        released = bool(self.rapid_ocrs.keys() - keep) or (drop_manga and self.ocr_device != "cuda")
+        if released:
+            self.rapid_ocrs.clear()
+            if self.ocr_device != "cuda":
+                drop_manga = self.manga_ocr is not None
+        if not comic and self.detector is not None:
+            self.detector = None
+            released = True
+        if drop_manga:
+            self.manga_ocr = None
+            released = True
+        if released:
+            gc.collect()
+            if torch.cuda.is_initialized():
+                torch.cuda.empty_cache()
+
     def update_config(self, config: AppConfig) -> None:
         previous_low_vram = self.low_vram
         rebuild_backend = self._backend_identity(config) != self._backend_identity(self.config)
@@ -342,14 +372,18 @@ class TranslationPipeline:
             self.low_vram = use_vram_saver(config.embedded_memory_mode, gpu)
             self.device = "cuda" if config.use_gpu and torch.cuda.is_available() and not self.low_vram else "cpu"
             self.inpainter = None
-        if (rebuild_backend or self.low_vram != previous_low_vram
-                or config.ocr_compute != self.config.ocr_compute
-                or config.ocr_profile != self.config.ocr_profile):
+        previous = self.config
+        # Load the new translation model before GPU OCR to avoid driver crashes.
+        reset = (rebuild_backend or self.low_vram != previous_low_vram
+                 or config.ocr_compute != previous.ocr_compute
+                 or config.ocr_profile != previous.ocr_profile)
+        if reset:
             self.ocr_device = self._ocr_device_for(config)
-            self.detector = None
-            self.manga_ocr = None
-            self.rapid_ocrs.clear()
         self.config = config
+        if (reset or config.source_language != previous.source_language
+                or config.detection_mode != previous.detection_mode
+                or config.fast_general_ocr != previous.fast_general_ocr):
+            self._release_ocr(reset=reset)
         if not rebuild_backend:
             update_translation_settings(config, self.translator, self.embedded)
 
@@ -360,7 +394,10 @@ class TranslationPipeline:
 
     def close(self) -> None:
         self.request_stop()
-        self._close_backend()
+        try:
+            self._close_backend()
+        finally:
+            self._release_ocr(reset=True)
 
     def _close_backend(self) -> None:
         if close := getattr(self.translator, "close", None):

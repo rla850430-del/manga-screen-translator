@@ -508,7 +508,6 @@ class MonitorWorker(QThread):
                         self.status_changed.emit(self._tr("수동 번역 대기 중 · F10"))
 
                 if pending is not None and pending.done():
-                    finished, pending = pending, None
                     with self._lock:
                         current_target = (self._mode, self._target_hwnd, self._target_rect)
                         superseded = not self._overlay_enabled or self._force_refresh or self._invalidate_requested or current_target != target
@@ -516,7 +515,7 @@ class MonitorWorker(QThread):
                         break
                     if not obsolete.is_set() and not superseded:
                         try:
-                            result = finished.result()
+                            result = pending.result()
                             if result is not None:
                                 self.frame_translated.emit(rect, result, obsolete, reference_frame)
                                 self.status_changed.emit(
@@ -528,6 +527,9 @@ class MonitorWorker(QThread):
                             diag.exception("pipeline_result", exc)
                             self.error_occurred.emit(self._tr("번역 파이프라인 오류: ") + str(exc))
                             self.status_changed.emit(self._tr("오류 발생 (감시 계속 중)"))
+
+                    # A failed Future retains OCR locals through its traceback.
+                    pending = None
 
                 settle_at = last_change_ts + cfg.debounce_ms / 1000
                 settled = time.monotonic() >= settle_at
@@ -580,5 +582,6 @@ class MonitorWorker(QThread):
         finally:
             obsolete.set()
             pool.shutdown(wait=True, cancel_futures=True)
+            pending = None
             self._pipeline.close()
             capturer.close()

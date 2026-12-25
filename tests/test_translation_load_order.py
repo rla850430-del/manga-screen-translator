@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 import threading
 import time
@@ -6,6 +7,7 @@ import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from weakref import ref
 
 import httpx
 import numpy as np
@@ -13,6 +15,7 @@ import numpy as np
 from app.capture import Rect
 from app.config import AppConfig
 from app.embedded_engine import EmbeddedEngine
+from app.languages import SOURCE_LANGUAGES
 from app.local_hardware import GpuDevice
 from app.pipeline import TranslationPipeline
 from app.translation.llm import GemmaTranslator
@@ -398,6 +401,46 @@ class WorkerPreparationTests(unittest.TestCase):
         thread.join(3)
         self.assertEqual([step for step in self.calls if isinstance(step, str)],
                          ["ps", "ocr", "ps", "auto ocr", "ps", "frame", "ps", "frame"])
+
+    def test_failed_frame_releases_ocr_on_language_switch_while_running(self):
+        worker = self.make_worker("ollama", manual=True)
+        worker.configure_region(self.old_target, refresh=True)
+        failed, changed = threading.Event(), threading.Event()
+        pipeline = self.pipeline
+        class OCR:
+            def recognize(self, frame):
+                raise RuntimeError("OCR failed")
+
+        pipeline.ocr = OCR()
+        old_ocr = ref(pipeline.ocr)
+        language = next(lang for lang in SOURCE_LANGUAGES if lang != pipeline.config.source_language)
+
+        def process(frame, cancelled, dpr):
+            ocr = pipeline.ocr  # The failed Future's traceback keeps this local alive.
+            ocr.recognize(frame)
+
+        def update(config):
+            pipeline.config = config
+            if config.source_language == language:
+                pipeline.ocr = None
+                gc.collect()
+                changed.set()
+
+        # A recording Mock would itself retain the exception and traceback.
+        def log_error(stage, exc):
+            if stage == "pipeline_result" and str(exc) == "OCR failed":
+                failed.set()
+
+        pipeline.process_frame.side_effect = process
+        pipeline.update_config.side_effect = update
+        self.enterContext(patch("app.worker.diag.exception", new=log_error))
+        thread = self.run_in_thread(worker)
+        self.assertTrue(failed.wait(3))
+        self.assertIsNotNone(old_ocr())
+        worker.update_config(replace(pipeline.config, source_language=language))
+        self.assertTrue(changed.wait(3))
+        self.assertTrue(thread.is_alive())
+        self.assertIsNone(old_ocr())
 
     def test_switch_waits_for_running_frame_even_after_its_cancellation(self):
         worker = self.make_worker("ollama")
