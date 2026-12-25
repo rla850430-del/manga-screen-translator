@@ -16,6 +16,8 @@ class PreferredRapidOCR:
         self._source_language = source_language
         self._fast_detection = fast_detection
         self._medium = True
+        self._engine = None
+        self._lost_medium = False
         self._last_gpu_active = None
         self._cancelled = cancelled
         try:
@@ -25,22 +27,35 @@ class PreferredRapidOCR:
                 medium_models=(folder / "PP-OCRv6_det_medium.onnx", folder / "PP-OCRv6_rec_medium.onnx"),
             )
             self._engine.prepare_gpu()
-            if not self._engine.general_gpu_active:
-                self._use_small()
-            else:
+            if self._engine.general_gpu_active:
                 LOG.info("New general OCR enabled")
+                return
         except OCRPreparationCancelled:
             raise
         except Exception:
             LOG.exception("New general OCR unavailable; using original OCR")
-            self._use_small()
+        self._use_small()
 
     def _use_small(self):
         if self._cancelled():
             raise OCRPreparationCancelled()
+        if self._engine is not None:
+            self._lost_medium = self._engine.directml_lost or self._engine.general_gpu_active
         self._medium = False
         self._engine = RapidOCREngine(self._source_language, fast_detection=self._fast_detection)
         self._engine.prepare_gpu()
+
+    @property
+    def directml_active(self):
+        return self._engine.general_gpu_active
+
+    @property
+    def directml_lost(self):
+        return self._lost_medium or self._engine.directml_lost
+
+    @directml_lost.setter
+    def directml_lost(self, value):
+        self._lost_medium = self._engine.directml_lost = value
 
     @property
     def general_gpu_active(self):
@@ -61,7 +76,7 @@ class PreferredRapidOCR:
             if not self._medium:
                 raise
             LOG.exception("New general OCR failed; using original OCR")
-            self._use_small()
-            result = self._engine.detect_and_recognize_general(image)
-            self._last_gpu_active = self._engine.general_gpu_active
-            return result
+        self._use_small()
+        result = self._engine.detect_and_recognize_general(image)
+        self._last_gpu_active = self._engine.general_gpu_active
+        return result

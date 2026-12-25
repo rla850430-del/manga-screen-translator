@@ -178,6 +178,7 @@ class TranslationPipeline:
         self.ocr_device = self._ocr_device_for(config, cuda_available)
         self.detector: ComicDetector | None = None
         self.manga_ocr: ComicRecognizer | None = None
+        self._ocr_creation_failed = False
         self.rapid_ocrs: dict[tuple[str, bool, bool, bool, str], ComicRecognizer | ScreenRecognizer] = {}
         self.inpainter: BackgroundRestorer | None = None
         translator_factory = translation_factory if translation_factory is not None else create_translation_backend
@@ -247,6 +248,7 @@ class TranslationPipeline:
         if not self._is_auto_mode():
             return False
         _, comic, _, _ = self._resolve_frame_mode(frame)
+        self._consume_directml_loss()
         before = (self.detector is not None, self.manga_ocr is not None, len(self.rapid_ocrs))
         self.ensure_loaded(comic_mode=comic)
         return before != (self.detector is not None, self.manga_ocr is not None, len(self.rapid_ocrs))
@@ -299,10 +301,14 @@ class TranslationPipeline:
         key = self._rapid_key(source_language, comic)
         if key not in self.rapid_ocrs:
             _, fast, _, gpu, profile = key
-            self.rapid_ocrs[key] = self._ocr_factory.create_multilingual_recognizer(
-                source_language, comic=comic, fast_detection=fast, profile=profile, prefer_gpu=gpu,
-                progress=self._ocr_progress, cancelled=self._closed.is_set,
-            )
+            try:
+                self.rapid_ocrs[key] = self._ocr_factory.create_multilingual_recognizer(
+                    source_language, comic=comic, fast_detection=fast, profile=profile, prefer_gpu=gpu,
+                    progress=self._ocr_progress, cancelled=self._closed.is_set,
+                )
+            except Exception:
+                self._ocr_creation_failed = True
+                raise
         return self.rapid_ocrs[key]
 
     def _comic_recognizer(self) -> ComicRecognizer:
@@ -312,6 +318,7 @@ class TranslationPipeline:
         return cast(ComicRecognizer, self._get_multilingual_ocr(self.config.source_language, comic_mode=True))
 
     def ensure_loaded(self, *, comic_mode: bool | None = None) -> None:
+        self._consume_directml_loss()
         if comic_mode is None and not self._is_auto_mode():
             comic_mode = self._is_comic_mode()
         if comic_mode is True:
@@ -319,16 +326,44 @@ class TranslationPipeline:
                 self.detector = self._ocr_factory.create_detector(self.ocr_device)
             if self._use_manga_ocr(comic_mode=True):
                 if self.manga_ocr is None:
-                    self.manga_ocr = self._ocr_factory.create_japanese_recognizer(
-                        self.config.ocr_profile, self.ocr_device, self._ocr_prefers_gpu(),
-                        progress=self._ocr_progress, cancelled=self._closed.is_set,
-                    )
+                    try:
+                        self.manga_ocr = self._ocr_factory.create_japanese_recognizer(
+                            self.config.ocr_profile, self.ocr_device, self._ocr_prefers_gpu(),
+                            progress=self._ocr_progress, cancelled=self._closed.is_set,
+                        )
+                    except Exception:
+                        self._ocr_creation_failed = True
+                        raise
             else:
                 self._get_multilingual_ocr(self.config.source_language, comic_mode=True)
         elif comic_mode is False:
             self._get_multilingual_ocr(self.config.source_language, comic_mode=False)
         if not self.config.fast_text_overlay and self.inpainter is None:
             self.inpainter = self._ocr_factory.create_restorer(self.device)
+
+    def _consume_directml_loss(self) -> None:
+        # Keep fallback state, including a replacement Small GPU on the losing adapter.
+        lost = {id(engine) for engine in (*self.rapid_ocrs.values(), self.manga_ocr)
+                if getattr(engine, "directml_lost", False) is True}
+        # A failed constructor cannot report partially released DirectML sessions.
+        failed = self._ocr_creation_failed
+        self._ocr_creation_failed = False
+        if not lost and not failed:
+            return
+
+        def should_drop(engine):
+            if id(engine) in lost:
+                engine.directml_lost = False
+                if not failed:
+                    return False
+            return getattr(engine, "directml_active", False) is True
+
+        for key in list(self.rapid_ocrs):
+            if should_drop(self.rapid_ocrs[key]):
+                del self.rapid_ocrs[key]
+        if should_drop(self.manga_ocr):
+            self.manga_ocr = None
+        gc.collect()
 
     def _release_ocr(self, *, reset: bool) -> None:
         comic = not reset and (self._is_auto_mode() or self._is_comic_mode())

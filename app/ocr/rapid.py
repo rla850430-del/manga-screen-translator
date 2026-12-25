@@ -261,6 +261,7 @@ class RapidOCREngine:
         self._engine = RapidOCR(params=params)
         self._comic_sessions = None
         self._general_sessions = []
+        self.directml_lost = False
         self.reset_comic_timings()
 
     def reset_comic_timings(self) -> None:
@@ -287,6 +288,8 @@ class RapidOCREngine:
                 options = SessionOptions()
                 options.enable_mem_pattern = False
                 options.execution_mode = ExecutionMode.ORT_SEQUENTIAL
+                # Construction may fail after allocating a native session.
+                self.directml_lost = True
                 gpu = InferenceSession(
                     cpu._model_path, sess_options=options,
                     providers=[("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"],
@@ -305,8 +308,13 @@ class RapidOCREngine:
                 self._comic_sessions = (cpu, gpu)
             else:
                 self._general_sessions = prepared
+            self.directml_lost = False
         except Exception:
             logging.getLogger(__name__).warning("DirectML OCR initialization failed", exc_info=True)
+
+    @property
+    def directml_active(self) -> bool:
+        return self.general_gpu_active or self.comic_gpu_active
 
     @property
     def general_gpu_active(self) -> bool:
@@ -321,10 +329,12 @@ class RapidOCREngine:
                 return self._engine(image, use_det=True, use_cls=False, use_rec=True)
             except Exception:
                 logging.getLogger(__name__).warning("DirectML OCR failed, reverting to CPU", exc_info=True)
+                self.directml_lost = True
                 self._general_sessions = []
             finally:
                 for wrapper, cpu, _ in sessions:
                     wrapper.session = cpu
+            del sessions, gpu, _
         return self._engine(image, use_det=True, use_cls=False, use_rec=True)
 
     def _recognize_comic_lines(self, image: np.ndarray, blocks: list[DetectedBlock]) -> set[int]:
@@ -363,6 +373,7 @@ class RapidOCREngine:
                 return set()
         except Exception:
             logging.getLogger(__name__).warning("DirectML OCR failed, reverting to CPU", exc_info=True)
+            self.directml_lost = True
             self._comic_sessions = None
             return set()
         finally:

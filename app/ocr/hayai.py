@@ -26,6 +26,7 @@ class HayaiOCREngine:
         self._cache = OrderedDict()
         self._cancelled = cancelled
         self._backend = backend
+        self.directml_lost = False
         try:
             if backend == "directml":
                 from app.hayai_vendor.inference_onnx import HayaiONNXPipeline
@@ -33,6 +34,7 @@ class HayaiOCREngine:
                 if device_id is None:
                     raise RuntimeError("DirectML GPU unavailable")
                 folder = ensure_hayai_directml_assets(progress, cancelled)
+                self.directml_lost = True
                 self._model = HayaiONNXPipeline(
                     folder, precision="fp32",
                     providers=[("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"],
@@ -41,6 +43,7 @@ class HayaiOCREngine:
                 if not all(session.get_providers()[0] == "DmlExecutionProvider"
                            for session in (self._model.prefill_sess, self._model.decode_sess)):
                     raise RuntimeError("Hayai DirectML provider failed to load")
+                self.directml_lost = False
                 LOG.info("Hayai DirectML comic OCR enabled")
                 return
             folder = ensure_ocr_assets("hayai-supernova", progress, cancelled)
@@ -67,7 +70,12 @@ class HayaiOCREngine:
         except Exception:
             LOG.exception("New Japanese OCR unavailable; using original OCR")
             self._model = self._processor = None
+        if self._model is None:
             self._activate_fallback()
+
+    @property
+    def directml_active(self):
+        return self._backend == "directml" and self.using_hayai
 
     def _activate_fallback(self):
         if self._cancelled():
@@ -154,6 +162,7 @@ class HayaiOCREngine:
         except Exception:
             LOG.exception("New Japanese OCR failed; using original OCR")
             self._model = self._processor = None
+            self.directml_lost = self._backend == "directml"
             self._cache.clear()
         # Leave the exception scope before creating another GPU model.
         if self._backend == "cuda":
