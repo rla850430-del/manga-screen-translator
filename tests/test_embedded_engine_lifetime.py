@@ -8,6 +8,40 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from app.embedded_engine import EmbeddedEngine, _attach_kill_on_close_job
+from app.local_hardware import GpuDevice
+
+
+class EngineEnvironmentTests(unittest.TestCase):
+    def test_spawn_environment(self):
+        key = "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM"
+        gpu = GpuDevice("Vulkan0", "NVIDIA GeForce RTX 5070", 12)
+        for device, mode, user_value, expected in (
+            (gpu, "auto", None, "1"),
+            (gpu, "normal", "0", "0"),
+            (gpu, "saver", None, None),
+            (GpuDevice("Vulkan0", "NVIDIA", 6), "auto", None, None),
+            (GpuDevice("Vulkan0", "AMD Radeon", 12), "normal", None, None),
+            (GpuDevice("Vulkan0", "Intel Arc", 12), "normal", None, None),
+            (GpuDevice("ROCm0", "NVIDIA", 12), "normal", None, None),
+            (None, "normal", None, None),
+        ):
+            with self.subTest(device=device, mode=mode), patch.dict(os.environ):
+                os.environ.pop(key, None)
+                if user_value is not None:
+                    os.environ[key] = user_value
+                before = os.environ.copy()
+                engine = EmbeddedEngine(memory_mode=mode)
+                with (patch.object(Path, "is_file", return_value=True),
+                      patch("app.embedded_engine.model_path", return_value="mock"),
+                      patch("app.embedded_engine.subprocess.Popen", side_effect=OSError("mock spawn")) as spawn,
+                      self.assertRaisesRegex(OSError, "mock spawn")):
+                    engine._start_process(device)
+                self.assertEqual(os.environ.copy(), before)
+                env = spawn.call_args.kwargs["env"]
+                if expected is None:
+                    self.assertIsNone(env)
+                else:
+                    self.assertEqual(env, {**before, key: expected})
 
 
 @unittest.skipUnless(os.name == "nt", "Windows process lifecycle")

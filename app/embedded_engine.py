@@ -137,6 +137,15 @@ def use_vram_saver(mode: str, gpu: GpuDevice | None) -> bool:
     return gpu is not None and (mode == "saver" or (mode == "auto" and gpu.dedicated_gib <= 6.25))
 
 
+def _engine_env(backend: str, gpu: GpuDevice | None, saver: bool) -> dict[str, str] | None:
+    if backend != "vulkan" or saver or gpu is None or "nvidia" not in gpu.name.lower():
+        return None
+    # NVIDIA Vulkan can place weights in slow shared memory despite available VRAM.
+    env = os.environ.copy()
+    env.setdefault("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1")
+    return env
+
+
 def memory_runtime_args(saver: bool, gpu: GpuDevice | None) -> list[str]:
     args = ["--ctx-size", "2048" if saver else "4096"]
     if gpu is not None:
@@ -232,6 +241,7 @@ class EmbeddedEngine:
                         "--reasoning", "off", "--no-webui", "--verbosity", "4", *device_args,
                     ],
                     cwd=binary.parent,
+                    env=_engine_env(backend, gpu, self.vram_saver),
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
