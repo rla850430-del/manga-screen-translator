@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import logging
+import traceback
 
 import cv2
 import numpy as np
@@ -51,28 +52,45 @@ class LamaInpainter:
         num_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(grouped)
 
         result = bgr_img.copy()
-        for label_idx in range(1, num_labels):
-            x, y, rw, rh, _area = stats[label_idx]
-            x1 = max(0, int(x) - roi_padding)
-            y1 = max(0, int(y) - roi_padding)
-            x2 = min(w, int(x + rw) + roi_padding)
-            y2 = min(h, int(y + rh) + roi_padding)
+        used_gpu = self.device.type == "cuda" and num_labels > 1
+        completed = False
+        try:
+            for label_idx in range(1, num_labels):
+                x, y, rw, rh, _area = stats[label_idx]
+                x1 = max(0, int(x) - roi_padding)
+                y1 = max(0, int(y) - roi_padding)
+                x2 = min(w, int(x + rw) + roi_padding)
+                y2 = min(h, int(y + rh) + roi_padding)
 
-            roi_bgr = result[y1:y2, x1:x2]
-            roi_mask = bin_mask[y1:y2, x1:x2]
-            if np.count_nonzero(roi_mask) == 0:
-                continue
+                roi_bgr = result[y1:y2, x1:x2]
+                roi_mask = bin_mask[y1:y2, x1:x2]
+                if np.count_nonzero(roi_mask) == 0:
+                    continue
 
-            try:
-                roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
-            except RuntimeError:
-                if not is_rocm_device(self.device):
-                    raise
-                logging.getLogger(__name__).exception("ROCm LaMa failed; switching to CPU")
-                self.__init__(self.model_path, "cpu")
-                roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
-            mask_bool = roi_mask > 0
-            result[y1:y2, x1:x2][mask_bool] = roi_inpainted[mask_bool]
+                try:
+                    roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
+                except Exception as exc:
+                    retry_cpu = isinstance(exc, RuntimeError) and is_rocm_device(self.device)
+                    if retry_cpu:
+                        logging.getLogger(__name__).exception("ROCm LaMa failed; switching to CPU")
+                    if self.device.type == "cuda":
+                        traceback.clear_frames(exc.__traceback__)
+                    if not retry_cpu:
+                        raise
+                    self.__init__(self.model_path, "cpu")
+                    roi_inpainted = self._run_lama_roi(roi_bgr, roi_mask)
+                mask_bool = roi_mask > 0
+                result[y1:y2, x1:x2][mask_bool] = roi_inpainted[mask_bool]
+            completed = True
+        finally:
+            # Release cached workspaces from varying ROI sizes once per frame.
+            if used_gpu:
+                try:
+                    torch.cuda.empty_cache()
+                except RuntimeError:
+                    if completed:
+                        raise
+                    logging.getLogger(__name__).exception("Failed to release LaMa GPU cache")
 
         return result, bin_mask
 
