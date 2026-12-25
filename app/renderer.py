@@ -6,6 +6,7 @@ from functools import lru_cache, partial
 from itertools import accumulate
 import math
 from pathlib import Path
+from statistics import median
 from typing import Callable
 
 import cv2
@@ -86,6 +87,7 @@ class RenderedBlock:
     truncated: bool = False
     full_translated_text: str | None = None
     match_source_width: bool = False
+    group_language: str = ""
 
 
 def _place_expanded_text(anchor, width, height, visible, occupied):
@@ -1299,6 +1301,265 @@ def _estimate_horizontal_size(start, floor, box_width, box_height, text, measure
     return max(floor + 1, min(start, estimate))
 
 
+@dataclass(frozen=True)
+class GroupStart:
+    ink_size: int
+    size: int
+    target: float
+
+
+@dataclass
+class _SourceGroup:
+    indices: list[int]
+    heights: list[float]
+    bottom: float
+    left: float
+    right: float
+    height: float
+    low: tuple[int, ...]
+    high: tuple[int, ...]
+    row_left: float
+    skipped: float | None = None
+    closed: bool = False
+
+
+def _grow_to_source_width(size, height_limit, reference, width, advance):
+    if reference and len(reference) <= width:
+        for candidate in range(size + 1, height_limit + 1):
+            if advance(candidate, reference) > width:
+                break
+            size = candidate
+    return size
+
+
+@lru_cache(maxsize=1)
+def _reference_font():
+    try:
+        return ImageFont.truetype(r"C:\Windows\Fonts\malgun.ttf", 100)
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def _missing_mask(font):
+    return bytes(font.getmask(chr(0x10ffff)))
+
+
+@lru_cache(maxsize=2048)
+def _reference_bounds(char):
+    font = _reference_font()
+    if font is None:
+        return None
+    if not char.isascii() and bytes(font.getmask(char)) == _missing_mask(font):
+        return None
+    _, top, _, bottom = font.getbbox(char)
+    return top, bottom
+
+
+@lru_cache(maxsize=512)
+def _reference_height(text):
+    # Ascender correction applies to scripts with letter case.
+    letters = [c for c in text if c.isalpha()]
+    if sum(c.lower() != c.upper() for c in letters) * 2 <= len(letters):
+        return 0
+    bounds = [_reference_bounds(c) for c in set(text) if not c.isspace()]
+    if not bounds or None in bounds:
+        return 0
+    height = max(b for _, b in bounds) - min(t for t, _ in bounds)
+    return height
+
+
+# Fixed script samples keep short translations and acronyms from changing size.
+_GROUP_SAMPLES = {
+    language: sample
+    for sample, languages in (
+        ("가나다한글", "한국어"), ("あ日本語", "일본어"), ("中文漢字", "중국어 (간체)|중국어 (번체)"),
+        ("العربية", "Arabic|Persian|Urdu|Pashto|Sindhi|Uyghur"), ("עברית", "Hebrew|Yiddish"),
+        ("Другое", "Russian|Ukrainian|Bulgarian|Kazakh|Kyrgyz|Macedonian|Mongolian|Serbian|Tajik|Tatar"),
+        ("Ελληνικά", "Greek"), ("Հայերեն", "Armenian"), ("ქართული", "Georgian"),
+        ("हिन्दी", "Hindi|Marathi|Nepali"), ("বাংলা", "Bengali"), ("မြန်မာ", "Burmese"),
+        ("ภาษาไทย", "Thai"), ("ગુજરાતી", "Gujarati"), ("ಕನ್ನಡ", "Kannada"),
+        ("ខ្មែរ", "Khmer"), ("ພາສາລາວ", "Lao"), ("മലയാളം", "Malayalam"),
+        ("ଓଡ଼ିଆ", "Odia"), ("ਪੰਜਾਬੀ", "Punjabi"), ("සිංහල", "Sinhala"),
+        ("தமிழ்", "Tamil"), ("తెలుగు", "Telugu"), ("བོད་ཡིག", "Tibetan"), ("አማርኛ", "Amharic"),
+    )
+    for language in languages.split("|")
+}
+
+
+@lru_cache(maxsize=2048)
+def _reference_advance(char):
+    font = _reference_font()
+    return font.getlength(char) if font is not None and char not in "\r\n" else 0
+
+
+def group_starts(
+    blocks: list[RenderedBlock], dpr: float, output_scale: float,
+    measure_ink: Callable[[int, str], int], advance: Callable[[int, str], float],
+) -> dict[int, GroupStart]:
+    # OCR coordinates are physical. Compare in logical pixels, then size
+    # fonts in the painter's units (Qt logical, Pillow physical).
+    @lru_cache(maxsize=None)
+    def width_size(index):
+        block = blocks[index]
+        if not _reference_height(block.source_text):
+            return 0
+        width = sum(map(_reference_advance, "".join(block.source_text.splitlines())))
+        return sum(r.bounds[2] - r.bounds[0] for r in block.source_layout.rows) / width if width else 0
+
+    @lru_cache(maxsize=None)
+    def cell_width(index):
+        block = blocks[index]
+        return sum(r.bounds[2] - r.bounds[0] for r in block.source_layout.rows) / max(1, len("".join(block.source_text.splitlines())))
+
+    def size_boundary(group, i, heights, same_row):
+        # An isolated height error can be skipped. A heading ends the column.
+        h = group.height
+        current = median(heights)
+        combined = group.heights + heights
+        spread = max(combined) - min(combined) > .13 * median(combined)
+        if not spread and current < 1.05 * h:
+            return None
+        width = width_size(i)
+        widths = list(map(width_size, group.indices))
+        typical = median(widths)
+        if not width or not typical:
+            # Without a shared reference compare both sides in raw ink.
+            raw = [r.median_ink_height for j in (*group.indices, i)
+                   for r in blocks[j].source_layout.rows]
+            return "skip" if spread and max(raw) - min(raw) > .13 * median(raw) else None
+        if same_row:
+            return None
+        cells = list(map(cell_width, group.indices))
+        cell = median(cells)
+        if cell and max(cells) - min(cells) < .08 * cell:
+            widths, width, typical = cells, cell_width(i), cell
+        if (current >= 1.05 * h and width >= 1.05 * typical and width > max(widths)
+                or current < .95 * h and width < .89 * typical):
+            return "heading"
+        if max(current, h) > 1.30 * min(current, h):
+            return "skip"
+        return None
+
+    full_height = _reference_height("Hg")
+    candidates = []
+    for i, block in enumerate(blocks):
+        source = block.source_layout
+        if (not block.group_language or block.vertical or block.widen_horizontal
+                or block.preserve_source or not block.translated_text.strip()
+                or not source or not source.rows):
+            continue
+        lines = block.source_text.splitlines()
+        reference = _reference_height(block.source_text)
+        if not reference:
+            heights = [row.median_ink_height / dpr for row in source.rows]
+        elif len(lines) == len(source.rows):
+            heights = [row.median_ink_height / dpr * full_height / (_reference_height(line) or full_height)
+                       for row, line in zip(source.rows, lines)]
+        else:
+            # For joined OCR lines use the upper quartile. A single noisy
+            # tall row should not set the size of a long paragraph.
+            raw = sorted(row.median_ink_height for row in source.rows)
+            height = raw[math.ceil(.75 * len(raw)) - 1]
+            heights = [height / dpr * full_height / reference] * len(source.rows)
+        left, _, right, _ = source.bounds
+        candidates.append((-source.rows[-1].center_y / dpr, left / dpr, i,
+                           right / dpr, -source.rows[0].center_y / dpr, heights))
+
+    groups: list[_SourceGroup] = []
+    # Start with the body, so a heading cannot claim its first line.
+    # Sort fragments within a narrow band by x despite OCR baseline jitter.
+    candidates.sort()
+    first = 0
+    while first < len(candidates):
+        y, _, _, _, _, hs = candidates[first]
+        end = first + 1
+        while end < len(candidates) and candidates[end][0] - y <= .25 * hs[0]:
+            end += 1
+        candidates[first:end] = sorted(candidates[first:end], key=lambda item: -item[1])
+        first = end
+    for top, left, i, right, bottom, heights in candidates:
+        block = blocks[i]
+        color = tuple(map(int, (*block.fg_rgb, *block.bg_rgb)))
+        # Normalize brightness while retaining hue and contrast polarity.
+        fg, bg = color[:3], color[3:]
+        base = min(fg) if sum(fg) < sum(bg) else max(fg) - 255
+        color = tuple(c - base for c in fg) + bg
+        for group in reversed(groups):
+            if group.closed:
+                continue
+            h = group.height
+            limit = (3.1 if _reference_height(block.source_text) else 2.2) * h
+            if top - group.bottom > limit and (
+                    group.skipped is None or top - group.skipped > limit):
+                continue
+            # Visit the body before its list marker. Keep the wider column
+            # as the anchor when extending a row to the left.
+            row_height = max(group.heights[-1], heights[-1])
+            same_row = abs(top - group.bottom) <= .25 * row_height and 0 <= group.row_left - right <= row_height
+            if not same_row and abs(left - group.left) > h:
+                overlap = min(right, group.right) - max(left, group.left)
+                if overlap < .7 * min(right - left, group.right - group.left):
+                    continue
+            boundary = size_boundary(group, i, heights, same_row)
+            if boundary == "heading" or any(
+                    c < hi - 45 or c > lo + 45
+                    for c, lo, hi in zip(bg, group.low[3:], group.high[3:])):
+                group.closed = True
+                continue
+            color_differs = any(c < hi - 45 or c > lo + 45
+                                for c, lo, hi in zip(color[:3], group.low, group.high))
+            if color_differs or boundary == "skip":
+                if group.skipped is None and not same_row:
+                    group.skipped = top
+                continue
+            group.skipped = None
+            group.indices.append(i)
+            group.heights.extend(heights)
+            group.height = median(group.heights)
+            group.bottom = max(group.bottom, bottom)
+            if same_row and right - left > group.right - group.left:
+                group.left, group.right = left, right
+            group.row_left = left
+            group.low = tuple(map(min, group.low, color))
+            group.high = tuple(map(max, group.high, color))
+            break
+        else:
+            groups.append(_SourceGroup([i], heights, bottom, left, right, median(heights), color, color, left))
+
+    starts = {}
+    floor = math.ceil(MIN_LOGICAL_FONT_SIZE * output_scale)
+    for group in groups:
+        indices = group.indices
+        if len(indices) < 2 or len(group.heights) < 3:
+            continue
+        target = round(group.height * 2) / 2 * output_scale
+        language = blocks[indices[0]].group_language
+        sample = _GROUP_SAMPLES.get(language, "Hg")
+        ink = _resolve_start_font_size(sample, target, floor, measure_ink)
+        size = ink
+        # Use one representative source width per character, never translation length.
+        refs = []
+        for i in indices:
+            block = blocks[i]
+            if block.match_source_width:
+                ref = " ".join(block.source_text.splitlines()).strip()
+                width = sum(r.bounds[2] - r.bounds[0] for r in block.source_layout.rows) * output_scale / dpr
+                if ref and len(ref) <= width:
+                    refs.append((width / len(ref), width, ref))
+        if refs:
+            _, width, ref = sorted(refs)[len(refs) // 2]
+            # Preserve the pre-group width allowance even when descenders
+            # extend slightly below the reference g.
+            raw = median(r.median_ink_height for i in indices for r in blocks[i].source_layout.rows)
+            limit = round(1.2 * max(target, raw * output_scale / dpr))
+            size = _grow_to_source_width(ink, limit, ref, width, advance)
+        start = GroupStart(ink, size, target)
+        for i in indices:
+            starts[i] = start
+    return starts
+
+
 def layout_horizontal_text(
     text: str,
     box: tuple[int, int, int, int],
@@ -1319,6 +1580,7 @@ def layout_horizontal_text(
     measure_width: Callable[[int, str, int], float] | None = None,
     measure_unit_advance: Callable[[int, str], float] | None = None,
     width_reference: str = "",
+    group_start: GroupStart | None = None,
 ) -> HorizontalTextLayout:
     """Place horizontal text inside a fixed box following the stage-2 layout policy."""
     text = text.strip()
@@ -1329,7 +1591,11 @@ def layout_horizontal_text(
     if box_w <= 0 or box_h <= 0:
         return HorizontalTextLayout(floor, stroke_for_size(floor), (), truncated=bool(text.strip()))
 
-    if auto and source is not None:
+    if not auto or widen_horizontal or not source or not source.rows:
+        group_start = None
+    if group_start is not None:
+        start_size = group_start.size
+    elif auto and source is not None:
         target_ink = _target_source_ink_height(source)
         if target_ink is not None:
             start_size = _resolve_start_font_size(text, target_ink, floor, measure_ink_height)
@@ -1344,8 +1610,9 @@ def layout_horizontal_text(
     source_pitch = None if (source is None or widen_horizontal) else source.median_row_pitch
     cy = (source.bounds[1] + source.bounds[3]) / 2 if source is not None else (y1 + y2) / 2
 
-    ink_start = start_size
-    if auto and width_reference and source_rows:
+    ink_start = group_start.ink_size if group_start else start_size
+    wrap_width = box_w
+    if auto and group_start is None and width_reference and source_rows:
         # Compare the same source string in both fonts, so a shorter
         # translation alone cannot cause enlargement.
         widths = [row.bounds[2] - row.bounds[0] for row in source_rows]
@@ -1353,16 +1620,13 @@ def layout_horizontal_text(
         height_limit = round(1.2 * target_ink)
         wrap_width = min(box_w, max(widths))
         reference = " ".join(width_reference.splitlines()).strip()
-        if reference and len(reference) <= sum(widths):
-            for candidate in range(ink_start + 1, int(height_limit) + 1):
-                if measure_advance(candidate, reference) > sum(widths):
-                    break
-                start_size = candidate
+        start_size = _grow_to_source_width(ink_start, height_limit, reference, sum(widths), measure_advance)
 
     def fit(boxes, size):
-        if size > ink_start:
-            if len(boxes) > len(widths):
-                return None
+        if size > ink_start and len(boxes) > len(source_rows):
+            return None
+        # Group growth was already capped using representative source ink.
+        if group_start is None and size > ink_start:
             if any(b[2] - b[0] > wrap_width or b[3] - b[1] > height_limit for b in boxes):
                 return None
         if any(b[2] - b[0] > box_w for b in boxes):
@@ -1666,6 +1930,13 @@ def build_overlay_patch(
     scaled_min_font = max(1, math.ceil(min_font_size * scale))
     scaled_max_font = max(1, round(max_font_size * scale))
 
+    def group_ink(size, sample):
+        bounds = _ink_box(_get_font(size), sample, 0)
+        return bounds[3] - bounds[1]
+
+    starts = group_starts(
+        blocks, scale, scale, group_ink, lambda sz, s: _pillow_line_width(_get_font(sz), s),
+    ) if auto_font_size and not allow_overflow else {}
     expanded_blocks = []
     for index, blk in enumerate(blocks):
         if blk.preserve_source or not blk.translated_text.strip():
@@ -1785,6 +2056,7 @@ def build_overlay_patch(
             blk.translated_text,
             (x1, y1, x2, y2),
             auto=auto_font_size,
+            group_start=starts.get(index),
             min_size=scaled_min_font,
             max_size=scaled_max_font,
             min_floor=floor_px,

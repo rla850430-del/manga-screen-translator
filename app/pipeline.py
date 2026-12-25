@@ -512,6 +512,7 @@ class TranslationPipeline:
             vertical=self._vertical_output(block, detection_mode=detection_mode),
             fg_rgb=block.fg_rgb,
             bg_rgb=block.bg_rgb,
+            group_language=self.config.target_language if not effective_comic and not block.vertical else "",
             source_layout=layout, match_source_width=fast_document and not block.vertical,
             preserve_source=machine and translated == block.text,
             widen_horizontal=self.config.force_horizontal_translation and block.vertical,

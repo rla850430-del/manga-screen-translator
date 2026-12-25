@@ -25,6 +25,7 @@ from app.renderer import (
     _wrap_text_verified,
     can_skip_outline,
     contrast_outline,
+    group_starts,
     layout_expanded_text,
     layout_horizontal_text,
 )
@@ -441,7 +442,19 @@ class TranslationOverlayWindow(QWidget):
             else:
                 draw_text(box, flags, text)
 
-        for block in self._text_blocks:
+        @lru_cache(maxsize=None)
+        def group_metrics(size):
+            return QFontMetrics(vertical_font(size), painter.device())
+
+        def group_ink(size, sample):
+            bounds = _qt_ink_box(group_metrics(size), sample, 0)
+            return bounds[3] - bounds[1]
+
+        starts = group_starts(
+            self._text_blocks, self._dpr, 1, group_ink,
+            lambda sz, s: _qt_line_width(group_metrics(sz), s),
+        ) if auto and not self._allow_font_overflow else {}
+        for index, block in enumerate(self._text_blocks):
             block.truncated = False
             text = block.translated_text
             if self._expanded and block.preserve_source:
@@ -525,6 +538,7 @@ class TranslationOverlayWindow(QWidget):
                     min_size=minimum,
                     max_size=maximum,
                     source=logical_source,
+                    group_start=starts.get(index),
                     width_reference=block.source_text if block.match_source_width else "",
                     widen_horizontal=block.widen_horizontal,
                     horizontal_alignment=block.horizontal_alignment,
