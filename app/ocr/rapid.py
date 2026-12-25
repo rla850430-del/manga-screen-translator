@@ -16,6 +16,34 @@ from .common import (
 )
 
 
+_DML_REC_MAX_PIXELS = 500_000
+
+
+class _DmlRecSession:
+    def __init__(self, session):
+        self._session = session
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+    def run(self, output_names, input_feed, *args, **kwargs):
+        # Split after padding to limit DirectML workspace without changing line widths.
+        (name, images), = input_feed.items()
+        batch, _, height, width = images.shape
+        step = max(1, _DML_REC_MAX_PIXELS // (height * width))
+        if batch <= step:
+            return self._session.run(output_names, input_feed, *args, **kwargs)
+
+        chunks = []
+        for start in range(0, batch, step):
+            rows = images[start:start + step]
+            outputs = self._session.run(output_names, {name: rows}, *args, **kwargs)
+            if not outputs or any(output.shape[0] != len(rows) for output in outputs):
+                raise ValueError("Unexpected DirectML recognition output batch")
+            chunks.append(outputs)
+        return [np.concatenate(parts, axis=0) for parts in zip(*chunks, strict=True)]
+
+
 def _rapidocr_params_for_language(source_language: str) -> dict[str, object]:
     try:
         import truststore
@@ -297,6 +325,8 @@ class RapidOCREngine:
                 if gpu.get_providers()[0] != "DmlExecutionProvider":
                     return
                 gpu.disable_fallback()
+                if wrapper is recognizer:
+                    gpu = _DmlRecSession(gpu)
                 prepared.append((wrapper, cpu, gpu))
             if self._comic_crops:
                 wrapper, cpu, gpu = prepared[0]
