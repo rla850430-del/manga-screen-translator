@@ -603,6 +603,40 @@ def _measure_vertical_column_ink(glyph_mask: np.ndarray, work_h: int, work_w: in
     return total_ink
 
 
+def _has_narrow_fixed_cells(stack: list[_LineCandidate], cols: np.ndarray, height: float, roi: np.ndarray) -> bool:
+    """Distinguish a narrow monospace grid from square vertical type."""
+    if len(stack) < 8 or len(cols) < 18 * height:
+        return False
+    gaps = [b.yc - a.yc for a, b in zip(stack, stack[1:])]
+    pitch = _median_small(gaps)
+    if not height <= pitch <= 2.5 * height:
+        return False
+    # Clipping can move the centre of one boundary row.
+    outliers = [i for i, gap in enumerate(gaps) if abs(gap - pitch) > 0.15 * pitch]
+    if outliers and (len(outliers) > 1 or outliers[0] not in (0, len(gaps) - 1)
+                     or abs(gaps[outliers[0]] - pitch) > 0.35 * pitch):
+        return False
+    # A repeated cell leaves a spectral peak at its reciprocal width.
+    # Reject stronger wide periods (including vertical column gutters)
+    # so their second harmonic cannot masquerade as a narrow cell.
+    # Zero padding reduces peak loss when the crop ends mid-cell.
+    width = 2 * len(cols)
+    spectrum = np.abs(np.fft.rfft(cols - cols.mean(), n=width))
+    lo = max(1, int(np.ceil(width / min(0.80 * height, 0.62 * pitch))))
+    hi = min(len(spectrum), int(width / (0.45 * height)) + 1)
+    if lo >= hi:
+        return False
+    peak = spectrum[lo:hi].max()
+    wide = spectrum[max(1, int(width / (3.5 * pitch))):lo]
+    if peak < 0.09 * cols.sum() or peak <= wide.max(initial=0):
+        return False
+    # A narrow period can also come from repeated parts of Hangul syllables.
+    # Check typical component width, ignoring dots and short strokes.
+    stats = cv2.connectedComponentsWithStats(roi)[2][1:]
+    widths = stats[stats[:, cv2.CC_STAT_HEIGHT] >= 0.45 * height, cv2.CC_STAT_WIDTH]
+    return bool(widths.size and 0.40 * height <= np.median(widths) <= 0.70 * height)
+
+
 def _evaluate_stack(
     stack: list[_LineCandidate],
     glyph_mask: np.ndarray,
@@ -661,7 +695,8 @@ def _evaluate_stack(
         np.mean(col_proj < VALLEY_THRESHOLD_RATIO * col_mean)
     )
     if proj_aniso < MIN_PROJ_ANISOTROPY or valley_adv < MIN_VALLEY_ADVANTAGE:
-        return 0.0, "vertical_dominant"
+        if not _has_narrow_fixed_cells(stack, col_proj, h_med, roi):
+            return 0.0, "vertical_dominant"
 
     line_factor = _clamp01((long_lines - (MIN_LONG_LINES - 1)) / 5.0)
     height_factor = _clamp01(1.0 - (h_disp / max(1e-6, MAX_HEIGHT_DISPERSION)))

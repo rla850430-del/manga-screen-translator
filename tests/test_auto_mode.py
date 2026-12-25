@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from app.config import AUTO_DETECTION_MODE, AppConfig, DETECTION_MODES, SOURCE_LANGUAGES
 from app.localization import localize, retranslate_ui_text
@@ -406,7 +407,65 @@ class _RecordingFactory(OCRFactory):
         return _Restorer()
 
 
+def _log_frame(scale, count, kind, pitch, size=13):
+    font = ImageFont.truetype("consola.ttf", round(size * scale))
+    img = Image.new("L", (round(760 * scale), round(560 * scale)), 255)
+    draw = ImageDraw.Draw(img)
+    for i in range(count):
+        message = ("Loading resource from local cache", "Connection established successfully",
+                   "Waiting for response from server")[i % 3 if kind == 2 else 0]
+        line = f"[12:34:{i if kind else 0:02}] INFO worker {i if kind == 1 else 0:02} - {message}"
+        draw.text((round(15 * scale), round((10 + i * pitch) * scale)), line, font=font, fill=0)
+    return cv2.cvtColor(np.asarray(img), cv2.COLOR_GRAY2BGR)
+
+
 class ModeSelectorTests(unittest.TestCase):
+    def test_fixed_width_logs(self):
+        for scale in (1, 1.25, 1.5):
+            for pitch in (14, 15):
+                for count in (8, 15, 23, 35):
+                    for kind in range(3):
+                        frame = _log_frame(scale, count, kind, pitch)
+                        for dark in (False, True):
+                            with self.subTest(scale=scale, pitch=pitch, count=count, kind=kind, dark=dark):
+                                result = choose_document_mode(255 - frame if dark else frame)
+                                self.assertTrue(result.document, result)
+
+    def test_widely_spaced_logs(self):
+        for size, pitch, scale in ((14, 22, 1), (14, 22, 1.25), (14, 22, 1.5),
+                                   (16, 22, 1.5), (16, 28, 1)):
+            with self.subTest(size=size, pitch=pitch, scale=scale):
+                self.assertTrue(choose_document_mode(_log_frame(scale, 15, 0, pitch, size)).document)
+
+    def test_clipped_log_boundary(self):
+        frame = _log_frame(1, 25, 0, 14)
+        ink = np.flatnonzero(frame[:, :, 0].min(axis=1) < 128)
+        for cropped in (frame[ink[0] + 5:], frame[:ink[-1] - 4]):
+            self.assertTrue(choose_document_mode(cropped).document)
+
+    def test_aligned_vertical_novel(self):
+        for face, chars, ruby in (
+            ("malgun.ttf", "\uac00\ub098\ub2e4\uc774\ub9ac\uae30\ubbf8", "\uac00\ub098"),
+            ("msgothic.ttc", "\u65e5\u672c\u8a9e\u306e\u6587\u7ae0\u3092", "\u3042\u3044"),
+            ("simsun.ttc", "\u4ed6\u4eec\u6cbf\u7740\u6cb3\u8fb9\u6162", "\u6cb3\u8fb9"),
+        ):
+            font = ImageFont.truetype(face, 18)
+            small = ImageFont.truetype(face, 9)
+            for annotate in (False, True):
+                img = Image.new("L", (760, 560), 255)
+                draw = ImageDraw.Draw(img)
+                step = 32 if annotate else 24
+                for x in range(40, 725, step):
+                    for y in range(20, 520, 21):
+                        index = x // step + y // 21
+                        draw.text((x, y), chars[index % len(chars)], font=font, fill=0)
+                        if annotate and index % 3:
+                            draw.text((x + 19, y), ruby[index % 2], font=small, fill=0)
+                frame = cv2.cvtColor(np.asarray(img), cv2.COLOR_GRAY2BGR)
+                for image in (frame, 255 - frame):
+                    with self.subTest(face=face, ruby=annotate, dark=image is not frame):
+                        self.assertFalse(choose_document_mode(image).document)
+
     def test_synthetic_horizontal_document_selects_document(self):
         for dark in (False, True):
             with self.subTest(dark=dark):
