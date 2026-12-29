@@ -173,7 +173,7 @@ class GroupTests(unittest.TestCase):
             self.assertEqual(layout.lines[0].x, 0)
         for fast in (True, False):
             for auto, overflow in ((False, False), (True, True)):
-                self.assertFalse(any(s for s, _ in self.render(blocks, fast, auto, overflow)))
+                self.assertEqual(any(s for s, _ in self.render(blocks, fast, auto, overflow)), auto)
 
     def test_real_ink_across_different_sentences(self):
         from PIL import Image, ImageDraw, ImageFont

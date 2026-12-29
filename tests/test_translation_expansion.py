@@ -206,7 +206,7 @@ class TranslationExpansionTests(unittest.TestCase):
 
     def test_folded_pixels_match_base_revision_with_the_same_runtime_font(self):
         root = Path(__file__).resolve().parents[1]
-        revision = "9a04a70"
+        revision = "ea1d79d"
         try:
             sources = {
                 name: subprocess.check_output(["git", "show", f"{revision}:app/{name}.py"],
@@ -228,18 +228,16 @@ class TranslationExpansionTests(unittest.TestCase):
             self.block((100, 50, 120, 75), "VERTICAL TEXT", vertical=True),
             self.block((200, 80, 315, 120), "OK …"),
         ]
-        for dpr in (1, 1.25, 2):
+        for dpr in (1, 1.25, 1.5, 2):
             self.screen.devicePixelRatio.return_value = dpr
-            for backend, allow_overflow in (("Qt", False), ("Qt", True), ("patch", False)):
+            for backend, allow_overflow in (("Qt", False), ("patch", False)):
                 with self.subTest(dpr=dpr, backend=backend, allow_overflow=allow_overflow):
                     if backend == "Qt":
                         self.window.set_text(self.rect, deepcopy(blocks), auto=False, minimum=10,
                                              maximum=16, font_path=self.font, source_frame=self.frame,
                                              allow_overflow=allow_overflow)
                     else:
-                        # Keep the original pixel comparison with the legacy stroke.
-                        with patch("app.renderer.can_skip_outline", return_value=False):
-                            self.show_frame(backend, deepcopy(blocks))
+                        self.show_frame(backend, deepcopy(blocks))
                     old_blocks = [renderer.RenderedBlock(
                         b.xyxy, b.source_text, b.translated_text, b.vertical, b.fg_rgb, b.bg_rgb,
                     ) for b in blocks]
@@ -253,12 +251,28 @@ class TranslationExpansionTests(unittest.TestCase):
                             max_font_size=16, auto_font_size=False, dpr=dpr,
                         )
                         baseline.set_patch(self.rect, old_patch, source_frame=self.frame)
-                    if allow_overflow:
-                        # Compare legacy geometry separately from the new outside-background stroke.
-                        with patch("app.overlay.contrast_outline", return_value=None):
-                            np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
-                    else:
-                        np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
+                    np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
+
+    def test_fitting_horizontal_pixels_are_identical_in_both_modes(self):
+        for dpr in (1, 1.25, 1.5, 2):
+            self.screen.devicePixelRatio.return_value = dpr
+            for auto in (True, False):
+                for backend in ("Qt", "patch"):
+                    frames = []
+                    for overflow in (False, True):
+                        block = self.block((10, 10, 300, 110), "OK …")
+                        block.preserve_color = True
+                        if backend == "Qt":
+                            self.window.set_text(self.rect, [block], auto=auto, minimum=10, maximum=16,
+                                                 font_path=self.font, source_frame=self.frame,
+                                                 allow_overflow=overflow)
+                            frames.append(self.window.translated_frame())
+                        else:
+                            frames.append(build_overlay_patch(
+                                self.frame, self.mask, [block], self.font, max_font_size=16,
+                                auto_font_size=auto, allow_overflow=overflow, dpr=dpr).rgba)
+                        self.assertFalse(block.truncated)
+                    np.testing.assert_array_equal(*frames)
 
     def test_folded_patch_matches_zero_horizontal_stroke(self):
         baseline = TranslationOverlayWindow()

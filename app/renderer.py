@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from bisect import bisect_right
 from functools import lru_cache, partial
 from itertools import accumulate
@@ -14,7 +14,7 @@ import numpy as np
 import regex
 from PIL import Image, ImageDraw, ImageFont
 
-from app.config import MIN_LOGICAL_FONT_SIZE
+from app.config import MIN_LOGICAL_FONT_SIZE, MIN_MANUAL_FONT_SIZE
 
 TARGET_FONT_MAP = {
     "일본어": [
@@ -88,6 +88,8 @@ class RenderedBlock:
     full_translated_text: str | None = None
     match_source_width: bool = False
     group_language: str = ""
+    # Retain only this block's most recent screen layout. No font, painter or frame references.
+    _layout_cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
 
 def _place_expanded_text(anchor, width, height, visible, occupied):
@@ -915,6 +917,7 @@ def _draw_vertical_text(
     rtl: bool = False,
     allow_below_floor: bool = False,
     measurements=None,
+    reserved=None,
 ) -> bool:
     x1, y1, x2, y2 = bounds
     box_w, box_h = x2 - x1, y2 - y1
@@ -933,7 +936,7 @@ def _draw_vertical_text(
         if allow_below_floor and min_size > 1:
             return _draw_vertical_text(
                 draw, text, font_path, bounds, center, 1, min_size - 1,
-                source_glyph_size, fg_color, stroke_color, rtl, allow_below_floor=True, measurements=measurements,
+                source_glyph_size, fg_color, stroke_color, rtl, allow_below_floor=True, measurements=measurements, reserved=reserved,
             )
         if allow_below_floor:
             best = _fit_vertical_at_size(
@@ -960,6 +963,8 @@ def _draw_vertical_text(
             height = glyph_h + (max(1, max(map(len, columns))) - 1) * row_pitch
             left = max(x1, min(round(cx - width / 2), x2 - width))
             top = max(y1, min(round(cy - height / 2), y2 - height))
+            if reserved is not None:
+                reserved.append((left, top, left + width, top + height))
             for column, chars in enumerate(reversed(columns) if rtl else columns):
                 col_x = left + column * col_pitch
                 for row, char in enumerate(chars):
@@ -976,6 +981,8 @@ def _draw_vertical_text(
             if ew <= box_w and eh <= box_h:
                 left = max(x1, min(round(cx - ew / 2), x2 - ew))
                 top = max(y1, min(round(cy - eh / 2), y2 - eh))
+                if reserved is not None:
+                    reserved.append((left, top, left + ew, top + eh))
                 draw.text(
                     (left - ebx1, top - eby1), ellipsis, font=font, fill=(*fg_color, 255),
                     stroke_width=stroke, stroke_fill=(*stroke_color, 255),
@@ -997,6 +1004,8 @@ def _draw_vertical_text(
     cx, cy = center
     left = max(x1, min(round(cx - width / 2), x2 - width))
     top = max(y1, min(round(cy - height / 2), y2 - height))
+    if reserved is not None:
+        reserved.append((left, top, left + width, top + height))
     for column, chars in enumerate(reversed(columns) if rtl else columns):
         col_x = left + column * col_pitch
         for row, char in enumerate(chars):
@@ -1575,18 +1584,21 @@ def layout_horizontal_text(
     measure_ink_height: Callable[[int, str], int],
     measure_advance: Callable[[int, str], float],
     measure_line: Callable[[int, str, int], tuple[int, int, int, int]],
-    min_floor: int = MIN_LOGICAL_FONT_SIZE,
+    min_floor: int | None = None,
     display_text: Callable[[int, str], str] = lambda _size, text: text,
     measure_width: Callable[[int, str, int], float] | None = None,
     measure_unit_advance: Callable[[int, str], float] | None = None,
     width_reference: str = "",
     group_start: GroupStart | None = None,
+    expanding: bool = False,
+    horizontal_only: bool = False,
 ) -> HorizontalTextLayout:
     """Place horizontal text inside a fixed box following the stage-2 layout policy."""
     text = text.strip()
     x1, y1, x2, y2 = box
     box_w, box_h = x2 - x1, y2 - y1
-    base_floor = max(1, min_floor)
+    base_floor = max(1, min_floor if min_floor is not None else (
+        MIN_LOGICAL_FONT_SIZE if auto or widen_horizontal else MIN_MANUAL_FONT_SIZE))
     floor = base_floor if (auto or widen_horizontal) else max(base_floor, min_size)
     if box_w <= 0 or box_h <= 0:
         return HorizontalTextLayout(floor, stroke_for_size(floor), (), truncated=bool(text.strip()))
@@ -1688,7 +1700,7 @@ def layout_horizontal_text(
                                         split_words=split_words, compact=compact,
                                         require_whole_words=size > floor, fits_at_floor=fits_at_floor,
                                         candidate_advance=(lambda unit: measure_unit_advance(size, unit))
-                                        if use_prefix else None,
+                                        if use_prefix or (expanding and measure_unit_advance) else None,
                                         candidate_width=line_width - 2 * stroke + 1)
             if lines is None:
                 break
@@ -1708,6 +1720,10 @@ def layout_horizontal_text(
             if not split_words:
                 preferred = lines, boxes
         return None, preferred
+
+    if horizontal_only:
+        layout, _ = fit_at_size(start_size)
+        return layout or HorizontalTextLayout(start_size, stroke_for_size(start_size), (), True)
 
     probe = _estimate_horizontal_size(start_size, floor, box_w, box_h, text, measure_advance)
     estimated_fit = fit_at_size(probe)[0] if probe < start_size else None
@@ -1731,6 +1747,202 @@ def layout_horizontal_text(
     return _truncate_lines_at_floor(lines, boxes, box, cy, floor, floor_stroke,
                                     source, source_rows, widen_horizontal,
                                     horizontal_alignment, measure_line)
+
+
+def _cached_horizontal(block, box, options, font_key, layout_fn):
+    key = (font_key, block.translated_text, box, options['auto'], options['min_size'],
+           options['max_size'], options['source'], options.get('group_start'),
+           options.get('width_reference'), options['fallback_start_size'],
+           options['horizontal_alignment'], options['stroke_for_size'](12))
+    cache = block._layout_cache
+    initial = cache.get('initial')
+    if initial is None or cache.get('key') != key:
+        initial = layout_fn(block.translated_text, box, **options)
+        cache.clear()
+        cache.update(initial=initial, key=key)
+    return initial
+
+
+def _free_axis(anchor, screen, obstacles, axis, gap, fixed_left=False):
+    """Grow one axis. A pair of competing edges shares the gap symmetrically."""
+    cross = 1 - axis
+    lo, hi = anchor[axis], anchor[axis + 2]
+    start, end = screen[axis], screen[axis + 2]
+    for rect, wants_before, wants_after in obstacles:
+        if rect[cross] >= anchor[cross + 2] or rect[cross + 2] <= anchor[cross]:
+            continue
+        a, b = rect[axis], rect[axis + 2]
+        if b <= lo:
+            start = max(start, (lo + b + gap + 1) // 2 if wants_after else b + gap)
+        elif a >= hi:
+            end = min(end, (hi + a - gap) // 2 if wants_before else a - gap)
+        else:
+            # Never enlarge an existing intersection along this axis.
+            if a < lo:
+                start = lo
+            if b > hi:
+                end = hi
+    result = list(anchor)
+    result[axis] = lo if fixed_left else min(lo, start)
+    result[axis + 2] = max(hi, end)
+    return tuple(result)
+
+
+def _ink_bounds(layout, anchor):
+    if not layout.lines:
+        return anchor
+    return (min(l.x for l in layout.lines), min(l.y for l in layout.lines),
+            max(l.x + l.ink_box[2] - l.ink_box[0] for l in layout.lines),
+            max(l.y + l.ink_box[3] - l.ink_box[1] for l in layout.lines))
+
+
+def _least_overlap(layout, bounds, obstacles, fixed_left):
+    if not layout.lines:
+        return layout
+    x, y, r, b = _ink_bounds(layout, bounds)
+    xs, ys = {0}, {0}
+    for left, top, right, bottom in obstacles:
+        if left < r and right > x and top < b and bottom > y:
+            if not fixed_left:
+                xs.update((left - r, right - x))
+            ys.update((top - b, bottom - y))
+
+    def offsets(values, low, high):
+        return sorted({max(low, min(high, v)) for v in values}, key=lambda v: (abs(v), v))[:4]
+
+    def score(move):
+        dx, dy = move
+        area = sum(max(0, min(r + dx, c) - max(x + dx, a)) *
+                   max(0, min(b + dy, d) - max(y + dy, t)) for a, t, c, d in obstacles)
+        return area, abs(dx) + abs(dy)
+
+    dx, dy = min(((u, v) for u in offsets(xs, bounds[0] - x, bounds[2] - r)
+                  for v in offsets(ys, bounds[1] - y, bounds[3] - b)), key=score)
+    return replace(layout, lines=tuple(replace(l, x=l.x + dx, y=l.y + dy) for l in layout.lines))
+
+
+def layout_overflow_horizontal(blocks, pending, screen, *, canvas=None, divisor=1, gap=2, reserved=()):
+    """Plan only failed regular boxes, in output pixels. Never mutate OCR coordinates."""
+    if not pending:
+        return {}
+    originals = {}
+    protected = []
+    occupied = list(reserved)
+    for i, block in enumerate(blocks):
+        x, y, r, b = (round(v / divisor) for v in block.xyxy)
+        rect = x, y, max(x + 1, r), max(y + 1, b)
+        originals[i] = rect
+        if block.preserve_source:
+            protected.append(rect)
+        if block.display_bounds:
+            occupied.append(tuple(round(v / divisor) for v in block.display_bounds))
+
+    anchors, fixed, starts, limits = {}, {}, {}, {}
+    for i, opts in pending.items():
+        x, y, r, b = originals[i]
+        # Choose the monitor using the centre of the canvas-clipped source.
+        left, top, right, bottom = canvas if canvas is not None else screen
+        x, y, r, b = max(x, left), max(y, top), min(r, right), min(b, bottom)
+        if x >= r or y >= b:
+            continue
+        limit = canvas
+        if (screen[0] <= (x + r) / 2 < screen[2]
+                and screen[1] <= (y + b) / 2 < screen[3]):
+            limit = screen
+            x, y, r, b = max(x, screen[0]), max(y, screen[1]), min(r, screen[2]), min(b, screen[3])
+        anchor = x, y, r, b
+        limits[i] = limit
+        anchors[i] = anchor
+        source = opts['source']
+        fixed[i] = bool(source and source.left_aligned)
+        floor = opts['min_size']
+        group = opts.get('group_start')
+        cache = blocks[i]._layout_cache
+        if 'start' in cache:
+            starts[i] = cache['start']
+            continue
+        target = _target_source_ink_height(source) if source else None
+        size = group.size if group else (_resolve_start_font_size(
+            blocks[i].translated_text, target, floor, opts['measure_ink_height'])
+            if target else opts['fallback_start_size'] if opts['auto'] else opts['max_size'])
+        starts[i] = max(floor, size if opts['auto'] else min(size, opts['max_size']))
+
+        if 'key' in cache:
+            cache['start'] = starts[i]
+
+    def attempt(i, bounds, start, floor, *, horizontal_only=False):
+        cache = blocks[i]._layout_cache
+        key = anchors[i], bounds, start, floor, horizontal_only
+        if key in cache:
+            return cache[key]
+        opts = pending[i].copy()
+        opts.update(auto=False, min_size=floor, max_size=start, min_floor=floor,
+                    width_reference='', group_start=None, expanding=True, horizontal_only=horizontal_only)
+        if opts['source'] is None:
+            opts['source'] = SourceLayout(anchors[i], start, False)
+        layout = layout_horizontal_text(blocks[i].translated_text, bounds, **opts)
+        if 'key' in cache:
+            if len(cache) >= 8:
+                del cache[next(k for k in cache if isinstance(k, tuple))]
+            cache[key] = layout
+        return layout
+
+    order = sorted(anchors, key=lambda i: (anchors[i][1], anchors[i], blocks[i].source_text,
+                                           blocks[i].translated_text, repr(blocks[i].source_layout)))
+    results, wide, failed = {}, {}, []
+    for i in order:
+        obstacles = [(rect, j in anchors and not fixed[j], j in anchors)
+                     for j, rect in originals.items() if j != i]
+        obstacles.extend((rect, False, False) for rect in occupied)
+        wide[i] = _free_axis(anchors[i], limits[i], obstacles, 0, gap, fixed[i])
+        layout = attempt(i, wide[i], starts[i], pending[i]['min_size'], horizontal_only=True)
+        if not layout.truncated:
+            results[i] = wide[i], layout
+            occupied.append(_ink_bounds(layout, wide[i]))
+        else:
+            failed.append(i)
+
+    remaining = []
+    for i in failed:
+        obstacles = [(rect, False, False) for j, rect in originals.items() if j != i]
+        obstacles.extend((wide[j], True, True) for j in failed if j != i)
+        obstacles.extend((rect, False, False) for rect in occupied)
+        bounds = _free_axis(wide[i], limits[i], obstacles, 1, gap)
+        layout = attempt(i, bounds, starts[i], pending[i]['min_size'])
+        if layout.truncated:
+            remaining.append(i)
+        else:
+            results[i] = bounds, layout
+            occupied.append(_ink_bounds(layout, bounds))
+
+    for i in remaining:
+        floor = pending[i]['min_size']
+        barriers = [(rect, False, False) for rect in protected]
+        fixed_left = fixed[i]
+        while True:
+            candidates = []
+            for axis in (0, 1):
+                bounds = anchors[i]
+                for direction in (axis, 1 - axis):
+                    bounds = _free_axis(bounds, limits[i], barriers, direction, gap,
+                                        direction == 0 and fixed_left)
+                if candidates and bounds == candidates[0][0]:
+                    break
+                layout = attempt(i, bounds, floor, floor)
+                candidates.append((bounds, layout))
+                if not layout.truncated:
+                    break
+            bounds, layout = max(candidates, key=lambda item: (
+                not item[1].truncated, sum(len(line.text) for line in item[1].lines)))
+            if layout.lines or not fixed_left:
+                break
+            # Restart from the anchor so a distant row cannot block widening.
+            fixed_left = False
+        others = [rect for j, rect in originals.items() if j != i] + occupied
+        layout = _least_overlap(layout, bounds, others, fixed_left)
+        results[i] = bounds, layout
+        occupied.append(_ink_bounds(layout, bounds))
+    return results
 
 
 def _fit_text_layout(
@@ -1921,23 +2133,58 @@ def build_overlay_patch(
         return _horizontal_ink_box(_get_font(size), line, stroke)
 
     @lru_cache(maxsize=None)
+    def expanded_line(size, line, stroke):
+        # FreeType includes bearings and stroke in this box. Avoid rasterizing every
+        # candidate a second time while exploring neighbouring space.
+        return _get_font(size).getbbox(line, stroke_width=stroke)
+
+    @lru_cache(maxsize=None)
     def has_middle_dot(size):
         return _pillow_has_middle_dot(_get_font(size))
 
     # Convert logical font floor and configured sizes to physical capture pixels once.
     scale = float(dpr) if dpr and dpr > 0 else 1.0
     floor_px = max(1, math.ceil(MIN_LOGICAL_FONT_SIZE * scale))
-    scaled_min_font = max(1, math.ceil(min_font_size * scale))
+    manual_floor = math.ceil(MIN_MANUAL_FONT_SIZE * scale)
+    scaled_min_font = max(manual_floor, math.ceil(min_font_size * scale))
     scaled_max_font = max(1, round(max_font_size * scale))
 
+    @lru_cache(maxsize=None)
     def group_ink(size, sample):
         bounds = _ink_box(_get_font(size), sample, 0)
         return bounds[3] - bounds[1]
 
     starts = group_starts(
         blocks, scale, scale, group_ink, lambda sz, s: _pillow_line_width(_get_font(sz), s),
-    ) if auto_font_size and not allow_overflow else {}
-    expanded_blocks = []
+    ) if auto_font_size else {}
+    pending, colors, reserved = {}, {}, []
+
+    def paint_horizontal(hlayout, bounds, blk, fg_color, stroke_color, *, planned=False):
+        x1, y1, x2, y2 = bounds
+        source = blk.source_layout
+        font = _get_font(hlayout.font_size)
+        # Center the visible pixels, then constrain the drawing origin by the
+        # full measured bounds so bearings cannot extend beyond the box.
+        ink_lines = hlayout.lines if planned else _position_lines(
+            [line.text for line in hlayout.lines],
+            [_ink_box(font, line.text, hlayout.stroke) for line in hlayout.lines],
+            [line.y for line in hlayout.lines],
+            (x1, y1, x2, y2), hlayout.stroke, source, blk.widen_horizontal, blk.horizontal_alignment,
+        )
+        for placed, fitted in zip(ink_lines, hlayout.lines):
+            bx1, by1, _, _ = placed.ink_box
+            fit_left, _, fit_right, _ = fitted.ink_box
+            draw_x = max(x1 - fit_left, min(placed.x - bx1, x2 - fit_right))
+            draw.text(
+                (draw_x, placed.y - by1),
+                placed.text,
+                font=font,
+                fill=(*fg_color, 255),
+                stroke_width=hlayout.stroke,
+                stroke_fill=(*stroke_color, 255),
+            )
+
+    expanded_blocks = {}
     for index, blk in enumerate(blocks):
         if blk.preserve_source or not blk.translated_text.strip():
             continue
@@ -1952,7 +2199,7 @@ def build_overlay_patch(
         x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
 
         glyph_size = source.glyph_size if auto_font_size and source else None
-        vert_floor = floor_px if (auto_font_size or blk.widen_horizontal) else max(floor_px, scaled_min_font)
+        vert_floor = floor_px if (auto_font_size or blk.widen_horizontal) else scaled_min_font
         if glyph_size is None:
             min_size = vert_floor
             max_size = max(vert_floor, scaled_max_font)
@@ -1974,128 +2221,93 @@ def build_overlay_patch(
             x1, y1, x2, y2 = max(x1, vx1), max(y1, vy1), min(x2, vx2), min(y2, vy2)
             if x1 >= x2 or y1 >= y2:
                 continue
-        if index in expanded_indices:
+        overflow_mode = allow_overflow and not blk.widen_horizontal
+        plan_horizontal = overflow_mode and not blk.vertical and blk.display_bounds is None
+        if index in expanded_indices and not plan_horizontal:
             blk.truncated = True
             left, top, right, bottom = blk.xyxy
             anchor = (max(0, left), max(0, top), min(w, right), min(h, bottom))
             if anchor[0] < anchor[2] and anchor[1] < anchor[3]:
-                expanded_blocks.append((blk, anchor, _get_font(min_size), fg_color, stroke_color))
+                expanded_blocks[index] = blk, anchor, _get_font(min_size), fg_color, stroke_color
             continue
-        overflow_mode = allow_overflow and not blk.widen_horizontal
-        if overflow_mode:
+        if overflow_mode and blk.vertical:
             # Keep the preferred size and give the text room along its writing direction.
             min_size = max_size = max(1, round(glyph_size)) if glyph_size is not None else scaled_max_font
+            if not auto_font_size and min_font_size < MIN_LOGICAL_FONT_SIZE:
+                min_size = scaled_min_font
+                max_size = max(min_size, max_size)
             glyph_size = None
-            if blk.vertical:
-                height = min(h, max(y2 - y1, max_size * 4))
-                y1 = max(0, min(round(cy - height / 2), h - height))
-                y2 = y1 + height
-                x1, x2 = 0, w
-                if _fit_vertical_at_size(
-                    blk.translated_text, resolved_font, max_size, (x1, y1, x2, y2),
-                    None, max_size, allow_split=True, measurements=vertical_measurements,
-                ) is None:
-                    y1, y2 = 0, h
-            else:
-                width = min(w, max(x2 - x1, max_size * 4))
-                x1 = max(0, min(round(cx - width / 2), w - width))
-                x2 = x1 + width
+            height = min(h, max(y2 - y1, max_size * 4))
+            y1 = max(0, min(round(cy - height / 2), h - height))
+            y2 = y1 + height
+            x1, x2 = 0, w
+            if _fit_vertical_at_size(
+                blk.translated_text, resolved_font, max_size, (x1, y1, x2, y2),
+                None, max_size, allow_split=True, measurements=vertical_measurements,
+            ) is None:
                 y1, y2 = 0, h
         if blk.vertical:
             blk.truncated = _draw_vertical_text(
                 draw, blk.translated_text, resolved_font, (x1, y1, x2, y2),
                 (cx, cy), min_size, max_size, glyph_size, fg_color, stroke_color,
-                blk.vertical_rtl, allow_below_floor=overflow_mode, measurements=vertical_measurements,
+                blk.vertical_rtl, allow_below_floor=overflow_mode and (auto_font_size or min_font_size >= MIN_LOGICAL_FONT_SIZE),
+                measurements=vertical_measurements,
+                reserved=reserved if overflow_mode else None,
             )
-            continue
-
-        if overflow_mode:
-            layout = _fit_text_layout(
-                draw, blk.translated_text, resolved_font, x2 - x1, y2 - y1,
-                min_size, max_size, glyph_size,
-            )
-            if layout is None:
-                layout = _fit_text_layout(
-                    draw, blk.translated_text, resolved_font, x2 - x1, y2 - y1,
-                    1, max(1, min_size - 1), glyph_size,
-                )
-            if layout is None:
-                continue
-
-            font, lines, boxes, gap = layout
-            stroke = min(3, font.size // 9)
-            total_h = sum(bb[3] - bb[1] for bb in boxes) + gap * (len(lines) - 1)
-            cur_y = max(y1, min(round(cy - total_h / 2), y2 - total_h))
-            left_aligned = source is not None and source.left_aligned
-            text_width = max(bb[2] - bb[0] for bb in boxes)
-            left_anchor = max(x1, min(left - stroke, x2 - text_width))
-
-            for line, (bx1, by1, bx2, by2) in zip(lines, boxes):
-                width = bx2 - bx1
-                if left_aligned:
-                    tx = left_anchor
-                else:
-                    tx = max(x1, min(round(cx - width / 2), x2 - width))
-                draw.text(
-                    (tx - bx1, cur_y - by1),
-                    line,
-                    font=font,
-                    fill=(*fg_color, 255),
-                    stroke_width=stroke,
-                    stroke_fill=(*stroke_color, 255),
-                )
-                cur_y += by2 - by1 + gap
             continue
 
         omit_outline = (
-            blk.custom_color is None and not allow_overflow
+            blk.custom_color is None and not (allow_overflow and (blk.widen_horizontal or blk.display_bounds is not None))
             and x1 < x2 and y1 < y2
             and can_skip_outline(fg_color, restored=inpainted_bgr[y1:y2, x1:x2])
         )
-        hlayout = layout_horizontal_text(
-            blk.translated_text,
-            (x1, y1, x2, y2),
+        options = dict(
             auto=auto_font_size,
             group_start=starts.get(index),
             min_size=scaled_min_font,
             max_size=scaled_max_font,
-            min_floor=floor_px,
+            min_floor=floor_px if auto_font_size or blk.widen_horizontal else manual_floor,
             source=source,
             widen_horizontal=blk.widen_horizontal,
             horizontal_alignment=blk.horizontal_alignment,
             fallback_start_size=scaled_max_font,
             stroke_for_size=lambda sz: 0 if omit_outline else min(3, sz // 9),
-            measure_ink_height=lambda sz, sample: (
-                (lambda b: b[3] - b[1])(_ink_box(_get_font(sz), sample, 0))
-            ),
+            measure_ink_height=group_ink,
             measure_advance=lambda sz, s: _pillow_line_width(_get_font(sz), s),
             measure_line=measure_line,
             measure_width=measure_width,
             measure_unit_advance=measure_unit_advance,
             display_text=lambda sz, s: _display_text(s, lambda: has_middle_dot(sz)),
         )
+        if plan_horizontal:
+            hlayout = _cached_horizontal(blk, (x1, y1, x2, y2), options,
+                                         (resolved_font, scale, omit_outline), layout_horizontal_text)
+        else:
+            hlayout = layout_horizontal_text(blk.translated_text, (x1, y1, x2, y2), **options)
         blk.truncated = hlayout.truncated
-        font = _get_font(hlayout.font_size)
-        # Center the visible pixels, then constrain the drawing origin by the
-        # full measured bounds so bearings cannot extend beyond the box.
-        ink_lines = _position_lines(
-            [line.text for line in hlayout.lines],
-            [_ink_box(font, line.text, hlayout.stroke) for line in hlayout.lines],
-            [line.y for line in hlayout.lines],
-            (x1, y1, x2, y2), hlayout.stroke, source, blk.widen_horizontal, blk.horizontal_alignment,
-        )
-        for placed, fitted in zip(ink_lines, hlayout.lines):
-            bx1, by1, _, _ = placed.ink_box
-            fit_left, _, fit_right, _ = fitted.ink_box
-            draw_x = max(x1 - fit_left, min(placed.x - bx1, x2 - fit_right))
-            draw.text(
-                (draw_x, placed.y - by1),
-                placed.text,
-                font=font,
-                fill=(*fg_color, 255),
-                stroke_width=hlayout.stroke,
-                stroke_fill=(*stroke_color, 255),
-            )
+        if hlayout.truncated and plan_horizontal:
+            options.update(min_size=vert_floor, measure_line=expanded_line,
+                           stroke_for_size=lambda sz: max(1, min(3, sz // 9)))
+            pending[index] = options
+            colors[index] = fg_color, stroke_color
+            continue
+        paint_horizontal(hlayout, (x1, y1, x2, y2), blk, fg_color, stroke_color)
+
+    if pending:
+        visible = visible_bounds if visible_bounds is not None else (0, 0, w, h)
+        plans = layout_overflow_horizontal(blocks, pending, visible, canvas=(0, 0, w, h),
+                                           gap=math.ceil(2 * scale), reserved=reserved)
+        for index, (bounds, layout) in plans.items():
+            blk = blocks[index]
+            blk.truncated = layout.truncated
+            if layout.truncated and index in expanded_indices:
+                left, top, right, bottom = blk.xyxy
+                anchor = max(0, left), max(0, top), min(w, right), min(h, bottom)
+                expanded_blocks[index] = blk, anchor, _get_font(layout.font_size), *colors[index]
+                continue
+            if expanded_indices:
+                reserved.append(_ink_bounds(layout, bounds))
+            paint_horizontal(layout, bounds, blk, *colors[index], planned=True)
 
     # Reveal the source beneath failed translations before placing the expanded text.
     for blk in blocks:
@@ -2107,9 +2319,10 @@ def build_overlay_patch(
     if expanded_blocks:
         visible = visible_bounds if visible_bounds is not None else (0, 0, w, h)
         occupied = [blk.display_bounds or blk.xyxy for index, blk in enumerate(blocks)
-                    if index not in expanded_indices]
+                    if index not in expanded_blocks] + reserved
         if visible[0] < visible[2] and visible[1] < visible[3]:
-            for blk, anchor, font, fg_color, stroke_color in expanded_blocks:
+            for index in sorted(expanded_blocks):
+                blk, anchor, font, fg_color, stroke_color = expanded_blocks[index]
                 stroke = min(3, font.size // 9)
                 bounds, glyphs = layout_expanded_text(
                     blk, anchor, visible, occupied, font.size,

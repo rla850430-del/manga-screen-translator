@@ -18,6 +18,7 @@ _protected_paths: set[Path] = set()
 # Re-export persisted identifiers for compatibility with existing app modules.
 from app.languages import AUTO_DETECTION_MODE, SOURCE_LANGUAGES, TARGET_LANGUAGES, DETECTION_MODES
 
+MIN_MANUAL_FONT_SIZE = 6
 MIN_LOGICAL_FONT_SIZE = 10
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -204,8 +205,8 @@ def _validate_settings(settings: dict, defaults: dict) -> None:
 def _migrate_render_settings(settings: dict) -> None:
     for key in ("min_font_size", "max_font_size"):
         value = settings.get(key)
-        if isinstance(value, (int, float)) and value < MIN_LOGICAL_FONT_SIZE:
-            settings[key] = MIN_LOGICAL_FONT_SIZE
+        if isinstance(value, (int, float)) and value < MIN_MANUAL_FONT_SIZE:
+            settings[key] = MIN_MANUAL_FONT_SIZE
     legacy = settings.pop("allow_font_overflow", None)
     if isinstance(legacy, bool):
         settings.setdefault("ellipsize_long_text", not legacy)

@@ -349,11 +349,11 @@ class HorizontalLayoutTests(unittest.TestCase):
                 },
             ).save(cfg_path)
             loaded = AppConfig.load(cfg_path)
-            self.assertEqual((loaded.min_font_size, loaded.max_font_size), (10, 10))
+            self.assertEqual((loaded.min_font_size, loaded.max_font_size), (6, 6))
             self.assertEqual(loaded.user_presets, {
-                "small": {"min_font_size": 10, "max_font_size": 10},
+                "small": {"min_font_size": 6, "max_font_size": 8},
                 "normal": {"min_font_size": 14, "max_font_size": 40},
-                "partial": {"max_font_size": 10},
+                "partial": {"max_font_size": 6},
             })
 
         tiny_box = (10, 10, 60, 28)
@@ -377,7 +377,7 @@ class HorizontalLayoutTests(unittest.TestCase):
                         widen_horizontal=widen, horizontal_alignment="center",
                         fallback_start_size=12, **cbs,
                     )
-                    self.assertGreaterEqual(layout.font_size, 10)
+                    self.assertGreaterEqual(layout.font_size, 10 if auto or widen else 6)
 
         # End-to-end check on widen_horizontal in both Pillow and Qt paths
         frame = np.zeros((60, 120, 3), dtype=np.uint8)
@@ -902,7 +902,7 @@ class HorizontalLayoutTests(unittest.TestCase):
         self.assertTrue(can_skip_outline((0,) * 3, restored=restored))
         self.assertFalse(can_skip_outline((0,) * 3, restored=restored[:, :, ::-1].copy()))
 
-    def test_outline_decision_excludes_vertical_overflow_and_expanded_text(self):
+    def test_outline_decision_includes_regular_overflow_only(self):
         frame = np.full((120, 250, 3), 255, np.uint8)
         for mode in ("vertical", "overflow", "expanded"):
             block = RenderedBlock((10, 10, 80, 60), "src", "가나다", mode == "vertical",
@@ -911,7 +911,10 @@ class HorizontalLayoutTests(unittest.TestCase):
                 build_overlay_patch(frame, None, [block], FONT_PATH,
                                     allow_overflow=mode == "overflow",
                                     expanded_indices=(0,) if mode == "expanded" else ())
-                decision.assert_not_called()
+                if mode == "overflow":
+                    decision.assert_called_once()
+                else:
+                    decision.assert_not_called()
 
     def test_fast_preserved_color_uses_painted_bounds_and_source_pitch(self):
         window = TranslationOverlayWindow()
@@ -1382,7 +1385,7 @@ class HorizontalLayoutTests(unittest.TestCase):
             return 0, 0, size * len(line), size
 
         layout = layout_horizontal_text(
-            value, (0, 0, 480, 270), auto=False, min_size=2, max_size=40,
+            value, (0, 0, 480, 270), auto=False, min_size=10, max_size=40,
             source=None, widen_horizontal=False, horizontal_alignment="center",
             fallback_start_size=40, stroke_for_size=lambda _: 0,
             measure_ink_height=lambda size, _: size,
