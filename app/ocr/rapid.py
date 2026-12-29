@@ -85,12 +85,78 @@ def _rapidocr_params_for_language(source_language: str) -> dict[str, object]:
     }
 
 
+def _has_cleartype_fringe(delta: np.ndarray, far: np.ndarray) -> bool:
+    """Check whether channel offsets correlate with horizontal stroke gradients."""
+    inner = far[:, 1:-1]
+    if not inner.any():
+        return False
+    channels = cv2.split(delta)
+    peaks = [np.abs(channel).max() for channel in channels]
+    for a, b in ((2, 0), (2, 1), (1, 0)):
+        if min(peaks[a], peaks[b]) < 40:
+            continue
+        # Match channel amplitudes before measuring the subpixel shift.
+        u, v = channels[a], channels[b]
+        v = v * float((u * v).sum() / max(1.0, (v * v).sum()))
+        residual = (u - v)[:, 1:-1]
+        if (residual[inner] ** 2).mean() <= 36:
+            continue
+        combined = u + v
+        gradient = combined[:, 2:] - combined[:, :-2]
+        norm = float(np.sqrt((residual ** 2).sum() * (gradient ** 2).sum()))
+        if norm and abs(float((residual * gradient).sum())) / norm >= 0.4:
+            return True
+    return False
+
+
+def _cleartype_ink_color(crop: np.ndarray) -> tuple[int, int, int] | None:
+    """Recover ink from stroke interiors only for lines with ClearType fringing."""
+    if not crop.size or crop.shape[1] < 8:
+        return None
+    border = np.concatenate([crop[0], crop[-1], crop[:, 0], crop[:, -1]])
+    background = np.median(border.astype(np.float32), axis=0)
+    delta = crop - background
+    blue, green, red = cv2.split(np.abs(delta))
+    far = (blue > 40) | (green > 40) | (red > 40)
+    if np.count_nonzero(far) < 20 or not _has_cleartype_fringe(delta, far):
+        return None
+
+    padded = cv2.copyMakeBorder(far.astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT)
+    distance = cv2.distanceTransform(padded, cv2.DIST_L2, 3)[1:-1, 1:-1]
+    pixels = delta[far]
+    edge = np.median(delta[far & (distance < 1.2)], axis=0)
+    gap = np.linalg.norm(pixels - edge, axis=1)
+    fill = np.median(pixels[gap >= 0.85 * np.percentile(gap, 97)], axis=0)
+    # An outline and its fill point in different directions from the background.
+    outlined = float(edge @ fill) < 0.3 * np.linalg.norm(edge) * np.linalg.norm(fill)
+    if outlined:
+        direction = fill - edge
+        projection = (pixels - edge) @ direction / float(direction @ direction)
+        samples = pixels[projection >= 0.8 * np.percentile(projection, 97)]
+        if not samples.size:
+            return None
+    else:
+        # Prefer local distance maxima near the centers of thick strokes.
+        maxima = cv2.dilate(distance, np.ones((3, 3), dtype=np.uint8))
+        ridge = far & (distance >= maxima - 1e-3) & (distance >= np.percentile(distance[far], 60))
+        samples = delta[ridge] if np.count_nonzero(ridge) >= 8 else pixels
+        direction = np.median(samples, axis=0)
+
+    low, high = np.percentile(samples, [10, 90], axis=0)
+    ink = np.clip(background + np.where(direction >= 0, high, low), 0, 255).astype(int)
+    if outlined and np.max(np.abs(ink - background)) < 60:
+        return None
+    return int(ink[2]), int(ink[1]), int(ink[0])
+
+
 def _extract_stroke_mask_and_colors(
     bgr_img: np.ndarray, poly: np.ndarray
 ) -> tuple[np.ndarray, tuple[int, int, int], tuple[int, int, int]]:
     """Estimate foreground/background colors and text-stroke mask inside a detected line polygon."""
     h, w = bgr_img.shape[:2]
     pts = np.round(poly).astype(np.int32).reshape(-1, 2)
+    if not pts.size:
+        return np.zeros((0, 0), dtype=np.uint8), (15, 15, 15), (255, 255, 255)
     x1, y1 = max(0, int(pts[:, 0].min()) - 2), max(0, int(pts[:, 1].min()) - 2)
     x2, y2 = min(w, int(pts[:, 0].max()) + 2), min(h, int(pts[:, 1].max()) + 2)
     if x2 <= x1 or y2 <= y1:
@@ -122,7 +188,9 @@ def _extract_stroke_mask_and_colors(
     bg_pixels = crop[(poly_mask > 0) & (stroke_mask == 0)]
     if fg_pixels.size:
         fg_bgr = np.median(fg_pixels, axis=0)
-        fg_rgb = _sample_ink_color(crop, stroke_mask, (int(fg_bgr[2]), int(fg_bgr[1]), int(fg_bgr[0])))
+        fg_rgb = _cleartype_ink_color(crop) or _sample_ink_color(
+            crop, stroke_mask, (int(fg_bgr[2]), int(fg_bgr[1]), int(fg_bgr[0]))
+        )
     else:
         fg_rgb = (245, 245, 245) if bg_lum < 127.0 else (15, 15, 15)
 
