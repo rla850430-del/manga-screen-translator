@@ -253,7 +253,12 @@ class TranslationExpansionTests(unittest.TestCase):
                             max_font_size=16, auto_font_size=False, dpr=dpr,
                         )
                         baseline.set_patch(self.rect, old_patch, source_frame=self.frame)
-                    np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
+                    if allow_overflow:
+                        # Compare legacy geometry separately from the new outside-background stroke.
+                        with patch("app.overlay.contrast_outline", return_value=None):
+                            np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
+                    else:
+                        np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
 
     def test_folded_patch_matches_zero_horizontal_stroke(self):
         baseline = TranslationOverlayWindow()

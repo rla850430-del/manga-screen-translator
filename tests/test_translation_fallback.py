@@ -71,12 +71,12 @@ class TranslationFallbackTests(unittest.TestCase):
         self.assertFalse(self.translator._cache)
         self.assertEqual(self.batches(), [["a", "b"], ["a"], ["b"]])
 
-    def test_retry_error_keeps_successes_and_stops_later_batches(self):
-        self.engine.chat.side_effect = ['{"2":"C"}', '{"0":"A"}', httpx.ConnectError("offline")]
+    def test_retry_error_keeps_successes_and_continues_later_batches(self):
+        self.engine.chat.side_effect = ['{"2":"C"}', '{"0":"A"}', httpx.ConnectError("offline"), '{"0":"M"}']
         texts = list("abcdefghijklm")
-        self.assertEqual(self.translator.translate_batch(texts), list("AbCdefghijklm"))
-        self.assertEqual(self.batches(), [texts[:12], ["a"], ["b"]])
-        self.assertCountEqual(self.translator._cache.values(), ["A", "C"])
+        self.assertEqual(self.translator.translate_batch(texts), list("AbCdefghijklM"))
+        self.assertEqual(self.batches(), [texts[:12], ["a"], ["b"], ["m"]])
+        self.assertCountEqual(self.translator._cache.values(), ["A", "C", "M"])
 
     def test_saver_batches_after_deduplication(self):
         pipeline = SimpleNamespace(translator=self.translator, low_vram=True)

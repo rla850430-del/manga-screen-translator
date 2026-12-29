@@ -22,6 +22,7 @@ from app.renderer import (
     _display_text,
     _vertical_columns,
     _vertical_search_start,
+    _visible_wrap_lines,
     _wrap_text_verified,
     can_skip_outline,
     contrast_outline,
@@ -139,6 +140,55 @@ def _qt_ink_box(fm: QFontMetrics, text: str, stroke: int) -> tuple[int, int, int
 
 def _qt_line_width(metrics: QFontMetrics, text: str) -> int:
     return max(metrics.horizontalAdvance(text), metrics.boundingRect(text).width())
+
+
+def _fit_overflow_text(painter, font, text, flags, width, canvas):
+    def measure(size, width, *, original=False):
+        font.setPixelSize(size)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        value = _display_text(text, lambda: metrics.inFont("・"))
+        advance = QFontMetricsF(font).horizontalAdvance
+        line_width = partial(_qt_line_width, metrics)
+        if original:
+            # Reject gross overflow in Qt before the more expensive word-boundary search.
+            if len(value) >= 160:
+                probe = painter.boundingRect(
+                    QRect(0, 0, width, canvas.height()), flags | int(Qt.TextFlag.TextWrapAnywhere), value,
+                )
+                if probe.height() > 2 * canvas.height():
+                    return None
+            lines = _wrap_text_verified(value, line_width, width, advance)
+        else:
+            # Only measure enough lines to reject a size that cannot fit.
+            lines = []
+            limit = canvas.height() // max(1, metrics.lineSpacing()) + 2
+            for line in _visible_wrap_lines(value.strip(), width, lru_cache(maxsize=None)(advance), line_width):
+                lines.append(line)
+                if len(lines) > limit:
+                    return None
+        wrapped = "\n".join(lines)
+        bounds = painter.boundingRect(QRect(0, 0, width, canvas.height()), flags, wrapped)
+        if bounds.width() <= width and bounds.height() <= canvas.height():
+            return size, width, bounds.height(), wrapped
+
+    size = font.pixelSize()
+    layout = measure(size, width, original=True)
+    if layout is not None:
+        return layout
+    width = canvas.width()
+    best = measure(size, width)
+    if best is None:
+        low, high = 1, size - 1
+        while low <= high:
+            mid = (low + high) // 2
+            candidate = measure(mid, width)
+            if candidate is None:
+                high = mid - 1
+            else:
+                best = candidate
+                low = mid + 1
+    return best
 
 
 class TranslationOverlayWindow(QWidget):
@@ -596,13 +646,14 @@ class TranslationOverlayWindow(QWidget):
                     width = min(canvas.width(), max(box.width(), len(vertical_columns) * size))
                 else:
                     width = min(canvas.width(), max(box.width(), size * 4))
-                    metrics = QFontMetrics(font)
-                    value = _display_text(text, lambda: metrics.inFont("・"))
-                    unit_advance = QFontMetricsF(font).horizontalAdvance
-                    lines = _wrap_text_verified(value, partial(_qt_line_width, metrics), width, unit_advance)
-                    height = min(canvas.height(), max(box.height(), painter.boundingRect(
-                        QRect(0, 0, width, canvas.height()), flags, "\n".join(lines),
-                    ).height()))
+                    layout = _fit_overflow_text(painter, font, text, flags, width, canvas)
+                    if layout is None:
+                        block.truncated = True
+                        continue
+                    size, width, required, text = layout
+                    font.setPixelSize(size)
+                    painter.setFont(font)
+                    height = max(box.height(), required)
                 x = max(canvas.left(), min(box.center().x() - width // 2, canvas.right() - width + 1))
                 y = max(canvas.top(), min(box.center().y() - height // 2, canvas.bottom() - height + 1))
                 box = QRect(x, y, width, height)
@@ -639,12 +690,15 @@ class TranslationOverlayWindow(QWidget):
                             ey = box.top() + (box.height() - eh) // 2 - eby1
                             vertical_ellipsis_only = (ex, ey)
                 font = vertical_font(size)
-            elif not block.vertical:
-                text = "\n".join(lines)
-                if painter.boundingRect(box, flags, text).height() > box.height():
-                    text = "\n".join(_wrap_text_verified(
-                        value, partial(_qt_line_width, metrics), box.width(), unit_advance, compact=True,
-                    ))
+            if allow_overflow_mode and outline is None:
+                if block.vertical:
+                    used_width = len(vertical_columns) * size
+                    left = box.right() + 1 - used_width if block.vertical_rtl else box.left()
+                    used = QRect(left, box.top(), used_width, max(map(len, vertical_columns), default=0) * size)
+                else:
+                    used = painter.boundingRect(box, flags, text)
+                if not background_box.contains(used):
+                    outline = contrast_outline(color)
             if self._expanded and block.truncated:
                 painter.fillRect(background_box, background)
                 expanded_blocks.append((block, original_anchor, font, color, outline, background))

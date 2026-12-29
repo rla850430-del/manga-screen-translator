@@ -42,10 +42,139 @@ class PriorityFixes(unittest.TestCase):
 
     def test_failed_replace_preserves_original(self):
         self.path.write_bytes(b"{}")
-        with patch("app.config.os.replace", side_effect=PermissionError), self.assertRaises(OSError):
-            AppConfig().save(self.path)
+        with patch("app.config.os.replace", side_effect=PermissionError), patch("app.config.diag.event") as event:
+            self.assertFalse(AppConfig().save(self.path))
+        event.assert_called_once_with("config.save_failed")
         self.assertEqual(self.path.read_bytes(), b"{}")
         self.assertEqual(list(self.root.iterdir()), [self.path])
+
+    def test_ollama_connection_save_notice_and_live_config(self):
+        app = QApplication.instance() or QApplication([])
+        cfg = AppConfig(embedded_local=False, ollama_url="http://localhost:11434")
+        save = AppConfig.save
+        with (
+            patch.object(AppConfig, "load", return_value=cfg),
+            patch.object(AppConfig, "save", lambda config: save(config, self.path)),
+            patch.object(MainWindow, "_register_hotkeys"),
+            patch.object(MainWindow, "_setup_tray"),
+            patch.object(MainWindow, "_refresh_windows"),
+            patch.object(MainWindow, "_refresh_models", return_value=True),
+            patch("app.ui.backend.load_ollama_key", return_value=""),
+            patch("app.ui.backend.load_google_key", return_value=""),
+        ):
+            window = MainWindow()
+            window._worker = Mock()
+            window.edit_ollama_url.setText("http://localhost:11435")
+            window._connect_ollama()
+            self.assertNotIn("저장하지 못했습니다", window.lbl_ollama_status.text())
+            self.assertIn(b"http://localhost:11435", self.path.read_bytes())
+            original = self.path.read_bytes()
+            window.edit_ollama_url.setText("http://localhost:11436")
+            window._worker.reset_mock()
+            with patch("app.config.os.replace", side_effect=PermissionError) as replace:
+                window._connect_ollama()
+            replace.assert_called_once()
+            self.assertIn("연결 설정을 저장하지 못했습니다", window.lbl_ollama_status.text())
+            self.assertTrue(window.btn_refresh_models.isEnabled())
+            self.assertEqual(self.path.read_bytes(), original)
+            window._worker.update_config.assert_called_once_with(cfg)
+            self.assertEqual(cfg.ollama_url, "http://localhost:11436")
+            window._worker = None
+            window.deleteLater()
+
+    def test_invalid_mutable_defaults_are_independent(self):
+        self.path.write_text("""{"dll_translation_paths": false, "user_presets": {
+            "a": {"dll_translation_paths": [1], "user_presets": null},
+            "b": {"dll_translation_paths": null, "user_presets": []}}}""")
+        cfg = AppConfig.load(self.path)
+        a, b = cfg.user_presets.values()
+        a["dll_translation_paths"].append("one")
+        a["user_presets"]["one"] = {}
+        self.assertEqual(cfg.dll_translation_paths, [])
+        self.assertEqual(b["dll_translation_paths"], [])
+        self.assertEqual(b["user_presets"], {})
+        self.assertIsNot(cfg.dll_translation_paths, b["dll_translation_paths"])
+
+    def test_save_failure_still_hides_and_quits(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow.__new__(MainWindow)
+        QMainWindow.__init__(window)
+        window.config = AppConfig(close_to_tray=True)
+        window._exit_requested = window._initial_size_pending = False
+        window._tray = Mock()
+        window._selector = window._model_download = window._worker = window._update_job = None
+        window._pending_update = None
+        window._unregister_hotkeys = Mock()
+        window.overlay, window.region_outline = Mock(), Mock()
+        window._collect_config = lambda: window.config.save(self.path)
+        with patch("app.config.os.replace", side_effect=OSError), patch("app.main_window.QCoreApplication.quit") as quit_app:
+            window.show()
+            self.assertFalse(window.close())
+            self.assertFalse(window.isVisible())
+            quit_app.assert_not_called()
+            window._quit_from_tray()
+            window._tray.hide.assert_called_once()
+            quit_app.assert_called_once()
+
+    def test_save_io_failures_return_false(self):
+        for target in ("Path.mkdir", "tempfile.NamedTemporaryFile", "os.fsync"):
+            with self.subTest(target=target), patch("app.config." + target, side_effect=OSError), \
+                    patch("app.config.diag.event") as event:
+                self.assertFalse(AppConfig().save(self.path))
+                event.assert_called_once_with("config.save_failed")
+            self.assertFalse(list(self.root.iterdir()))
+
+    def test_invalid_settings_and_presets_recover_individually(self):
+        self.path.write_text("""{"capture_interval_ms": null, "min_font_size": "10",
+            "max_font_size": true, "horizontal_expand_ratio": "2", "diff_threshold": NaN,
+            "debounce_ms": 999999999999, "ui_language": "en",
+            "user_presets": {"bad": null, "ok": {"diff_threshold": Infinity,
+                "horizontal_expand_ratio": 2, "max_font_size": false, "allow_font_overflow": true}}}""")
+        cfg = AppConfig.load(self.path)
+        self.assertEqual(cfg.ui_language, "en")
+        for key in ("capture_interval_ms", "min_font_size", "max_font_size",
+                    "horizontal_expand_ratio", "diff_threshold", "debounce_ms"):
+            self.assertEqual(getattr(cfg, key), getattr(AppConfig(), key))
+        self.assertNotIn("bad", cfg.user_presets)
+        preset = cfg.user_presets["ok"]
+        self.assertEqual(preset["diff_threshold"], AppConfig.diff_threshold)
+        self.assertEqual(preset["max_font_size"], AppConfig.max_font_size)
+        self.assertEqual(preset["horizontal_expand_ratio"], 2)
+        self.assertFalse(preset["ellipsize_long_text"])
+        self.path.write_text('{"user_presets": null, "diff_threshold": 3}')
+        cfg = AppConfig.load(self.path)
+        self.assertEqual((cfg.user_presets, cfg.diff_threshold), ({}, 3))
+
+    def test_retry_timeout_continues_next_batch(self):
+        engine = Mock()
+        engine.chat.side_effect = ["{}", TimeoutError(), '{"0":"z"}', '{"0":"x"}']
+        translator = GemmaTranslator(embedded=engine)
+        self.assertEqual(translator.translate_batch(["a", "b", "c"], max_blocks=2), ["a", "b", "z"])
+        self.assertEqual(translator.translate_batch(["a", "c"]), ["x", "z"])
+        self.assertEqual(engine.chat.call_count, 4)
+
+    def test_google_error_row_recovers_on_validation(self):
+        from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit
+        from app.ui.backend import WindowBackendMixin
+
+        app = QApplication.instance() or QApplication([])
+        window = WindowBackendMixin()
+        window._tr = lambda text: text
+        window._google, window._machine, window._j2k = True, False, False
+        window.edit_google_key = QLineEdit()
+        window.lbl_ollama_status = QLabel()
+        form = window.llm_form = QFormLayout()
+        form.addRow(window.lbl_ollama_status)
+        form.setRowVisible(window.lbl_ollama_status, False)
+        with patch("app.ui.backend.load_google_key", return_value=""), patch("app.ui.backend.save_google_key") as save:
+            self.assertFalse(window._validate_monitoring_backend())
+            self.assertTrue(form.isRowVisible(window.lbl_ollama_status))
+            save.assert_not_called()
+            window.edit_google_key.setText("test")
+            self.assertTrue(window._validate_monitoring_backend())
+            save.assert_called_once_with("test")
+            self.assertFalse(form.isRowVisible(window.lbl_ollama_status))
+            self.assertFalse(window.lbl_ollama_status.text())
 
     def test_fallback_retries_both_engines(self):
         for embedded in (None, Mock()):

@@ -227,7 +227,7 @@ class WorkerPreparationTests(unittest.TestCase):
         pipeline.load_auto_ocr_for_frame.return_value = False
         pipeline.ensure_loaded.side_effect = lambda: self.calls.append("ocr")
         if pipeline.embedded is not None:
-            pipeline.embedded.prepare.side_effect = lambda: self.calls.append("parallel prepare")
+            pipeline.embedded.prepare.side_effect = lambda *, cancelled: self.calls.append("parallel prepare")
         capturer = Mock()
         capturer.grab.side_effect = self.capture
         with (
@@ -495,6 +495,24 @@ class WorkerPreparationTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertEqual(self.calls[-1], ("frame", 20))
 
+    def test_parallel_cancel_reason_before_and_during_load(self):
+        for phase, reason in (("before", "cancelled"), ("stop", "cancelled"), ("hide", "invalidated")):
+            with self.subTest(phase=phase), patch("app.worker.diag.event") as event:
+                worker = self.make_worker("parallel")
+                if phase == "before":
+                    worker.status_changed.connect(lambda text: worker.stop())
+                elif phase == "stop":
+                    self.pipeline.ensure_loaded.side_effect = worker.stop
+                else:
+                    self.pipeline.ensure_loaded.side_effect = lambda: worker.set_overlay_enabled(False)
+                with patch.object(worker._wake, "wait", side_effect=lambda timeout: worker.stop()):
+                    worker.run()
+                reasons = [c.args[0] for c in event.call_args_list
+                           if c.args[0] in ("prepare.cancelled", "prepare.invalidated")]
+                self.assertEqual(reasons, ["prepare." + reason])
+                self.assertEqual(self.pipeline.ensure_loaded.call_count, int(phase != "before"))
+                self.pipeline.process_frame.assert_not_called()
+
     def test_parallel_diagnostic_attempt_survives_future_error(self):
         import tempfile
         from app import diagnostics as diag
@@ -504,9 +522,9 @@ class WorkerPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             session = diag.initialize(root)
             try:
-                thread = self.run_in_thread(worker)
-                thread.join(3)
-                self.assertFalse(thread.is_alive())
+                with patch.object(worker._wake, "wait", side_effect=lambda timeout: worker.stop()):
+                    worker.run()
+                self.pipeline.process_frame.assert_not_called()
                 data = session.log_path.read_text(encoding="utf8")
             finally:
                 session.close()
@@ -590,6 +608,99 @@ class WorkerPreparationTests(unittest.TestCase):
         thread = self.run_in_thread(restarted)
         thread.join(3)
         self.assertIn(("frame", 20), self.calls)
+
+    def test_parallel_failure_waits_for_explicit_retry(self):
+        worker = self.make_worker("parallel")
+        errors = []
+        worker.error_occurred.connect(errors.append)
+        self.pipeline.embedded.prepare.side_effect = [OSError(), None]
+        waits = []
+        wait = worker._wake.wait
+
+        def retry(timeout):
+            if len(waits) >= 2:
+                if timeout == 0.2:
+                    worker.stop()
+                return wait(timeout)
+            waits.append(self.pipeline.embedded.prepare.call_count)
+            worker.request_refresh(retry_preparation=len(waits) == 2)
+
+        with patch.object(worker._wake, "wait", side_effect=retry):
+            worker.run()
+        self.assertEqual(waits[:2], [1, 1])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.pipeline.embedded.prepare.call_count, 2)
+        self.pipeline.process_frame.assert_called_once()
+
+    def test_frame_changes_keep_engine_preparation(self):
+        for route in ("parallel", "embedded"):
+            for action in ("region", "font"):
+                with self.subTest(route=route, action=action):
+                    worker = self.make_worker(route)
+                    checks = []
+
+                    def prepare(*, cancelled):
+                        if action == "region":
+                            worker.configure_region(self.new_target)
+                        else:
+                            worker.update_config(replace(worker._config, max_font_size=31))
+                        checks.append(cancelled())
+
+                    self.pipeline.embedded.prepare.side_effect = prepare
+                    worker.run()
+                    self.assertEqual(checks, [False])
+                    target = self.new_target if action == "region" else self.old_target
+                    self.assertIn(("capture", target), self.calls)
+                    self.pipeline.process_frame.assert_called_once()
+
+    def test_engine_failure_during_region_change_waits_for_retry(self):
+        for route in ("parallel", "embedded"):
+            with self.subTest(route=route):
+                worker = self.make_worker(route)
+                errors = []
+                worker.error_occurred.connect(errors.append)
+
+                def prepare(*, cancelled):
+                    if self.pipeline.embedded.prepare.call_count > 1:
+                        worker.stop()
+                    worker.configure_region(self.new_target)
+                    raise RuntimeError()
+
+                self.pipeline.embedded.prepare.side_effect = prepare
+                with patch.object(worker._wake, "wait", side_effect=lambda timeout: worker.stop()):
+                    worker.run()
+                self.pipeline.embedded.prepare.assert_called_once()
+                self.assertEqual(len(errors), 1)
+                self.pipeline.process_frame.assert_not_called()
+
+    def test_engine_cancel_is_silent(self):
+        for route in ("parallel", "embedded"):
+            for action in ("hide", "settings", "stop"):
+                with self.subTest(route=route, action=action):
+                    self.check_engine_cancel(route, action)
+
+    def check_engine_cancel(self, route, action):
+        worker = self.make_worker(route)
+        errors, checks = [], []
+        worker.error_occurred.connect(errors.append)
+
+        def prepare(*, cancelled):
+            checks.append(cancelled())
+            if action == "hide":
+                worker.set_overlay_enabled(False)
+            elif action == "settings":
+                worker.update_config(replace(worker._config, embedded_model="changed"))
+            else:
+                worker.stop()
+            checks.append(cancelled())
+            worker.stop()
+            raise RuntimeError()
+
+        self.pipeline.embedded.prepare.side_effect = prepare
+        worker.run()
+        self.assertEqual(checks, [False, True])
+        self.assertFalse(errors)
+        self.pipeline.process_frame.assert_not_called()
 
     def test_parallel_path_keeps_old_order_and_does_not_warm_ollama(self):
         worker = self.make_worker("parallel")

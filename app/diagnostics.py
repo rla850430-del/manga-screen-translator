@@ -37,7 +37,7 @@ _attempt = ContextVar("diagnostic_attempt", default=None)
 _load_result = ContextVar("diagnostic_load_result", default=None)
 _ids = count(1)
 _EVENTS = frozenset("""
-    config.read_failed config.parse_failed config.backup_failed config.save_blocked
+    config.read_failed config.parse_failed config.backup_failed config.save_blocked config.save_failed
     load.begin load.end load.failed prepare.begin prepare.success prepare.failed prepare.cancelled prepare.invalidated
     ocr.begin ocr.end pool.begin pool.end embedded.prepare embedded.start embedded.reuse
     candidate.begin candidate.failed cpu.fallback spawn.begin spawn.ok job.ok job.failed reader.failed
@@ -537,10 +537,9 @@ class DiagnosticSession:
                 duplicate = terminal == "duplicate_exit" and has_fault is False
                 if (has_fault or terminal is None) and latest_fault is None:
                     latest_fault = folder
-                    if notify:
+                    if notify and not (folder / ".noticed").exists():
                         self.previous = folder
-                        if not (folder / ".noticed").exists():
-                            self.notice = "native" if has_fault else "unclean"
+                        self.notice = "native" if has_fault else "unclean"
                 try:
                     folder_size = sum(path.stat().st_size for path in folder.iterdir())
                 except OSError:

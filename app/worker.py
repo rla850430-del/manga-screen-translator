@@ -195,27 +195,35 @@ class MonitorWorker(QThread):
             if preparation_is_current():
                 self.status_changed.emit(self._tr("번역 모델 준비 중…"))
 
+        def preparation_generation() -> int | None:
+            with self._lock:
+                if preparation_settings(self._config) != preparation_settings(pipeline_config):
+                    diag.event("prepare.invalidated")
+                    return None
+                return self._backend_generation
+
+        def engine_cancelled(generation: int) -> bool:
+            with self._lock:
+                return (generation != self._backend_generation or self._stop_event.is_set()
+                        or not self._overlay_enabled)
+
+        def record_cancel(generation: int) -> None:
+            with self._lock:
+                changed = generation != self._backend_generation
+            diag.event("prepare.invalidated" if changed else "prepare.cancelled")
+
         def prepare_translation(route: str, *, initial: bool = False) -> bool:
             nonlocal preparation_failed
             diag.event("prepare.begin", initial=initial, route=route)
-            with self._lock:
-                generation = self._backend_generation
-                if preparation_settings(self._config) != preparation_settings(pipeline_config):
-                    diag.event("prepare.invalidated")
-                    return False
+            generation = preparation_generation()
+            if generation is None:
+                return False
 
             def cancelled() -> bool:
-                with self._lock:
-                    return (generation != self._backend_generation or self._stop_event.is_set()
-                            or not self._overlay_enabled)
-
-            def record_cancel():
-                with self._lock:
-                    changed = generation != self._backend_generation
-                diag.event("prepare.invalidated" if changed else "prepare.cancelled")
+                return engine_cancelled(generation)
 
             if cancelled():
-                record_cancel()
+                record_cancel(generation)
                 return False
             if initial:
                 translation_preparing()
@@ -237,10 +245,10 @@ class MonitorWorker(QThread):
                     self.status_changed.emit(message)
                     self.error_occurred.emit(message)
                 else:
-                    record_cancel()
+                    record_cancel(generation)
                 return False
             if cancelled():
-                record_cancel()
+                record_cancel(generation)
                 return False
             diag.event("prepare.success")
             return True
@@ -280,10 +288,10 @@ class MonitorWorker(QThread):
             diag.event("ocr.end", ocr=device)
             return True
 
-        def prepare_in_pool(engine):
+        def prepare_in_pool(engine, generation):
             diag.event("pool.begin")
             try:
-                return engine.prepare()
+                return engine.prepare(cancelled=lambda: engine_cancelled(generation))
             finally:
                 diag.event("pool.end")
 
@@ -373,7 +381,13 @@ class MonitorWorker(QThread):
                             if not capture_blocked:
                                 self.status_changed.emit(self._tr("AI 모델 로드 중 (최초 1회)..."))
                             engine = self._pipeline.embedded
-                            preparation = (pool.submit(copy_context().run, prepare_in_pool, engine)
+                            generation = preparation_generation()
+                            if generation is None:
+                                continue
+                            if engine_cancelled(generation):
+                                record_cancel(generation)
+                                continue
+                            preparation = (pool.submit(copy_context().run, prepare_in_pool, engine, generation)
                                            if engine is not None else None)
                             ocr_ready = load_ocr()
                             if preparation is not None:
@@ -381,13 +395,19 @@ class MonitorWorker(QThread):
                                     preparation.result()
                                 except Exception as exc:
                                     diag.exception("pool.result", exc)
-                                    if ocr_ready:
-                                        diag.event("prepare.failed")
+                                    if ocr_ready and not engine_cancelled(generation):
                                         if not isinstance(exc, (OSError, RuntimeError)):
+                                            diag.event("prepare.failed")
                                             raise
-                                        if preparation_is_current():
-                                            self.error_occurred.emit(self._tr("내장 엔진 준비 오류: ") + str(exc))
-                            if not ocr_ready:
+                                        diag.event("prepare.failed")
+                                        preparation_failed = True
+                                        message = self._tr(_PREPARATION_FAILED)
+                                        self.status_changed.emit(message)
+                                        self.error_occurred.emit(message)
+                            if not ocr_ready or preparation_failed:
+                                continue
+                            if engine_cancelled(generation):
+                                record_cancel(generation)
                                 continue
                         prepared_key = preparation_key
                     continue

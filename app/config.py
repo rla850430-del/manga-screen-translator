@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+from contextlib import suppress
 import os
 import sys
 import tempfile
@@ -102,12 +104,14 @@ class AppConfig:
         else:
             try:
                 data = json.loads(raw)
-                _migrate_render_settings(data)
-                presets = data.get("user_presets")
-                if isinstance(presets, dict):
-                    for preset in presets.values():
-                        if isinstance(preset, dict):
-                            _migrate_render_settings(preset)
+                defaults = vars(cls())
+                _validate_settings(data, defaults)
+                presets = data.get("user_presets", {})
+                for name, preset in list(presets.items()):
+                    if isinstance(preset, dict):
+                        _validate_settings(preset, defaults)
+                    else:
+                        del presets[name]
                 valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
                 filtered = {k: v for k, v in data.items() if k in valid_keys}
                 if filtered.get("ui_language") not in ("ko", "en", "zh"):
@@ -158,19 +162,43 @@ class AppConfig:
                 return False
             _protected_paths.discard(path.absolute())
             self.load_notice = ""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False,
-        )
+        temporary = None
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent, delete=False,
+            )
             with temporary:
                 json.dump(asdict(self), temporary, ensure_ascii=False, indent=2)
                 temporary.flush()
                 os.fsync(temporary.fileno())
             os.replace(temporary.name, path)
-        finally:
-            Path(temporary.name).unlink(missing_ok=True)
+        except OSError:
+            diag.event("config.save_failed")
+            if temporary is not None:
+                with suppress(OSError):
+                    Path(temporary.name).unlink(missing_ok=True)
+            return False
         return True
+
+
+def _validate_settings(settings: dict, defaults: dict) -> None:
+    for key in settings.keys() & defaults.keys():
+        value, default = settings[key], defaults[key]
+        valid = type(value) is type(default)
+        if type(default) is float:
+            try:
+                valid = type(value) in (int, float) and math.isfinite(value)
+            except OverflowError:
+                valid = False
+        elif valid and type(default) is int:
+            # QSpinBox clamps its range only after conversion to a signed C++ int.
+            valid = -(2 ** 31) <= value < 2 ** 31
+        elif valid and isinstance(default, list):
+            valid = all(isinstance(item, str) for item in value)
+        if not valid:
+            settings[key] = default.copy() if isinstance(default, (list, dict)) else default
+    _migrate_render_settings(settings)
 
 
 def _migrate_render_settings(settings: dict) -> None:

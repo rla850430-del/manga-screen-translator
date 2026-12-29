@@ -137,6 +137,23 @@ class DiagnosticTests(unittest.TestCase):
             session.inspect_previous()
             write.assert_not_called()
 
+    def test_notice_marker_failure_still_shares_crash(self):
+        session = self.start()
+        crash = self.old_folder(1)
+        session.inspect_previous()
+        with patch.object(Path, "touch", side_effect=PermissionError):
+            self.assertEqual(session.take_notice(), "unclean")
+        self.assertEqual(session.share_folder(), crash)
+
+    def test_noticed_crash_kept_but_shares_current_folder(self):
+        session = self.start()
+        crash = self.old_folder(1)
+        (crash / ".noticed").touch()
+        session.inspect_previous()
+        self.assertIsNone(session.take_notice())
+        self.assertEqual(session.share_folder(), session.folder)
+        self.assertTrue(crash.exists())
+
     def test_failed_fault_rewrite_counts_original_bytes(self):
         session = self.start()
         old = self.old_folder(1, "session.clean_exit")
@@ -212,7 +229,7 @@ import sys
 from app import diagnostics
 s = diagnostics.initialize(sys.argv[1])
 s.inspect_previous()
-print(s.take_notice(), s.share_folder().name)
+print(s.take_notice(), "current" if s.share_folder() == s.folder else s.share_folder().name)
 s.finish()
 """
         first = self.child(restart)
@@ -222,7 +239,7 @@ s.finish()
         self.assertIn(b"synthetic.py", fault.read_bytes())
         second = self.child(restart)
         self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(second.stdout.decode().strip(), f"None {previous.name}")
+        self.assertEqual(second.stdout.decode().strip(), "None current")
 
     def test_rotation_preserves_anchors_and_dll_failure_keeps_base(self):
         with patch.object(diagnostics.diagnostics_windows, "snapshot_modules",

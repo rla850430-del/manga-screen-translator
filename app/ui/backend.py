@@ -365,14 +365,18 @@ class WindowBackendMixin:
         self.lbl_ollama_status.repaint()
         try:
             if self._refresh_models():
-                self._collect_config()
-                self._on_live_setting_changed()
-        except OSError:
-            self._show_ollama_error(self._tr("연결 설정을 저장하지 못했습니다. 사용자 폴더의 쓰기 권한을 확인하세요."))
+                config = self._collect_config()
+                if not self._last_collect_saved:
+                    self._show_ollama_error(self._tr("연결 설정을 저장하지 못했습니다. 사용자 폴더의 쓰기 권한을 확인하세요."))
+                # Reuse the collected values even if persistence failed, without saving twice.
+                if self._worker is not None and self._worker.isRunning():
+                    self._worker.update_config(config)
         finally:
             self.btn_refresh_models.setEnabled(True)
 
     def _show_ollama_error(self, message: str) -> None:
+        if self._google:
+            self.llm_form.setRowVisible(self.lbl_ollama_status, True)
         self.lbl_ollama_status.setText(message)
         self.lbl_ollama_status.setStyleSheet("color: #f78166; font-size: 11px;")
 
@@ -398,7 +402,11 @@ class WindowBackendMixin:
             self._show_ollama_error(self._tr("Windows에 저장된 API 키를 삭제하지 못했습니다."))
             return
         self.edit_google_key.clear()
+        self._clear_google_error()
+
+    def _clear_google_error(self) -> None:
         self.lbl_ollama_status.clear()
+        self.llm_form.setRowVisible(self.lbl_ollama_status, False)
 
     def _delete_ollama_key(self) -> None:
         url = self._ollama_url()
@@ -519,6 +527,7 @@ class WindowBackendMixin:
                     self._show_ollama_error(self._tr("Google API 키를 입력하세요."))
                     self.edit_google_key.setFocus()
                     return False
+                self._clear_google_error()
             except WindowsCredentialError:
                 self._show_ollama_error(self._tr("Windows 자격 증명에 API 키를 저장하거나 읽지 못했습니다."))
                 return False

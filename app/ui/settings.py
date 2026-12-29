@@ -402,5 +402,5 @@ class WindowSettingsMixin:
         if self._embedded or self._google or self._machine or self._j2k:
             self.config.ollama_url = ""
         self.config.selected_preset = self.combo_preset.currentData() or ""
-        self.config.save()
+        self._last_collect_saved = self.config.save()
         return self.config

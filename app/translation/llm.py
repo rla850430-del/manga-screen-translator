@@ -135,7 +135,13 @@ class GemmaTranslator:
                 else:
                     missing.append(text)
             for text in missing:
-                retry = self._request_translations([text], cancelled, retry=True)
+                try:
+                    retry = self._request_translations([text], cancelled, retry=True)
+                except (OSError, RuntimeError, httpx.HTTPError):
+                    # Avoid paying a full timeout per missing entry on a broken connection.
+                    break
+                except Exception:
+                    continue
                 if retry is None:
                     return results
                 if "0" in retry:
@@ -190,7 +196,7 @@ class GemmaTranslator:
             else:
                 content = self._request_ollama_batch(request_body, cancelled, 30.0 if retry else 60.0)
         except Exception:
-            if cancelled() or retry:
+            if cancelled():
                 return None
             raise
         if cancelled():
