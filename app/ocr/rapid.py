@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -246,6 +247,55 @@ def _group_vertical_columns(columns: list[DetectedBlock]) -> list[DetectedBlock]
     return groups
 
 
+_LOG_TIME = re.compile(
+    r"^[\[［(（【]?\s*(?:(?:\d{2}|\d{4})[-/.]\d{1,2}[-/.]\d{1,2}[\sT]*|\d{1,2}[-/]\d{1,2}\s+)?"
+    r"(?:[01]?\d|2[0-3])\s*[:：]\s*[0-5]\d(?!\d)"
+    r"(?!(?:\s*[:：]\s*[0-5]\d)?(?:부터|까지|에|から|まで|より|に))"
+)
+_LOG_TAG = re.compile(r"^[\[［【(]([^\]］】]{1,20})[\]］】]")
+_LOG_LEVEL = re.compile(r"^(?:TRACE|DEBUG|INF[O0o]|WARN(?:ING)?|ERR[O0o]R|FATAL|CRITICAL)\b")
+_LOG_NAME = re.compile(r"^([^\s:：,.。、]{1,16})\s*[:：](?![/\\])\s*\S")
+
+
+def _log_kind(text: str) -> str | None:
+    if _LOG_TIME.match(text):
+        return "time"
+    tag = _LOG_TAG.match(text)
+    if tag and any(c.isalpha() for c in tag[1]):
+        return "tag"
+    if _LOG_LEVEL.match(text):
+        return "level"
+    name = _LOG_NAME.match(text)
+    if name and any(c.isalpha() for c in name[1]):
+        return "name"
+    return None
+
+
+def _log_starts(texts: list[str]) -> list[int]:
+    starts = {0}
+    kinds = [_log_kind(text) for text in texts]
+    minimum = 3 if kinds and kinds[0] and kinds.count(None) <= 1 else 4
+    for kind in ("time", "tag", "level", "name"):
+        indices = [i for i, value in enumerate(kinds) if value == kind]
+        if len(indices) < minimum:
+            continue
+        if kind == "name":
+            names = {_LOG_NAME.match(texts[i])[1].casefold() for i in indices}
+            if len(names) == len(indices):
+                continue
+        starts.update(indices)
+        starts.update(i for i, value in enumerate(kinds) if value in ("time", "tag", "level"))
+
+    # Identical messages can also begin in the middle of a paragraph.
+    first = 0
+    for i, text in enumerate(texts):
+        if text != texts[first]:
+            first = i
+        elif i - first >= 2 and len(text) >= 8:
+            starts.update(range(i - 2, min(i + 2, len(texts))))
+    return sorted(starts)
+
+
 def _group_rapidocr_lines(
     line_items: list[tuple[tuple[int, int, int, int], np.ndarray, str, tuple[int, int, int], tuple[int, int, int]]],
     img_h: int,
@@ -307,26 +357,34 @@ def _group_rapidocr_lines(
                     rows[-1].append(item)
                     continue
             rows.append([item])
-        grp_sorted = [item for row in rows for item in sorted(row, key=lambda entry: entry[0][0])]
-        bx1 = min(g[0][0] for g in grp_sorted)
-        by1 = min(g[0][1] for g in grp_sorted)
-        bx2 = max(g[0][2] for g in grp_sorted)
-        by2 = max(g[0][3] for g in grp_sorted)
-        text = " ".join(g[2].strip() for g in grp_sorted if g[2].strip())
-        if not _has_meaningful_text(text):
-            continue
-        fg_rgb = grp_sorted[0][3]
-        bg_rgb = grp_sorted[0][4]
-        blocks.append(
-            DetectedBlock(
-                xyxy=(bx1, by1, bx2, by2),
-                lines=[g[1] for g in grp_sorted],
-                vertical=False,
-                fg_rgb=fg_rgb,
-                bg_rgb=bg_rgb,
-                text=text,
+        for row in rows:
+            row.sort(key=lambda entry: entry[0][0])
+        starts = [0]
+        if len(rows) >= 3:
+            starts = _log_starts([" ".join(g[2].strip() for g in row).strip() for row in rows])
+        bx1 = min(g[0][0] for g in grp)
+        bx2 = max(g[0][2] for g in grp)
+        paragraph_lines = [g[1] for g in grp] if len(starts) > 1 else None
+        for start, end in zip(starts, starts[1:] + [len(rows)]):
+            grp_sorted = [item for row in rows[start:end] for item in row]
+            by1 = min(g[0][1] for g in grp_sorted)
+            by2 = max(g[0][3] for g in grp_sorted)
+            text = " ".join(g[2].strip() for g in grp_sorted if g[2].strip())
+            if not _has_meaningful_text(text):
+                continue
+            fg_rgb = grp_sorted[0][3]
+            bg_rgb = grp_sorted[0][4]
+            blocks.append(
+                DetectedBlock(
+                    xyxy=(bx1, by1, bx2, by2),
+                    lines=[g[1] for g in grp_sorted],
+                    paragraph_lines=paragraph_lines,
+                    vertical=False,
+                    fg_rgb=fg_rgb,
+                    bg_rgb=bg_rgb,
+                    text=text,
+                )
             )
-        )
 
     return _sort_reading_order(blocks, img_h, source_language)
 

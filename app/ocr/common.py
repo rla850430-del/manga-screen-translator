@@ -22,6 +22,8 @@ class DetectedBlock:
     fg_rgb: tuple[int, int, int]
     bg_rgb: tuple[int, int, int]
     text: str = ""
+    # Shared by split entries for frame-level size estimation only.
+    paragraph_lines: list[np.ndarray] | None = None
 
 
 def _clamp_box(x1: int, y1: int, x2: int, y2: int, w: int, h: int) -> tuple[int, int, int, int]:

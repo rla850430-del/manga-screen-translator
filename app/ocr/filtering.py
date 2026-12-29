@@ -7,7 +7,7 @@ identical text in separate speech bubbles remains independent.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import re
 from statistics import median, median_low
@@ -390,7 +390,18 @@ class FrameOCRFilter:
         # Use geometry-only estimates for the reference: OCR misread lengths
         # must not inflate the baseline. Lower median handles a page with only
         # one normal block and one huge outlier without averaging them.
-        sizes = [size for block in detected if (size := estimate_glyph_size(block)) is not None]
+        sizes = []
+        seen_paragraphs = set()
+        for block in detected:
+            if block.paragraph_lines is not None:
+                key = id(block.paragraph_lines)
+                if key in seen_paragraphs:
+                    continue
+                seen_paragraphs.add(key)
+                block = replace(block, lines=block.paragraph_lines)
+            size = estimate_glyph_size(block)
+            if size is not None:
+                sizes.append(size)
         self.reference_size = float(median_low(sizes)) if len(sizes) >= 2 else None
         self._source_duplicates = _SpatialTextDeduplicator(policy)
 
