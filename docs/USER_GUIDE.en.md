@@ -171,7 +171,7 @@ The default restores the original text area using LaMa and composites translated
 - **Translation font**: choose a Windows font or a TTF/OTF/TTC file that supports the output language. Reset to automatic to restore language-based font selection.
 - **Match original text size**: estimate the original glyph size. Long translations may need to shrink.
 - **Manual size range (px)**: turn off automatic size and set the minimum/maximum. Setting both to 18 prefers 18 px, but text may shrink if space is insufficient.
-- **Ellipsize long text**: fit translations inside their boxes and use Alt+4 to expand or collapse truncated text. Turning this off lets normal layouts extend beyond the original text area to keep the preferred font size. Forced horizontal text keeps its configured expansion cap.
+- **Ellipsize long text**: fit translations inside their boxes. Alt+4 works whenever text is truncated, even with this setting off. Turning this off lets normal layouts extend beyond the original text area to keep the preferred font size. Forced horizontal text keeps its configured expansion cap.
 - **Preserve original text color**: use the sampled source color.
 - **Translation text color**: choose a custom color which overrides source-color preservation. A contrasting outline helps readability. Reset to automatic to restore the previous color mode.
 
@@ -215,8 +215,8 @@ Read the advanced log to identify detection, OCR, AI, LaMa and composition times
 | F10 | Translate the current screen immediately while monitoring |
 | Alt+1 / Alt+Num1 | Copy latest translation |
 | Alt+2 / Alt+Num2 | Copy original OCR text |
-| Alt+3 / Alt+Num3 | Copy the translated screen image while overlay is visible and target is active |
-| Alt+4 / Alt+Num4 | Expand or collapse truncated translations on the current screen |
+| Alt+3 / Alt+Num3 | Copy the translated screen image including the reading box while overlay is visible and target is active |
+| Alt+4 / Alt+Num4 | Read one truncated translation near its original box → next page → next box → close |
 | Alt+Numpad+ | Select/replace a region (region-watch mode only) |
 | Alt+Numpad− | Clear the region (region-watch mode only) |
 

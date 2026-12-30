@@ -64,6 +64,7 @@ class MainWindow(
         self._download_error = ""
         self._close_after_download = False
         self.overlay = TranslationOverlayWindow()
+        self.overlay.translate_label = self._tr
         self.overlay.set_click_through(True)
         self.region_outline = RegionOutlineWindow()
 

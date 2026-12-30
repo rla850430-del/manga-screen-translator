@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QGuiApplication, QImage, QPainter, QPen, QPicture, QPixmap, QRawFont
 from PySide6.QtWidgets import QWidget
 
+from app.reading import ReadingState, open_reader, paint_reader
 from app.capture import Rect, exclude_window_from_capture, physical_cursor_position
 from app.renderer import (
     MIN_LOGICAL_FONT_SIZE,
@@ -29,7 +30,6 @@ from app.renderer import (
     can_skip_outline,
     contrast_outline,
     group_starts,
-    layout_expanded_text,
     layout_horizontal_text,
 )
 
@@ -154,7 +154,12 @@ class TranslationOverlayWindow(QWidget):
         super().__init__()
         self._pixmap: QPixmap | None = None
         self._folded_patch: OverlayPatch | None = None
-        self._expanded = False
+        self._reading: ReadingState | None = None
+        self._result_key = None
+        self._folded_cache = None
+        self._layout_ready = False
+        self.reading_unavailable = False
+        self.translate_label = lambda text: text
         self._visible_bounds = (0, 0, 0, 0)
         self._source_frame: np.ndarray | None = None
         self._text_blocks: list[RenderedBlock] = []
@@ -228,12 +233,22 @@ class TranslationOverlayWindow(QWidget):
             self.setGeometry(geometry)
         if layout_changed:
             self._refresh_patch()
+            self._layout_ready = False
+            if self._reading:
+                self._open_reader(self._reading.index, self._reading.offset)
             self.update()
         return layout_changed
 
     def set_patch(self, rect: Rect, patch: OverlayPatch | None, *, source_frame: np.ndarray | None = None) -> None:
+        if patch is self._result_key and patch is not None:
+            self._source_frame = source_frame
+            self.update_geometry_physical(rect)
+            return
+        self.reset_expansion()
+        self._result_key = patch
         self._folded_patch = None
         self.update_geometry_physical(rect)
+        self._folded_cache = None
         self._text_blocks = []
         self._source_frame = source_frame if patch is not None else None
         self._folded_patch = patch
@@ -252,11 +267,7 @@ class TranslationOverlayWindow(QWidget):
             visible = None
         if patch.rebuild is not None and (patch.dpr != self._dpr or patch.visible_bounds != visible):
             patch = self._folded_patch = patch.rebuild(dpr=self._dpr, visible_bounds=visible)
-        if self._expanded and patch.truncated_indices and patch.rebuild is not None:
-            patch = patch.rebuild(
-                dpr=self._dpr, expanded_indices=patch.truncated_indices,
-                visible_bounds=visible,
-            )
+        self._set_overlay_font(patch.reading_font_path)
         rgba = np.ascontiguousarray(patch.rgba)
         h, w, _ = rgba.shape
         qimg = QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
@@ -269,13 +280,29 @@ class TranslationOverlayWindow(QWidget):
         minimum: int, maximum: int, font_path: str = "", source_frame: np.ndarray | None = None,
         allow_overflow: bool = False,
     ) -> None:
+        if (blocks is self._result_key and self._text_font == (auto, minimum, max(minimum, maximum))
+                and self._allow_font_overflow == allow_overflow and self._font_path == font_path):
+            self._source_frame = source_frame if blocks else None
+            self.update_geometry_physical(rect)
+            return
+        if blocks is not self._result_key:
+            self.reset_expansion()
+        self._result_key = blocks
         self._folded_patch = None
         self.update_geometry_physical(rect)
+        self._layout_ready = False
         self._pixmap = None
+        self._folded_cache = None
         self._text_blocks = blocks
         self._source_frame = source_frame if blocks else None
         self._text_font = (auto, minimum, max(minimum, maximum))
         self._allow_font_overflow = allow_overflow
+        self._set_overlay_font(font_path)
+        if self._reading:
+            self._open_reader(self._reading.index, self._reading.offset)
+        self.update()
+
+    def _set_overlay_font(self, font_path: str) -> None:
         if font_path != self._font_path:
             if self._font_id >= 0:
                 QFontDatabase.removeApplicationFont(self._font_id)
@@ -285,41 +312,53 @@ class TranslationOverlayWindow(QWidget):
             self._custom_font = QFont(families[0]) if families else None
             if self._custom_font is not None:
                 self._custom_font.setStyleName(QRawFont(font_path, 12).styleName())
-        self.update()
+
+    def _open_reader(self, index=None, offset=0, previous=None):
+        patch = self._folded_patch
+        if patch is None and not self._layout_ready and self._text_blocks:
+            # Alt+4 may arrive before the first paint event.
+            picture = QPicture()
+            with QPainter(picture) as painter:
+                painter.setFont(self.font())
+                self._paint_folded(painter)
+        auto, minimum, _ = self._text_font
+        blocks = patch.blocks if patch else self._text_blocks
+        floor = patch.reading_minimum if patch else (12 if auto else max(12, minimum))
+        self._reading, self.reading_unavailable = open_reader(
+            blocks, self._visible_bounds, self._dpr, self._custom_font or self.font(), floor, index, offset,
+            self.translate_label, previous)
 
     def toggle_expansion(self) -> bool:
-        if not self._expanded:
-            patch = self._folded_patch
-            if patch is not None:
-                if not patch.truncated_indices or patch.rebuild is None:
-                    return False
-            else:
-                # Evaluate the current folded layout even before the first paint event.
-                picture = QPicture()
-                painter = QPainter(picture)
-                try:
-                    painter.setFont(self.font())
-                    self._paint_translation(painter)
-                finally:
-                    painter.end()
-                if not any(block.truncated for block in self._text_blocks):
-                    return False
-        self._expanded = not self._expanded
-        self._refresh_patch()
+        current = self._reading
+        if current is None:
+            self._open_reader()
+            if not self._reading:
+                return False
+        elif current.page + 1 < len(current.pages):
+            current.page += 1
+            current.offset = current.pages[current.page].start
+        elif current.position + 1 < len(current.indices):
+            self._open_reader(current.indices[current.position + 1], previous=current)
+        else:
+            self.reset_expansion()
+            return True
         self.update()
         return True
 
     def reset_expansion(self) -> None:
-        if self._expanded:
-            self.toggle_expansion()
+        self.reading_unavailable = False
+        if self._reading:
+            self._reading = None
+            self.update()
 
     def clear_patch(self, *, reset_expansion: bool = False, forget_rect: bool = False) -> None:
         if reset_expansion or forget_rect:
             self._retry_rect = None
-        if reset_expansion:
-            self._expanded = False
+        self.reset_expansion()
+        self._result_key = None
         self._folded_patch = None
         self._pixmap = None
+        self._folded_cache = None
         self._text_blocks = []
         self._source_frame = None
         self.update()
@@ -355,6 +394,12 @@ class TranslationOverlayWindow(QWidget):
         self._paint_translation(painter)
 
     def _paint_translation(self, painter: QPainter) -> None:
+        self._paint_folded(painter)
+        if self._reading:
+            paint_reader(painter, self._reading, self.translate_label)
+
+    def _paint_folded(self, painter: QPainter) -> None:
+        self._layout_ready = True
         if self._pixmap is not None:
             painter.drawPixmap(0, 0, self._pixmap)
             return
@@ -362,6 +407,34 @@ class TranslationOverlayWindow(QWidget):
         auto, minimum, maximum = self._text_font
         base_font = QFont(self._custom_font) if self._custom_font is not None else QFont(painter.font())
 
+        device = painter.device()
+        # Snapshot mutable block inputs, excluding layout outputs and measurement caches.
+        key = (self._dpr, self._visible_bounds, self.width(), self.height(),
+               base_font.key(), device.logicalDpiX(), device.logicalDpiY(),
+               self._text_font, self._allow_font_overflow,
+               tuple((id(b), b.xyxy, b.translated_text, b.vertical, b.fg_rgb, b.bg_rgb,
+                      b.source_layout, b.preserve_source, b.widen_horizontal, b.preserve_color,
+                      b.custom_color, b.display_bounds, b.horizontal_alignment, b.vertical_rtl,
+                      b.match_source_width, b.group_language) for b in self._text_blocks))
+        if self._folded_cache is None or self._folded_cache[0] != key:
+            commands = self._plan_folded(painter, base_font, auto, minimum, maximum)
+            self._folded_cache = key, commands
+        # Replay on the current target, preserving clipping and compositing order.
+        for box, font, draw, background_box, background in self._folded_cache[1]:
+            if draw is None:
+                painter.fillRect(background_box, background)
+                continue
+            painter.setFont(font)
+            painter.save()
+            try:
+                painter.setClipRect(box)
+                if background_box is not None:
+                    painter.fillRect(background_box, background)
+                draw(painter)
+            finally:
+                painter.restore()
+
+    def _plan_folded(self, painter, base_font, auto, minimum, maximum):
         @lru_cache(maxsize=None)
         def vertical_font(size):
             font = QFont(base_font)
@@ -376,33 +449,12 @@ class TranslationOverlayWindow(QWidget):
         def vertical_ink_box(size, char, stroke):
             return _qt_ink_box(QFontMetrics(vertical_font(size)), char, stroke)
 
-        expanded_blocks = []
-        occupied = []
-        regular_text = []
-        expanded_rects = []
+        commands = []
 
         def draw_clipped(box, font, draw, background_box=None, background=None):
-            painter.setFont(font)
-            painter.save()
-            painter.setClipRect(box)
-            if background_box is not None:
-                painter.fillRect(background_box, background)
-            draw()
-            painter.restore()
+            commands.append((box, font, draw, background_box, background))
 
-        def paint_regular(box, background_box, background, font, draw):
-            if self._expanded:
-                painter.fillRect(background_box.intersected(box), background)
-                regular_text.append(partial(draw_clipped, box, font, draw))
-            else:
-                draw_clipped(box, font, draw, background_box, background)
-
-        def draw_horizontal(lines, color, outline, box, original_outline):
-            # Expanded backgrounds are known only at paint time. Keep the folded layout.
-            if outline is None and original_outline is not None and any(
-                box.intersects(rect) for rect in expanded_rects
-            ):
-                outline = original_outline
+        def draw_horizontal(lines, color, outline, painter):
             for placed in lines:
                 if not placed.text:
                     continue
@@ -417,7 +469,7 @@ class TranslationOverlayWindow(QWidget):
                 painter.drawText(draw_x, draw_y, placed.text)
 
         def draw_box_text(box, flags, text, color, outline, vertical, vertical_rtl,
-                          size, vertical_columns, vertical_ellipsis_only):
+                          size, vertical_columns, vertical_ellipsis_only, painter):
             def draw_text(rect, text_flags, value):
                 if outline is not None:
                     painter.setPen(QColor(*outline))
@@ -461,11 +513,11 @@ class TranslationOverlayWindow(QWidget):
         for index, block in enumerate(self._text_blocks):
             block.truncated = False
             text = block.translated_text
-            if self._expanded and block.preserve_source:
-                occupied.append(tuple(round(value / self._dpr) for value in block.xyxy))
+            block.overflow_ink = None
             if block.preserve_source or not text.strip():
                 continue
-            block.full_translated_text = block.translated_text
+            if block.full_translated_text is None:
+                block.full_translated_text = block.translated_text
 
             # Convert physical coordinates to Qt logical pixels exactly once.
             left, top, right, bottom = (round(value / self._dpr) for value in block.xyxy)
@@ -473,7 +525,6 @@ class TranslationOverlayWindow(QWidget):
             if box.isEmpty():
                 continue
             background_box = box
-            original_anchor = (box.left(), box.top(), box.right() + 1, box.bottom() + 1)
             align = Qt.AlignmentFlag.AlignCenter
             flags = int(align)
             if block.display_bounds is not None:
@@ -490,7 +541,6 @@ class TranslationOverlayWindow(QWidget):
                 box = box.intersected(QRect(vx1, vy1, vx2 - vx1, vy2 - vy1))
                 if box.isEmpty():
                     continue
-            anchor = (box.left(), box.top(), box.right() + 1, box.bottom() + 1)
             red, green, blue = block.bg_rgb
             background = QColor(red, green, blue)
             luminance = 0.299 * red + 0.587 * green + 0.114 * blue
@@ -502,7 +552,6 @@ class TranslationOverlayWindow(QWidget):
                 logical_source = _to_logical_source_layout(block.source_layout, self._dpr)
                 short_edge = min(box.width(), box.height())
                 fallback_start = max(MIN_LOGICAL_FONT_SIZE, min(26, round(short_edge * 0.7)))
-                expanded_outline = outline
                 if (outline is not None and block.custom_color is None
                         and not (self._allow_font_overflow and (block.widen_horizontal or block.display_bounds is not None))
                         and background_box.contains(box)
@@ -568,18 +617,13 @@ class TranslationOverlayWindow(QWidget):
                     options.update(min_size=MIN_LOGICAL_FONT_SIZE if auto else max(MIN_MANUAL_FONT_SIZE, minimum),
                                    stroke_for_size=lambda _: 1)
                     pending[index] = options
-                    colors[index] = color, original_anchor, expanded_outline, background
-                    painter.fillRect(background_box, background)
+                    colors[index] = color
+                    commands.append((None, None, None, background_box, background))
                     continue
                 draw_font = QFont(base_font)
                 draw_font.setPixelSize(hlayout.font_size)
-                if self._expanded and block.truncated:
-                    painter.fillRect(background_box, background)
-                    expanded_blocks.append((block, original_anchor, draw_font, color, expanded_outline, background))
-                    continue
-                occupied.append(anchor)
-                paint_regular(box, background_box, background, draw_font,
-                              partial(draw_horizontal, hlayout.lines, color, outline, box, expanded_outline))
+                draw_clipped(box, draw_font,
+                              partial(draw_horizontal, hlayout.lines, color, outline), background_box, background)
                 continue
 
             font = QFont(base_font)
@@ -622,6 +666,7 @@ class TranslationOverlayWindow(QWidget):
                 y = max(canvas.top(), min(box.center().y() - height // 2, canvas.bottom() - height + 1))
                 box = QRect(x, y, width, height)
                 reserved.append((x, y, x + width, y + height))
+                block.overflow_ink = tuple(round(v * self._dpr) for v in reserved[-1])
             if not allow_overflow_mode:
                 floor = (
                     MIN_LOGICAL_FONT_SIZE
@@ -664,16 +709,11 @@ class TranslationOverlayWindow(QWidget):
                     used = painter.boundingRect(box, flags, text)
                 if not background_box.contains(used):
                     outline = contrast_outline(color)
-            if self._expanded and block.truncated:
-                painter.fillRect(background_box, background)
-                expanded_blocks.append((block, original_anchor, font, color, outline, background))
-                continue
-            occupied.append(anchor)
             draw = partial(
                 draw_box_text, box, flags, text, color, outline, block.vertical,
                 block.vertical_rtl, size, vertical_columns, vertical_ellipsis_only,
             )
-            paint_regular(box, background_box, background, font, draw)
+            draw_clipped(box, font, draw, background_box, background)
 
         if pending:
             screen = self._visible_bounds
@@ -685,55 +725,14 @@ class TranslationOverlayWindow(QWidget):
             for index, (bounds, layout) in plans.items():
                 block = self._text_blocks[index]
                 block.truncated = layout.truncated
-                color, original_anchor, outline, background = colors[index]
-                if self._expanded and layout.truncated:
-                    expanded_blocks.append((block, original_anchor, vertical_font(layout.font_size),
-                                            color, outline, background))
-                    continue
-                occupied.extend((original_anchor, _ink_bounds(layout, bounds)))
+                color = colors[index]
+                block.overflow_ink = tuple(round(v * self._dpr) for v in _ink_bounds(layout, bounds))
                 x, y, r, b = bounds
                 clip = QRect(x, y, r - x, b - y)
                 draw_clipped(clip, vertical_font(layout.font_size), partial(
-                    draw_horizontal, layout.lines, color, contrast_outline(color), clip, None))
+                    draw_horizontal, layout.lines, color, contrast_outline(color)))
 
-        visible = self._visible_bounds
-        expanded_text = []
-        if visible[0] < visible[2] and visible[1] < visible[3]:
-            for block, anchor, font, color, outline, background in expanded_blocks:
-                metrics = QFontMetrics(font)
-                stroke = int(outline is not None)
-                bounds, glyphs = layout_expanded_text(
-                    block, anchor, visible, occupied, font.pixelSize(),
-                    lambda value: (vertical_ink_box(font.pixelSize(), value, stroke) if block.vertical
-                                   else _qt_ink_box(metrics, value, stroke)),
-                    partial(_qt_line_width, metrics),
-                    unit_advance=QFontMetricsF(font).horizontalAdvance,
-                    stroke=stroke,
-                    has_middle_dot=lambda: (vertical_has_middle_dot(font.pixelSize()) if block.vertical
-                                            else metrics.inFont("・")),
-                )
-                x1, y1, x2, y2 = bounds
-                rect = QRect(x1, y1, x2 - x1, y2 - y1)
-                expanded_rects.append(rect)
-                painter.fillRect(rect, background)
-                expanded_text.append((bounds, font, glyphs, color, outline))
-
-        for (x1, y1, x2, y2), font, glyphs, color, outline in expanded_text:
-            painter.setFont(font)
-            painter.save()
-            painter.setClipRect(QRect(x1, y1, x2 - x1, y2 - y1))
-            for x, y, value in glyphs:
-                if outline is not None:
-                    painter.setPen(QColor(*outline))
-                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                        painter.drawText(x1 + x + dx, y1 + y + dy, value)
-                painter.setPen(QColor(*color))
-                painter.drawText(x1 + x, y1 + y, value)
-            painter.restore()
-
-        # Regular text has priority when there is no space to avoid overlap.
-        for draw in regular_text:
-            draw()
+        return commands
 
 
 class RegionOutlineWindow(TranslationOverlayWindow):

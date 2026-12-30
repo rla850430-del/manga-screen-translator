@@ -62,8 +62,8 @@ class WindowHotkeyMixin:
             (HOTKEY_COPY_SOURCE_NUMPAD, 0x62, "Alt+Num2", "Alt+Num2(OCR 원문 복사)"),
             (HOTKEY_COPY_TRANSLATED_IMAGE, 0x33, "Alt+3", "Alt+3(번역 화면 복사)"),
             (HOTKEY_COPY_TRANSLATED_IMAGE_NUMPAD, 0x63, "Alt+Num3", "Alt+Num3(번역 화면 복사)"),
-            (HOTKEY_TOGGLE_EXPANSION, 0x34, "Alt+4", "Alt+4(잘린 번역 전문 보기)"),
-            (HOTKEY_TOGGLE_EXPANSION_NUMPAD, 0x64, "Alt+Num4", "Alt+Num4(잘린 번역 전문 보기)"),
+            (HOTKEY_TOGGLE_EXPANSION, 0x34, "Alt+4", "Alt+4(잘린 번역 읽기·다음 쪽·다음 칸·닫기)"),
+            (HOTKEY_TOGGLE_EXPANSION_NUMPAD, 0x64, "Alt+Num4", "Alt+Num4(잘린 번역 읽기·다음 쪽·다음 칸·닫기)"),
         ):
             if user32.RegisterHotKey(hwnd, hk, MOD_ALT | MOD_NOREPEAT, vk):
                 self._registered_hotkeys.add(hk)

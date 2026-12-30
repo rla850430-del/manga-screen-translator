@@ -437,9 +437,12 @@ class WindowMonitoringMixin:
             self._worker.set_overlay_reference(event, translated_frame)
 
     def _toggle_translation_expansion(self) -> None:
-        if (self.chk_ellipsize_long_text.isChecked() and self.overlay.isVisible()
-                and self._target_is_active() and self.overlay.toggle_expansion()):
+        if not self.overlay.isVisible() or not self._target_is_active():
+            return
+        if self.overlay.toggle_expansion():
             self._refresh_overlay_reference()
+        if self.overlay.reading_unavailable:
+            self.lbl_status.setText(self._tr("읽기 공간이 부족합니다. Alt+1로 번역 전문을 복사하세요."))
 
     def _copy_translated_image(self) -> None:
         image = self.overlay.translated_image() if self.overlay.isVisible() and self._target_is_active() else None

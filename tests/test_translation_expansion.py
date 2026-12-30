@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from time import perf_counter
 from types import ModuleType
 import unittest
 from pathlib import Path
@@ -12,7 +13,6 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QApplication, QCheckBox
 
 from app import renderer as reference
@@ -21,10 +21,8 @@ from app.config import AppConfig
 from app.overlay import TranslationOverlayWindow
 from app.renderer import (
     RenderedBlock,
-    _place_expanded_text,
     _resolve_font_path,
     build_overlay_patch,
-    layout_expanded_text,
 )
 from app.ui.monitoring import WindowMonitoringMixin
 from app.ui.settings import WindowSettingsMixin
@@ -92,39 +90,6 @@ class EllipsizeConfigTests(unittest.TestCase):
             self.assertEqual(AppConfig.load(path).user_presets, saved)
 
 
-class ExpandedPlacementTests(unittest.TestCase):
-    def test_corner_falls_back_to_center_when_free_space_does_not_touch_anchor(self):
-        visible = (10, 10, 110, 70)
-        first = _place_expanded_text((0, 0, 15, 15), 40, 30, visible, [(10, 10, 50, 40)])
-        self.assertEqual(first, (10, 10, 50, 40))
-        second = _place_expanded_text((0, 0, 15, 15), 40, 30, visible, [(10, 10, 50, 40), first])
-        self.assertEqual(second, first)
-        self.assertEqual(
-            _place_expanded_text((0, 0, 15, 15), 200, 100, visible, [first, second]),
-            visible,
-        )
-
-    def test_multiple_expansions_take_nearest_free_overlapping_slots(self):
-        visible = (0, 0, 100, 100)
-        anchor = (30, 40, 60, 60)
-        occupied = [(40, 0, 50, 100)]
-        first = _place_expanded_text(anchor, 20, 20, visible, occupied)
-        self.assertEqual(first, (20, 40, 40, 60))
-        second = _place_expanded_text(anchor, 20, 20, visible, [*occupied, first])
-        self.assertEqual(second, (50, 40, 70, 60))
-
-    def test_expanded_vertical_columns_preserve_words_and_explicit_empty_columns(self):
-        anchor = (3, 1, 8, 8)
-        block = RenderedBlock(anchor, "", "생각이 정리된것같아\n\n끝", True, (0, 0, 0), (255, 255, 255))
-        bounds, glyphs = layout_expanded_text(
-            block, anchor, (0, 0, 60, 16), [], 2, lambda _: (0, 0, 2, 2), len,
-        )
-        self.assertEqual([(x, value) for x, _, value in glyphs],
-                         [(2, c) for c in "생각이"] + [(4, c) for c in "정리된것같아"] + [(8, "끝")])
-        self.assertLess(bounds[0], anchor[2])
-        self.assertGreater(bounds[2], anchor[0])
-
-
 class TranslationExpansionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -169,6 +134,57 @@ class TranslationExpansionTests(unittest.TestCase):
         else:
             self.window.set_patch(rect, rendered, source_frame=self.frame)
 
+    def test_reader_uses_selected_font_in_both_modes(self):
+        from PySide6.QtGui import QRawFont
+
+        path = r"C:\Windows\Fonts\batang.ttc"
+        if not Path(path).exists():
+            path = self.font
+        for backend in ("Qt", "patch"):
+            with self.subTest(backend=backend):
+                blocks = [self.block((20, 20, 80, 45), "긴 문장 " * 100)]
+                if backend == "Qt":
+                    self.window.set_text(self.rect, blocks, auto=True, minimum=10,
+                                         maximum=26, font_path=path, source_frame=self.frame)
+                else:
+                    image = build_overlay_patch(self.frame, self.mask, blocks, self.font,
+                                                overlay_font_path=path)
+                    self.window.set_patch(self.rect, image, source_frame=self.frame)
+                self.window.translated_image()
+                self.window.toggle_expansion()
+                self.assertEqual(self.window._reading.font.family(), QRawFont(path, 12).familyName())
+
+    def test_folded_plan_reused_until_inputs_change(self):
+        w = self.window
+        blocks = [self.block((20, 20, 80, 45), "긴 문장 " * 1000)]
+        self.show_frame("Qt", blocks)
+        with patch.object(w, "_plan_folded", wraps=w._plan_folded) as plan:
+            initial = w.translated_image()
+            for _ in range(2):
+                w.toggle_expansion()
+                self.assertIsNotNone(w._reading)
+                w.translated_image()
+            w.reset_expansion()
+            self.assertEqual(initial, w.translated_image())
+            self.assertEqual(plan.call_count, 1)
+            blocks[0].bg_rgb = (255, 255, 255)
+            self.assertNotEqual(initial, w.translated_image())
+            self.assertEqual(plan.call_count, 2)
+            w._visible_bounds = (0, 0, 800, 600)
+            w.translated_image()
+            self.assertEqual(plan.call_count, 3)
+            w._dpr = 1.25
+            w.translated_image()
+            self.assertEqual(plan.call_count, 4)
+            self.show_frame("Qt", blocks)
+            w.translated_image()
+            for result, size, font in ((blocks, 18, self.font), (blocks, 18, ""), (list(blocks), 18, "")):
+                before = plan.call_count
+                w.set_text(self.rect, result, auto=False, minimum=10, maximum=size,
+                           font_path=font, source_frame=self.frame)
+                w.translated_image()
+                self.assertEqual(plan.call_count, before + 1)
+
     def test_vertical_overflow_with_explicit_columns_does_not_ellipsize(self):
         rect = Rect(0, 0, 44, 100)
         frame = np.zeros((rect.height, rect.width, 3), dtype=np.uint8)
@@ -190,23 +206,9 @@ class TranslationExpansionTests(unittest.TestCase):
                 self.window.translated_frame()
                 self.assertFalse(block.truncated)
 
-    def test_patch_draws_expanded_ink_over_a_preserved_source_block(self):
-        bounds = (0, 0, 60, 40)
-        expanded = self.block((-5, -2, 30, 12), "Expanded")
-        source = self.block(bounds, "")
-        source.preserve_source = True
-        with patch("app.renderer.layout_expanded_text",
-                   return_value=(bounds, [(10, 0, "Expanded")])) as layout:
-            patch_result = build_overlay_patch(
-                self.frame, self.mask, [expanded, source], self.font, expanded_indices=(0,),
-            )
-        self.assertEqual(layout.call_args.args[1], (0, 0, 30, 12))
-        self.assertTrue(patch_result.rgba[:40, :60, 3].any())
-        self.assertEqual(patch_result.rgba[0, 0, 3], 0)
-
     def test_folded_pixels_match_base_revision_with_the_same_runtime_font(self):
         root = Path(__file__).resolve().parents[1]
-        revision = "ea1d79d"
+        revision = "1711fe7"
         try:
             sources = {
                 name: subprocess.check_output(["git", "show", f"{revision}:app/{name}.py"],
@@ -227,17 +229,21 @@ class TranslationExpansionTests(unittest.TestCase):
             self.block((5, 5, 42, 20), "Long horizontal translation"),
             self.block((100, 50, 120, 75), "VERTICAL TEXT", vertical=True),
             self.block((200, 80, 315, 120), "OK …"),
+            self.block((450, 120, 510, 140), "words " * 70),
         ]
         for dpr in (1, 1.25, 1.5, 2):
             self.screen.devicePixelRatio.return_value = dpr
-            for backend, allow_overflow in (("Qt", False), ("patch", False)):
+            for backend, allow_overflow in (("Qt", False), ("patch", False), ("Qt", True), ("patch", True)):
                 with self.subTest(dpr=dpr, backend=backend, allow_overflow=allow_overflow):
                     if backend == "Qt":
                         self.window.set_text(self.rect, deepcopy(blocks), auto=False, minimum=10,
                                              maximum=16, font_path=self.font, source_frame=self.frame,
                                              allow_overflow=allow_overflow)
                     else:
-                        self.show_frame(backend, deepcopy(blocks))
+                        current = build_overlay_patch(
+                            self.frame, self.mask, deepcopy(blocks), self.font, min_font_size=10,
+                            max_font_size=16, auto_font_size=False, dpr=dpr, allow_overflow=allow_overflow)
+                        self.window.set_patch(self.rect, current, source_frame=self.frame)
                     old_blocks = [renderer.RenderedBlock(
                         b.xyxy, b.source_text, b.translated_text, b.vertical, b.fg_rgb, b.bg_rgb,
                     ) for b in blocks]
@@ -248,7 +254,7 @@ class TranslationExpansionTests(unittest.TestCase):
                     else:
                         old_patch = renderer.build_overlay_patch(
                             self.frame, self.mask, old_blocks, self.font, min_font_size=10,
-                            max_font_size=16, auto_font_size=False, dpr=dpr,
+                            max_font_size=16, auto_font_size=False, dpr=dpr, allow_overflow=allow_overflow,
                         )
                         baseline.set_patch(self.rect, old_patch, source_frame=self.frame)
                     np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
@@ -281,6 +287,7 @@ class TranslationExpansionTests(unittest.TestCase):
             self.block((5, 5, 42, 20), "Long horizontal translation"),
             self.block((100, 50, 120, 75), "VERTICAL TEXT", vertical=True),
             self.block((200, 80, 315, 120), "OK …"),
+            self.block((450, 120, 510, 140), "words " * 70),
         ]
         for dpr in (1, 1.25, 2):
             self.screen.devicePixelRatio.return_value = dpr
@@ -298,252 +305,93 @@ class TranslationExpansionTests(unittest.TestCase):
                     )
                 baseline.set_patch(self.rect, expected, source_frame=self.frame)
                 np.testing.assert_array_equal(self.window.translated_frame(), baseline.translated_frame())
-    def test_wide_shallow_viewport_contains_the_last_glyph(self):
-        rect = Rect(0, 0, self.rect.width, 19)
-        for backend, module in (("Qt", "app.overlay"), ("patch", "app.renderer")):
-            with self.subTest(backend=backend):
-                self.window.clear_patch(reset_expansion=True)
-                block = self.block((0, 0, 12, 14), "M" * 64 + "Z")
-                results = []
-
-                def record(*args, **kwargs):
-                    bounds, glyphs = layout_expanded_text(*args, **kwargs)
-                    x, y, line = glyphs[-1]
-                    # The last line's ink includes the last glyph and its outline.
-                    left, top, right, bottom = args[5](line)
-                    results.append((bounds, (x + left, y + top, x + right, y + bottom), line))
-                    return bounds, glyphs
-
-                with patch(f"{module}.layout_expanded_text", side_effect=record):
-                    self.show_frame(backend, [block], rect)
-                    self.assertTrue(self.window.toggle_expansion())
-                    self.window.translated_image()
-                (bounds, ink, line), = results
-                self.assertEqual(line, block.translated_text)
-                self.assertGreaterEqual(min(ink[:2]), 0)
-                self.assertLessEqual(ink[2], bounds[2] - bounds[0])
-                self.assertLessEqual(ink[3], bounds[3] - bounds[1])
-
-    def test_expanded_paths_keep_spaces_blank_lines_and_vertical_rows_at_scaled_dpr(self):
-        for dpr in (1.25, 2):
-            self.screen.devicePixelRatio.return_value = dpr
-            for backend, module in (("Qt", "app.overlay"), ("patch", "app.renderer")):
-                for vertical, content in ((False, "A  B\n\nC"), (True, "IIIIIIII")):
-                    with self.subTest(dpr=dpr, backend=backend, vertical=vertical):
-                        self.window.clear_patch(reset_expansion=True)
-                        rect = Rect(0, 0, self.rect.width, int((36 if vertical else 80) * dpr))
-                        records = []
-
-                        def record(*args, **kwargs):
-                            bounds, glyphs = layout_expanded_text(*args, **kwargs)
-                            size, measure = args[4:6]
-                            ink_tops = [y + measure(value)[1] for _, y, value in glyphs]
-                            records.append((size, ink_tops, [value for _, _, value in glyphs]))
-                            return bounds, glyphs
-
-                        with patch(f"{module}.layout_expanded_text", side_effect=record):
-                            self.show_frame(backend, [self.block((0, 0, 6, 6), content, vertical=vertical)], rect)
-                            self.assertTrue(self.window.toggle_expansion())
-                            self.window.translated_image()
-                        (size, ink_tops, glyphs), = records
-                        if vertical:
-                            self.assertEqual(glyphs, list(content))
-                            self.assertEqual(len(set(ink_tops)), 3)
-                        else:
-                            self.assertEqual(glyphs, ["A  B", "C"])
-                            self.assertEqual(ink_tops[0], 2 if backend == "Qt" else int(2 * dpr + 0.5))
-                            self.assertGreaterEqual(ink_tops[1] - ink_tops[0], 2 * size)
-
-    def test_preserved_horizontal_outline_returns_on_expansion(self):
-        original_draw = QPainter.drawText
-        pens = []
-
-        def record_draw(painter, *args):
-            pens.append(painter.pen().color().getRgb()[:3])
-            return original_draw(painter, *args)
-
+    def test_reading_sequence_pixels_and_source_ranges(self):
         for backend in ("Qt", "patch"):
-            with self.subTest(backend=backend):
-                self.window.clear_patch(reset_expansion=True)
-                block = self.block((20, 20, 75, 40), "Long horizontal translation")
-                block.preserve_color = True
-                self.show_frame(backend, [block])
-                with patch.object(QPainter, "drawText", record_draw):
-                    pens.clear()
-                    folded = self.window.translated_frame().copy()
-                    self.assertTrue(block.truncated)
-                    if backend == "Qt":
-                        self.assertEqual(set(pens), {block.fg_rgb})
-                    self.assertTrue(self.window.toggle_expansion())
-                    pens.clear()
-                    expanded = self.window.translated_frame()
-                    self.assertFalse(np.array_equal(expanded, folded))
-                    if backend == "Qt":
-                        self.assertGreater(pens.count(block.fg_rgb), 0)
-                        self.assertEqual(pens.count((15, 15, 20)), 4 * pens.count(block.fg_rgb))
-                    self.assertTrue(self.window.toggle_expansion())
-                    np.testing.assert_array_equal(self.window.translated_frame(), folded)
-
-    def test_both_backends_expand_only_omitted_text_and_restore_folded_pixels(self):
-        for backend in ("Qt", "patch"):
-            with self.subTest(backend=backend):
-                self.window.clear_patch(reset_expansion=True)
+            for dpr in (1, 1.25, 1.5):
+                self.screen.devicePixelRatio.return_value = dpr
                 blocks = [
-                    self.block((0, 0, 31, 14), "Long horizontal translation"),
-                    self.block((170, 0, 188, 20), "VERTICAL TEXT", vertical=True),
-                    self.block((0, 100, 75, 101), "Tiny box"),
-                    self.block((0, 200, 30, 215), "Forced horizontal translation", widen=True),
-                    self.block((800, 400, 920, 475), "Original …"),
-                    self.block((800, 500, 920, 575), "Already fits", vertical=True),
+                    self.block((-10, 5, 25, 21), "short"),
+                    self.block((300, 80, 340, 109), "OK"),
+                    self.block((950, 570, 990, 599), "short", vertical=True),
+                    self.block((1200, 10, 1220, 30), "outside " * 20),
                 ]
+                blocks[0].full_translated_text = "\n  " + ("word  12개 e\u0301👩‍💻\r\n\n" * 170) + "END\n"
+                blocks[2].full_translated_text = "無" * 3000 + "\n\n끝"
+                blocks[2].vertical_rtl = True
+                for i in (0, 2):
+                    blocks[i].translated_text = "truncated translation " * 5
                 self.show_frame(backend, blocks)
-                # A separate window supplies the folded baseline without painting this one.
-                baseline = self.window
-                self.window = TranslationOverlayWindow()
-                try:
-                    self.show_frame(backend, deepcopy(blocks))
-                    folded = self.window.translated_frame()
-                finally:
-                    self.window.close()
-                    self.window = baseline
-                module = "app.overlay" if backend == "Qt" else "app.renderer"
-                with patch(f"{module}.layout_expanded_text", wraps=layout_expanded_text) as layout:
+                folded = self.window.translated_image()
+                if backend == "patch":
+                    self.window._folded_patch.rebuild = Mock(side_effect=AssertionError)
+                for i in (0, 2):
                     self.assertTrue(self.window.toggle_expansion())
-                    expanded = self.window.translated_frame()
-                    self.assertEqual([call.args[0].full_translated_text for call in layout.call_args_list],
-                                     [block.translated_text for block in blocks[:4]])
-                self.assertEqual([block.truncated for block in blocks], [True] * 4 + [False] * 2)
-                self.assertFalse(np.array_equal(expanded, folded))
-                np.testing.assert_array_equal(expanded[400:, 800:], folded[400:, 800:])
+                    state = self.window._reading
+                    self.assertEqual(state.indices, [0, 2])
+                    self.assertEqual(state.index, i)
+                    self.assertEqual(state.font.pixelSize(), 14)
+                    self.assertTrue(self.window.rect().contains(state.box))
+                    self.assertNotEqual(folded, self.window.translated_image())
+                    self.assertGreater(len(state.pages), 1)
+                    text = blocks[i].full_translated_text
+                    pieces = []
+                    drawn = []
+                    for n, page in enumerate(state.pages):
+                        if n:
+                            self.assertTrue(self.window.toggle_expansion())
+                        self.assertEqual(state.page, n)
+                        self.assertGreater(page.end, page.start)
+                        pieces.append(text[page.start:page.end])
+                        drawn.extend(g[2] for g in page.glyphs)
+                    self.assertEqual("".join(pieces), text)
+                    self.assertEqual("".join("".join(drawn).split()), "".join(text.split()))
+                    if i == 2:
+                        self.assertGreater(state.pages[0].glyphs[0][0], state.pages[0].glyphs[-1][0])
                 self.assertTrue(self.window.toggle_expansion())
-                np.testing.assert_array_equal(self.window.translated_frame(), folded)
+                self.assertIsNone(self.window._reading)
+                self.assertEqual(folded, self.window.translated_image())
 
-    def test_qt_overlap_restores_only_paint_outline_without_moving_regular_text(self):
-        long = self.block((10, 10, 22, 24), "First long translation")
-        long.bg_rgb = (20, 20, 20)
-        regular = self.block((110, 100, 190, 140), "Fits")
-        distant = self.block((210, 100, 290, 140), "Away")
-        for block in (regular, distant):
-            block.bg_rgb = (255, 255, 255)
-            block.fg_rgb = (20, 20, 25)
-            block.preserve_color = True
-        self.show_frame("Qt", [long, regular, distant])
-        original = QPainter.drawText
-        draws = []
-
-        def record(painter, *args):
-            if args[-1] in ("Fits", "Away"):
-                draws.append((args, painter.font().pixelSize(), painter.pen().color().getRgb()[:3]))
-            return original(painter, *args)
-
-        with patch.object(QPainter, "drawText", record), patch(
-            "app.overlay.layout_expanded_text", return_value=((100, 65, 205, 150), [(10, 25, "FIRST")]),
-        ):
-            folded = self.window.translated_frame().copy()
-            baseline = draws.copy()
-            self.assertEqual(len(baseline), 2)
+    def test_move_dpi_redelivery_and_new_result(self):
+        for backend in ("patch", "Qt"):
+            self.screen.devicePixelRatio.return_value = 1
+            blocks = [self.block((130, 60, 161, 92), "read " * 600)]
+            self.show_frame(backend, blocks)
+            original = self.window._folded_patch
             self.assertTrue(self.window.toggle_expansion())
-            draws.clear()
-            expanded = self.window.translated_frame()
-            self.assertEqual([d for d in draws if d[2] == regular.fg_rgb], baseline)
-            self.assertEqual([d[0][-1] for d in draws if d[2] == (255, 255, 255)], ["Fits"] * 4)
-            region = expanded[100:140, 110:190]
-            self.assertTrue(np.any(np.all(region > 200, axis=2)))
-            self.assertTrue(np.any(np.all(region == regular.fg_rgb[::-1], axis=2)))
-            np.testing.assert_array_equal(expanded[100:140, 210:290], folded[100:140, 210:290])
             self.assertTrue(self.window.toggle_expansion())
-            np.testing.assert_array_equal(self.window.translated_frame(), folded)
+            offset = self.window._reading.offset
+            self.assertGreater(offset, 0)
+            self.screen.devicePixelRatio.return_value = 1.5
+            moved = Rect(-100, 0, 900, 600)
+            self.window.update_geometry_physical(moved)
+            if original:
+                self.window.set_patch(moved, original, source_frame=self.frame)
+            else:
+                self.show_frame(backend, blocks, moved)
+            state = self.window._reading
+            self.assertLessEqual(state.pages[state.page].start, offset)
+            self.assertGreater(state.pages[state.page].end, offset)
+            self.assertGreaterEqual(state.box.left(), self.window._visible_bounds[0])
+            self.show_frame(backend, list(blocks))
+            self.assertIsNone(self.window._reading)
 
-    def test_qt_expansion_paints_backgrounds_before_overlapping_text(self):
-        self.frame.fill(128)
-        first = self.block((10, 10, 22, 24), "First long translation")
-        second = self.block((30, 10, 42, 24), "Second long translation")
-        regular = self.block((110, 100, 190, 140), "Fits")
-        first.bg_rgb = (245, 240, 225)
-        second.bg_rgb = (225, 240, 245)
-        regular.bg_rgb = (240, 240, 240)
-        self.show_frame("Qt", [first, second, regular])
-        folded = self.window.translated_frame()
-
-        # Force both expanded backgrounds to cover the regular text and each
-        # other's glyphs, while placing the glyphs on separate rows.
-        with patch("app.overlay.layout_expanded_text", side_effect=[
-            ((100, 65, 205, 150), [(10, 25, "FIRST")]),
-            ((105, 70, 200, 165), [(10, 88, "SECOND")]),
-        ]):
-            self.assertTrue(self.window.toggle_expansion())
-            expanded = self.window.translated_frame()
-
-        np.testing.assert_array_equal(expanded[15, 12], (225, 240, 245))
-        np.testing.assert_array_equal(expanded[66, 101], (225, 240, 245))
-        np.testing.assert_array_equal(expanded[71, 106], (245, 240, 225))
-        self.assertTrue(np.any(np.all(expanded[75:91, 110:190] == 20, axis=2)))
-        self.assertTrue(np.any(np.all(expanded[143:159, 115:195] == 20, axis=2)))
-        regular_region = np.s_[100:140, 110:190]
-        regular_ink = np.all(folded[regular_region] == 20, axis=2)
-        self.assertTrue(regular_ink.any())
-        self.assertTrue(np.all(expanded[regular_region][regular_ink] == 20))
-
+    def test_tiny_screen_and_manual_floor(self):
+        self.window.set_text(self.rect, [self.block((0, 0, 10, 10), "TEST " * 60)],
+                             auto=False, minimum=22, maximum=23)
         self.assertTrue(self.window.toggle_expansion())
-        np.testing.assert_array_equal(self.window.translated_frame(), folded)
-
-    def test_new_frame_reselects_blocks_and_target_replacement_resets_expansion(self):
-        for backend in ("Qt", "patch"):
-            with self.subTest(backend=backend):
-                self.window.clear_patch(reset_expansion=True)
-                self.show_frame(backend, [self.block((10, 10, 22, 25), "First long translation")])
-                self.assertTrue(self.window.toggle_expansion())
-                monitoring = WindowMonitoringMixin()
-                monitoring.overlay = self.window
-                monitoring._worker = Mock()
-                monitoring.sender = lambda: monitoring._worker
-                monitoring.txt_log = Mock()
-                monitoring._tr = lambda value: value
-                monitoring._j2k = monitoring._machine = monitoring._google = False
-                monitoring._worker_stopping = False
-                monitoring._selected_region = self.rect
-                monitoring._watched_hwnd = None
-                monitoring.chk_show_overlay = Mock()
-                monitoring.chk_show_overlay.isChecked.return_value = True
-                monitoring.config = AppConfig(auto_font_size=False, min_font_size=10, max_font_size=16,
-                                              overlay_font_path=self.font, embedded_local=False)
-                fresh = self.block((300, 20, 317, 36), "New long translation")
-                module = "app.overlay" if backend == "Qt" else "app.renderer"
-                for clear in (None, monitoring._on_frame_invalidated, lambda: monitoring._on_rect_updated(None)):
-                    if clear is not None:
-                        clear()
-                    with patch(f"{module}.layout_expanded_text", wraps=layout_expanded_text) as layout:
-                        self.show_frame(backend, [self.block((50, 50, 150, 100), "Fits"), fresh],
-                                        monitoring=monitoring)
-                        self.assertTrue(layout.called)
-                        self.assertTrue(all(call.args[0] is fresh for call in layout.call_args_list))
-                self.show_frame(backend, [self.block((50, 50, 150, 100), "Fits …")])
-                self.assertTrue(self.window.toggle_expansion())
-                self.assertFalse(self.window.toggle_expansion())
-
-                self.show_frame(backend, [fresh])
-                self.assertTrue(self.window.toggle_expansion())
-                monitoring._selected_region = self.rect
-                monitoring._watched_hwnd = None
-                monitoring._worker = Mock()
-                monitoring._worker_stopping = False
-                monitoring._selector = None
-                monitoring._sync_region_outline = Mock()
-                monitoring._foreground_timer = Mock()
-                monitoring.btn_clear_region = Mock()
-                monitoring.chk_watch_region = Mock()
-                monitoring.combo_translation_mode = Mock()
-                replacement = Rect(30, 0, self.rect.width, self.rect.height)
-                monitoring._on_region_selected(replacement)
-                with patch(f"{module}.layout_expanded_text", wraps=layout_expanded_text) as layout:
-                    self.show_frame(backend, [fresh], replacement, monitoring=monitoring)
-                    layout.assert_not_called()
+        self.assertEqual(self.window._reading.font.pixelSize(), 22)
+        self.window.reset_expansion()
+        self.assertIsNone(self.window._reading)
+        self.screen.geometry.return_value = QRect(0, 0, 2, 2)
+        self.window.update_geometry_physical(self.rect)
+        self.assertFalse(self.window.toggle_expansion())
+        self.assertTrue(self.window.reading_unavailable)
 
     def test_overlay_off_stop_and_option_off_reset_expansion(self):
         class Monitoring(WindowMonitoringMixin, WindowSettingsMixin):
             pass
 
-        for action in ("overlay_off", "stop", "option_off"):
+        for action in ("overlay_off", "stop", "option_off", "option_on", "target"):
             with self.subTest(action=action):
                 self.window.clear_patch(reset_expansion=True)
                 block = self.block((20, 20, 35, 35), "A long translation")
@@ -564,12 +412,11 @@ class TranslationExpansionTests(unittest.TestCase):
                     monitoring._on_toggle_overlay(False)
                 elif action == "stop":
                     monitoring._stop_monitoring()
+                elif action == "target":
+                    monitoring._on_rect_updated(None)
                 else:
-                    monitoring._on_ellipsize_changed(False)
-                with patch("app.overlay.layout_expanded_text", wraps=layout_expanded_text) as layout:
-                    self.show_frame("Qt", [block])
-                    self.window.translated_image()
-                    layout.assert_not_called()
+                    monitoring._on_ellipsize_changed(action == "option_on")
+                self.assertIsNone(self.window._reading)
 
     def test_alt4_updates_current_region_reference_without_worker_requests(self):
         class Monitoring(WindowMonitoringMixin):
@@ -581,47 +428,192 @@ class TranslationExpansionTests(unittest.TestCase):
         monitoring._watched_hwnd = None
         monitoring._selected_region = self.rect
         monitoring._overlay_frame_event = threading.Event()
-        monitoring.chk_ellipsize_long_text = SimpleNamespace(isChecked=lambda: True)
+        monitoring.chk_ellipsize_long_text = SimpleNamespace(isChecked=lambda: False)
         monitoring.chk_show_overlay = SimpleNamespace(isChecked=lambda: True)
         monitoring.overlay = self.window
         monitoring._tr = lambda value: value
         monitoring.lbl_status = Mock()
-        self.show_frame("Qt", [self.block((20, 20, 35, 35), "A long translation")])
+        self.show_frame("Qt", [self.block((20, 20, 35, 35), "A long translation " * 80)])
         with (
             patch.object(self.window, "isVisible", return_value=True),
             patch("app.ui.monitoring.QGuiApplication.clipboard") as clipboard,
         ):
             folded = self.window.translated_image()
             monitoring._toggle_translation_expansion()
+            clipboard.assert_not_called()
             monitoring._copy_translated_image()
             expanded = clipboard.return_value.setImage.call_args.args[0]
             self.assertEqual(expanded, self.window.translated_image())
             self.assertNotEqual(expanded, folded)
-            monitoring._toggle_translation_expansion()
+            count = len(self.window._reading.pages)
+            self.assertGreater(count, 1)
+            for _ in range(count):
+                monitoring._toggle_translation_expansion()
             monitoring._copy_translated_image()
             self.assertEqual(clipboard.return_value.setImage.call_args.args[0], folded)
             calls = monitoring._worker.method_calls
-            self.assertEqual([call[0] for call in calls], ["set_overlay_reference"] * 2)
+            self.assertEqual([call[0] for call in calls], ["set_overlay_reference"] * (count + 1))
             self.assertTrue(all(call.args[0] is monitoring._overlay_frame_event for call in calls))
             self.assertFalse(np.array_equal(calls[0].args[1], calls[1].args[1]))
             monitoring._overlay_frame_event.set()
             monitoring._toggle_translation_expansion()
-            self.assertEqual(len(monitoring._worker.method_calls), 2)
+            self.assertEqual(len(monitoring._worker.method_calls), count + 1)
 
-    def test_move_and_dpi_change_preserve_expansion_in_both_backends(self):
+    def test_reading_latency_with_folded_result_ready(self):
         for backend in ("Qt", "patch"):
-            with self.subTest(backend=backend):
-                self.screen.devicePixelRatio.return_value = 1
-                self.window.clear_patch(reset_expansion=True)
-                self.show_frame(backend, [self.block((20, 20, 35, 35), "A long translation")])
-                self.assertTrue(self.window.toggle_expansion())
-                moved = Rect(10, 0, self.rect.width, self.rect.height)
-                self.window.update_geometry_physical(moved)
-                self.screen.devicePixelRatio.return_value = 2
-                module = "app.overlay" if backend == "Qt" else "app.renderer"
-                with patch(f"{module}.layout_expanded_text", wraps=layout_expanded_text) as layout:
-                    self.window.update_geometry_physical(moved)
+            block = self.block((25, 25, 65, 44), ("word 12개 e\u0301 👩‍💻 " * 250)[:3000])
+            self.show_frame(backend, [block])
+            self.window.translated_image()
+            samples = [[], []]
+            for _ in range(21):
+                self.window.reset_expansion()
+                for sample in samples:
+                    start = perf_counter()
+                    self.assertTrue(self.window.toggle_expansion())
                     self.window.translated_image()
-                    layout.assert_called_once()
-                    self.assertEqual(layout.call_args.args[1][:2], (10, 10) if backend == "Qt" else (20, 20))
-                self.assertTrue(self.window.toggle_expansion())
+                    sample.append((perf_counter() - start) * 1000)
+            first, next_page = (sorted(sample)[-2] for sample in samples)
+            print(f"{backend} reading p95 (ms): {first:.2f}, {next_page:.2f}")
+            self.assertLess(first, 100)
+            self.assertLess(next_page, 32)
+
+    def test_reader_avoids_preserved_source_and_clips_anchor(self):
+        from app.reading import open_reader
+        block = self.block((-30, 260, 20, 280), "text")
+        block.truncated = True
+        block.full_translated_text = "read this"
+        block.display_bounds = (0, 0, 900, 400)
+        source = self.block((30, 260, 400, 280), "")
+        source.preserve_source = True
+        state, _ = open_reader([block, source], (0, 0, 900, 600), 1, self.window.font(), 12)
+        self.assertFalse(state.box.intersects(QRect(30, 260, 370, 20)))
+        self.assertLessEqual(max(state.box.top() - 280, 260 - state.box.bottom() - 1,
+                                 state.box.left() - 20), 8)
+        self.assertTrue(QRect(0, 0, 900, 600).contains(state.box))
+
+        source.xyxy = (0, 0, 900, 600)
+        state, _ = open_reader([block, source], (0, 0, 900, 600), 1, self.window.font(), 12)
+        self.assertTrue(state.box.contains(10, 270))
+
+    def test_shallow_screen_has_no_blank_pages(self):
+        from app.reading import open_reader
+        block = self.block((0, 0, 10, 10), "text")
+        block.truncated = True
+        block.full_translated_text = "\n\nA\n\n\nB\n\n"
+        state, _ = open_reader([block], (0, 0, 80, 18), 1, self.window.font(), 12)
+        self.assertEqual([p.glyphs[0][2] for p in state.pages], ["A", "B"])
+        self.assertEqual(state.pages[0].start, 0)
+        self.assertEqual(state.pages[0].end, state.pages[1].start)
+        self.assertEqual(state.pages[-1].end, len(block.full_translated_text))
+
+    def test_real_overflow_without_ellipsis_and_no_truncation(self):
+        for backend in ("Qt", "patch"):
+            for text, expected in (("OK", False), ("long text " * 300, True)):
+                block = self.block((20, 20, 80, 45), text)
+                rect = Rect(0, 0, 320, 180)
+                if backend == "Qt":
+                    self.window.set_text(rect, [block], auto=False, minimum=12,
+                                         maximum=16, allow_overflow=True)
+                else:
+                    folded = build_overlay_patch(self.frame[:180, :320], None, [block], self.font,
+                                                 auto_font_size=False, min_font_size=12,
+                                                 max_font_size=16, allow_overflow=True)
+                    self.window.set_patch(rect, folded)
+                self.assertEqual(self.window.toggle_expansion(), expected)
+                self.assertEqual(self.window._reading is not None, expected)
+
+    def test_vertical_reader_shrinks_and_keeps_one_box_across_pages(self):
+        from PySide6.QtGui import QFontMetrics
+        from app.reading import open_reader
+
+        for rtl in (False, True):
+            for text in ("가나", "가나다라마바사아자차" * 65):
+                block = self.block((310, 170, 330, 190), text, vertical=True)
+                block.truncated = True
+                block.vertical_rtl = rtl
+                block.full_translated_text = text
+                state, _ = open_reader([block], (0, 0, 640, 360), 1, self.window.font(), 12)
+                box = QRect(state.box)
+                self.assertTrue(QRect(0, 0, 640, 360).contains(box))
+                self.assertLess(box.width(), 24 * state.font.pixelSize() + 2 * state.padding)
+                self.assertEqual(len(state.pages) > 1, len(text) > 2)
+                if len(text) == 2:
+                    self.assertLess(box.height(), 216)
+                fm = QFontMetrics(state.font)
+                body = QRect(0, 0, box.width(), box.height())
+                self.window._reading = state
+                for n, page in enumerate(state.pages):
+                    if n:
+                        self.assertTrue(self.window.toggle_expansion())
+                    self.assertEqual(self.window._reading.box, box)
+                    self.assertEqual(state.page, n)
+                    for x, y, unit in page.glyphs:
+                        self.assertTrue(body.contains(fm.tightBoundingRect(unit).translated(x, y)))
+                    x, y, unit = page.glyphs[0]
+                    first = fm.tightBoundingRect(unit).translated(x, y)
+                    margin = body.right() - first.right() if rtl else first.left()
+                    self.assertLessEqual(margin, state.padding + 3)
+
+    def test_reader_skips_unfit_middle_block_and_closes(self):
+        from app.reading import open_reader
+
+        blocks = [self.block((i * 90, 0, i * 90 + 70, 10), "abc", vertical=i == 1)
+                  for i in range(3)]
+        for block in blocks:
+            block.truncated = True
+            block.full_translated_text = block.translated_text
+        w = self.window
+        w._text_blocks = blocks
+        w._visible_bounds = (0, 0, 300, 20)
+        w._text_font = (False, 22, 24)
+        w._layout_ready = True
+        self.assertTrue(w.toggle_expansion())
+        self.assertEqual(w._reading.indices, [0, 2])
+        self.assertEqual(w._reading.index, 0)
+        self.assertTrue(w.toggle_expansion())
+        self.assertEqual(w._reading.index, 2)
+        self.assertTrue(w.toggle_expansion())
+        self.assertIsNone(w._reading)
+        self.assertFalse(w.reading_unavailable)
+        self.assertEqual(open_reader(blocks[1:2], w._visible_bounds, 1, w.font(), 22), (None, True))
+
+    def test_long_single_paragraph_preserves_ranges_and_graphemes(self):
+        from app.reading import open_reader
+
+        text = "  " + "가나다   word\t\te\u0301 👩\u200d💻  xyz " * 160
+        for vertical in (False, True):
+            block = self.block((10, 10, 30, 30), text, vertical=vertical)
+            block.truncated = True
+            block.full_translated_text = text
+            state, _ = open_reader([block], (0, 0, 320, 200), 1, self.window.font(), 12)
+            self.assertGreater(len(state.pages), 1)
+            self.assertEqual("".join(text[p.start:p.end] for p in state.pages), text)
+            drawn = [u for p in state.pages for _, _, line in p.glyphs
+                     for u in reference._GRAPHEME.findall(line) if not u.isspace()]
+            self.assertEqual(drawn, [u for u in reference._GRAPHEME.findall(text) if not u.isspace()])
+
+    def test_patch_clears_skipped_overflow(self):
+        blocks = [self.block((10, 10, 30, 30), text) for text in (" ", "abc")]
+        blocks[1].preserve_source = True
+        for block in blocks:
+            block.truncated = True
+            block.overflow_ink = block.xyxy
+        build_overlay_patch(self.frame, self.mask, blocks, self.font, min_font_size=10, max_font_size=26)
+        for block in blocks:
+            self.assertFalse(block.truncated)
+            self.assertIsNone(block.overflow_ink)
+
+    def test_vertical_words_blank_column_and_direction(self):
+        from app.reading import open_reader
+        for rtl in (False, True):
+            block = self.block((20, 20, 28, 28), "one two\n\nend", vertical=True)
+            block.truncated = True
+            block.vertical_rtl = rtl
+            block.full_translated_text = block.translated_text
+            state, _ = open_reader([block], (0, 0, 400, 210), 1, self.window.font(), 12)
+            glyphs = state.pages[0].glyphs
+            self.assertEqual("".join(g[2] for g in glyphs), "onetwoend")
+            first = [(x, unit) for x, _, unit in glyphs[::3]]
+            self.assertEqual([unit for _, unit in first], ["o", "t", "e"])
+            self.assertEqual(first[0][0] > first[1][0], rtl)
+            self.assertGreater(abs(first[2][0] - first[1][0]), abs(first[1][0] - first[0][0]))

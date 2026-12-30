@@ -89,7 +89,7 @@ class OverflowTests(unittest.TestCase):
                         result = build_overlay_patch(frame, None, blocks, "C:/Windows/Fonts/malgun.ttf",
                                                      min_font_size=10, max_font_size=10, auto_font_size=False,
                                                      allow_overflow=True, visible_bounds=visible)
-                        self.assertEqual(result.truncated_indices, ())
+                        self.assertFalse(any(b.truncated for b in result.blocks))
                         pixels = result.rgba
                     else:
                         image = QImage(w, h, QImage.Format.Format_RGBA8888)
@@ -192,21 +192,16 @@ class OverflowTests(unittest.TestCase):
                                         auto_font_size=False, allow_overflow=overflow)
                 self.assertEqual({call.kwargs["font"].size for call in draw.call_args_list}, {size})
 
-    def render_plan(self, fast, blocks, *, visible=(0, 0, 300, 200), expanded=(), dpr=1, sizes=(10, 24)):
-        from app.renderer import layout_expanded_text
-        plans, revealed, obstacles = {}, [], []
+    def render_plan(self, fast, blocks, *, visible=(0, 0, 300, 200), dpr=1, sizes=(10, 24)):
+        plans, obstacles = {}, []
 
         def plan(*args, **kwargs):
             obstacles.extend(kwargs["reserved"])
             plans.update(layout_overflow_horizontal(*args, **kwargs))
             return plans
 
-        def reveal(block, anchor, screen, occupied, *args, **kwargs):
-            revealed.append((block, list(occupied)))
-            return layout_expanded_text(block, anchor, screen, occupied, *args, **kwargs)
-
         module = "app.overlay" if fast else "app.renderer"
-        with patch(module + ".layout_overflow_horizontal", plan), patch(module + ".layout_expanded_text", reveal):
+        with patch(module + ".layout_overflow_horizontal", plan):
             if fast:
                 app = QApplication.instance() or QApplication([])
                 window = TranslationOverlayWindow()
@@ -218,7 +213,6 @@ class OverflowTests(unittest.TestCase):
                 window._custom_font = QFont("Malgun Gothic")
                 window._text_font = (False, *sizes)
                 window._allow_font_overflow = True
-                window._expanded = bool(expanded)
                 image = QImage(300, 200, QImage.Format.Format_RGBA8888)
                 image.fill(0)
                 with QPainter(image) as painter:
@@ -228,8 +222,8 @@ class OverflowTests(unittest.TestCase):
                 pixels = build_overlay_patch(
                     np.full((200, 300, 3), 255, np.uint8), None, blocks, "C:/Windows/Fonts/malgun.ttf",
                     min_font_size=sizes[0], max_font_size=sizes[1], auto_font_size=False,
-                    allow_overflow=True, visible_bounds=visible, expanded_indices=expanded, dpr=dpr).rgba
-        return plans, revealed, obstacles, pixels
+                    allow_overflow=True, visible_bounds=visible, dpr=dpr).rgba
+        return plans, obstacles, pixels
 
     def test_monitor_limit_uses_clipped_centre(self):
         for fast in (False, True):
@@ -237,7 +231,7 @@ class OverflowTests(unittest.TestCase):
                 box = (196, 90, right, 106)
                 block = RenderedBlock(box, "src", "word " * 25, False, (0,) * 3, (255,) * 3,
                                       source_layout=SourceLayout(box, 10, True))
-                plans, _, _, pixels = self.render_plan(fast, [block], visible=(0, 0, 200, 200), sizes=(10, 10))
+                plans, _, pixels = self.render_plan(fast, [block], visible=(0, 0, 200, 200), sizes=(10, 10))
                 bounds, layout = plans[0]
                 self.assertEqual(bounds[2], limit)
                 self.assertTrue(layout.lines)
@@ -250,7 +244,7 @@ class OverflowTests(unittest.TestCase):
                                   source_layout=SourceLayout(box, 10, True))
             row = RenderedBlock((10, 10, 195, 50), "src", "", False, (0,) * 3, (255,) * 3,
                                 preserve_source=True)
-            plans, _, _, pixels = self.render_plan(fast, [block, row], visible=(0, 0, 200, 200), sizes=(10, 10))
+            plans, _, pixels = self.render_plan(fast, [block, row], visible=(0, 0, 200, 200), sizes=(10, 10))
             self.assertTrue(plans[0][1].lines)
             self.assertTrue(np.any((pixels[..., 3] > 0) & (pixels[..., 0] < 200)))
 
@@ -259,32 +253,25 @@ class OverflowTests(unittest.TestCase):
             a = RenderedBlock((10, 80, 60, 96), "src", "WWW " * 4, False, (0,) * 3, (255,) * 3)
             b = RenderedBlock((160, 80, 210, 96), "src", "word " * 500, False, (0,) * 3, (255,) * 3)
             folded, *_ = self.render_plan(fast, [a, b])
-            for expanded in ((1,), (0, 1)):
-                plans, revealed, _, _ = self.render_plan(fast, [a, b], expanded=expanded)
-                self.assertEqual(plans, folded)
-                self.assertEqual([block for block, _ in revealed], [b])
-                self.assertIn(a.xyxy, revealed[0][1])
-                self.assertIn(_ink_bounds(plans[0][1], plans[0][0]), revealed[0][1])
+            self.assertFalse(a.truncated)
+            self.assertTrue(b.truncated)
+            self.assertEqual(a.overflow_ink, _ink_bounds(folded[0][1], folded[0][0]))
 
     def test_expansion_reserves_widened_ink_and_manual_start(self):
         for fast in (False, True):
             a = RenderedBlock((100, 35, 200, 51), "src", "WWW " * 9, False, (0,) * 3, (255,) * 3)
             b = RenderedBlock((100, 145, 200, 161), "src", "word " * 500, False, (0,) * 3, (255,) * 3)
-            folded, _, _, pixels = self.render_plan(fast, [a, b])
+            folded, _, pixels = self.render_plan(fast, [a, b])
             self.assertEqual(a._layout_cache["start"], 24)
             self.assertFalse(a.truncated)
             self.assertTrue(b.truncated)
-            plans, revealed, _, _ = self.render_plan(fast, [a, b], expanded=(1,))
-            self.assertEqual(plans[0][1], folded[0][1])
-            self.assertFalse(a.truncated)
-            self.assertEqual([block for block, _ in revealed], [b])
-            self.assertIn(_ink_bounds(plans[0][1], plans[0][0]), revealed[0][1])
+            self.assertEqual(a.overflow_ink, _ink_bounds(folded[0][1], folded[0][0]))
 
     def test_thin_scaled_boxes_keep_a_plan_and_transparent_margins(self):
         for fast in (False, True):
             for box in ((5, 10, 6, 40), (10, 5, 40, 6)):
                 block = RenderedBlock(box, "src", "words", False, (0,) * 3, (255,) * 3)
-                plans, _, _, pixels = self.render_plan(fast, [block], dpr=2.5)
+                plans, _, pixels = self.render_plan(fast, [block], dpr=2.5)
                 bounds, layout = plans[0]
                 self.assertTrue(layout.lines)
                 x, y, r, b = _ink_bounds(layout, bounds)
@@ -298,7 +285,7 @@ class OverflowTests(unittest.TestCase):
     def test_truncated_vertical_reserves_drawn_area(self):
         vertical = RenderedBlock((100, 20, 120, 180), "src", "A" * 1000, True, (0,) * 3, (255,) * 3)
         other = RenderedBlock((150, 90, 165, 100), "src", "word " * 10, False, (0,) * 3, (255,) * 3)
-        _, _, obstacles, pixels = self.render_plan(False, [vertical, other], sizes=(8, 8))
+        _, obstacles, pixels = self.render_plan(False, [vertical, other], sizes=(8, 8))
         self.assertTrue(vertical.truncated)
         self.assertEqual(len(obstacles), 1)
         x, y, r, b = obstacles[0]

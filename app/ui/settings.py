@@ -349,9 +349,8 @@ class WindowSettingsMixin:
             self._on_live_setting_changed()
 
     def _on_ellipsize_changed(self, checked: bool) -> None:
-        if not checked:
-            self.overlay.reset_expansion()
-            self._refresh_overlay_reference()
+        self.overlay.reset_expansion()
+        self._refresh_overlay_reference()
         self._on_live_setting_changed()
 
     def _on_live_setting_changed(self, *_args) -> None:

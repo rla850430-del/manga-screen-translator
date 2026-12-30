@@ -904,13 +904,12 @@ class HorizontalLayoutTests(unittest.TestCase):
 
     def test_outline_decision_includes_regular_overflow_only(self):
         frame = np.full((120, 250, 3), 255, np.uint8)
-        for mode in ("vertical", "overflow", "expanded"):
+        for mode in ("vertical", "overflow"):
             block = RenderedBlock((10, 10, 80, 60), "src", "가나다", mode == "vertical",
                                   (20, 103, 192), (255,) * 3, preserve_color=True)
             with patch("app.renderer.can_skip_outline") as decision:
                 build_overlay_patch(frame, None, [block], FONT_PATH,
-                                    allow_overflow=mode == "overflow",
-                                    expanded_indices=(0,) if mode == "expanded" else ())
+                                    allow_overflow=mode == "overflow")
                 if mode == "overflow":
                     decision.assert_called_once()
                 else:
@@ -1344,20 +1343,18 @@ class HorizontalLayoutTests(unittest.TestCase):
             x, y = i % 5 * 140 + 4, i // 5 * 120 + 4
             blocks.append(RenderedBlock((x, y, x + 120, y + 36), "src", prefix + ending, False,
                                         (0, 0, 0), (255, 255, 255), widen_horizontal=True))
-        for expanded in ((), tuple(range(len(blocks)))):
-            with self.subTest(expanded=bool(expanded)):
-                elapsed = []
-                for _ in range(3):
-                    start = perf_counter()
-                    result = build_overlay_patch(
-                        frame, None, blocks, FONT_PATH, min_font_size=2, max_font_size=20,
-                        auto_font_size=False, expanded_indices=expanded,
-                    )
-                    elapsed.append(perf_counter() - start)
-                    self.assertIsNotNone(result)
-                duration = median(elapsed)
-                print(f"Card overlay ({'expanded' if expanded else 'folded'}): {duration * 1000:.1f} ms")
-                self.assertLess(duration, 0.4)
+        elapsed = []
+        for _ in range(3):
+            start = perf_counter()
+            result = build_overlay_patch(
+                frame, None, blocks, FONT_PATH, min_font_size=2, max_font_size=20,
+                auto_font_size=False,
+            )
+            elapsed.append(perf_counter() - start)
+            self.assertIsNotNone(result)
+        duration = median(elapsed)
+        print(f"Card overlay (folded): {duration * 1000:.1f} ms")
+        self.assertLess(duration, 0.4)
 
     def test_long_single_block_builds_within_budget(self):
         phrase = "Animation direction, background art, and production credits. "

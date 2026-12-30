@@ -542,7 +542,7 @@ class WindowLayoutMixin:
         self.chk_auto_font.toggled.connect(self._on_live_setting_changed)
         self.chk_ellipsize_long_text = QCheckBox(self._tr('텍스트 길어질 시 "…" 처리'))
         self.chk_ellipsize_long_text.setChecked(self.config.ellipsize_long_text)
-        self.chk_ellipsize_long_text.setToolTip(self._tr("Alt+4로 잘린 번역 전문을 펼치거나 접습니다."))
+        self.chk_ellipsize_long_text.setToolTip(self._tr("… 설정과 관계없이 Alt+4로 잘린 번역을 한 칸씩 읽습니다. 다시 누르면 다음 쪽, 다음 칸, 닫기 순으로 진행합니다."))
         self.chk_ellipsize_long_text.toggled.connect(self._on_ellipsize_changed)
 
         self.chk_show_overlay = QCheckBox(self._tr("번역 오버레이 표시 (끄면 기본적으로 일시정지)"))

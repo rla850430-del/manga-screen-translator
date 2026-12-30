@@ -62,10 +62,12 @@ class OverlayPatch:
     x: int
     y: int
     rgba: np.ndarray  # H x W x 4 uint8
-    truncated_indices: tuple[int, ...] = ()
+    blocks: list[RenderedBlock] = field(default_factory=list, repr=False)
+    reading_minimum: int = 12
     rebuild: Callable[..., OverlayPatch | None] | None = None
     dpr: float = 1.0
     visible_bounds: tuple[int, int, int, int] | None = None
+    reading_font_path: str = ""
 
 
 @dataclass
@@ -88,108 +90,9 @@ class RenderedBlock:
     full_translated_text: str | None = None
     match_source_width: bool = False
     group_language: str = ""
+    overflow_ink: tuple[int, ...] | None = field(default=None, init=False, compare=False)
     # Retain only this block's most recent screen layout. No font, painter or frame references.
     _layout_cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
-
-
-def _place_expanded_text(anchor, width, height, visible, occupied):
-    """Find the nearest free placement using the viewport and obstacle edges."""
-    left, top, right, bottom = visible
-    width, height = min(width, right - left), min(height, bottom - top)
-
-    def clamp(value, start, end):
-        return max(start, min(value, end))
-
-    centered_x = (anchor[0] + anchor[2] - width) // 2
-    centered_y = (anchor[1] + anchor[3] - height) // 2
-    x = clamp(centered_x, left, right - width)
-    y = clamp(centered_y, top, bottom - height)
-    xs = {left, right - width, x}
-    ys = {top, bottom - height, y}
-    for x1, y1, x2, y2 in occupied:
-        xs.update((clamp(x1 - width, left, right - width), clamp(x2, left, right - width)))
-        ys.update((clamp(y1 - height, top, bottom - height), clamp(y2, top, bottom - height)))
-
-    def distance(point):
-        px, py = point
-        return ((px - centered_x) ** 2 + (py - centered_y) ** 2, py, px)
-
-    def is_free(px, py):
-        return (px < anchor[2] and px + width > anchor[0]
-                and py < anchor[3] and py + height > anchor[1]) and all(
-                   px + width <= x1 or px >= x2 or py + height <= y1 or py >= y2
-                   for x1, y1, x2, y2 in occupied)
-
-    if is_free(x, y):
-        return x, y, x + width, y + height
-    for px, py in sorted(((px, py) for px in xs for py in ys), key=distance):
-        if is_free(px, py):
-            return px, py, px + width, py + height
-    return x, y, x + width, y + height
-
-
-def layout_expanded_text(block, anchor, visible, occupied, size, measure, advance, *,
-                         unit_advance=None,
-                         scale=1.0, has_middle_dot=lambda: True, stroke=0):
-    """Place all glyphs at the folded font size, clipping only at the visible boundary."""
-    max_width = visible[2] - visible[0]
-    max_height = visible[3] - visible[1]
-    text = _display_text(block.full_translated_text or block.translated_text, has_middle_dot)
-    # Qt draws in logical pixels; the patch rounds that same margin to device pixels.
-    inset = math.floor(2 * scale + 0.5)
-    if block.vertical:
-        chars = _vertical_glyphs(text)
-        ink = {char: measure(char) for char in set(chars)}
-        cell_width = max(size, max((box[2] - box[0] for box in ink.values()), default=0))
-        cell_height = max(size, max((box[3] - box[1] for box in ink.values()), default=0))
-        rows = max(1, (max_height - 2 * inset) // cell_height)
-        columns = _vertical_columns(text, rows, max(1, (max_width - 2 * inset) // cell_width),
-                                    allow_split=True)
-        width = len(columns) * cell_width
-        height = max(1, max(map(len, columns))) * cell_height
-        glyphs = []
-        for column, chars in enumerate(columns):
-            column_x = column * cell_width
-            if block.vertical_rtl:
-                column_x = min(width, max(1, max_width - 2 * inset)) - (column + 1) * cell_width
-            for row, char in enumerate(chars):
-                bx1, by1, bx2, by2 = ink[char]
-                x = column_x + (cell_width - (bx2 - bx1)) // 2 - bx1
-                y = row * cell_height + (cell_height - (by2 - by1)) // 2 - by1
-                glyphs.append((x + inset, y + inset, char))
-    else:
-        @lru_cache(maxsize=None)
-        def measured_width(line):
-            return advance(line) + 2 * stroke
-
-        def wrap(width, *, compact=False):
-            limit = max(1, width - 2 * inset)
-            lines = _wrap_text_verified(text, measured_width, limit, unit_advance,
-                                        compact=compact, stroke=stroke)
-            ink = [measure(line) if line.strip() else (0, 0, 0, 0) for line in lines]
-            height = sum(max(size, box[3] - box[1]) for box in ink)
-            return lines, ink, height
-
-        preferred_width = min(max_width, max(anchor[2] - anchor[0], 24 * size))
-        lines, ink, height = wrap(preferred_width)
-        if height + 2 * inset > max_height and preferred_width < max_width:
-            lines, ink, height = wrap(max_width)
-        if height + 2 * inset > max_height:
-            compact_lines, compact_ink, compact_height = wrap(max_width, compact=True)
-            if compact_height < height:
-                lines, ink = compact_lines, compact_ink
-        width = max(box[2] - box[0] for box in ink)
-        height = 0
-        glyphs = []
-        for line, (bx1, by1, bx2, by2) in zip(lines, ink):
-            spare = width - (bx2 - bx1)
-            x = {"left": 0, "right": spare}.get(block.horizontal_alignment, spare // 2)
-            if line.strip():
-                glyphs.append((x + inset - bx1, height + inset - by1, line))
-            height += max(size, by2 - by1)
-    bounds = _place_expanded_text(anchor, width + 2 * inset, height + 2 * inset, visible, occupied)
-    occupied.append(bounds)
-    return bounds, glyphs
 
 
 def allocate_horizontal_bounds(blocks: list[RenderedBlock], width: int, height: int,
@@ -2067,7 +1970,6 @@ def build_overlay_patch(
     allow_overflow: bool = False,
     dpr: float = 1.0,
     *,
-    expanded_indices: tuple[int, ...] = (),
     visible_bounds: tuple[int, int, int, int] | None = None,
 ) -> OverlayPatch | None:
     """
@@ -2118,7 +2020,6 @@ def build_overlay_patch(
         return font
 
     vertical_measurements = _vertical_measurements(_get_font)
-    _, vertical_has_middle_dot, vertical_glyph_box = vertical_measurements
 
     @lru_cache(maxsize=None)
     def measure_width(size, line, stroke):
@@ -2133,7 +2034,7 @@ def build_overlay_patch(
         return _horizontal_ink_box(_get_font(size), line, stroke)
 
     @lru_cache(maxsize=None)
-    def expanded_line(size, line, stroke):
+    def overflow_line(size, line, stroke):
         # FreeType includes bearings and stroke in this box. Avoid rasterizing every
         # candidate a second time while exploring neighbouring space.
         return _get_font(size).getbbox(line, stroke_width=stroke)
@@ -2184,12 +2085,13 @@ def build_overlay_patch(
                 stroke_fill=(*stroke_color, 255),
             )
 
-    expanded_blocks = {}
     for index, blk in enumerate(blocks):
+        blk.truncated = False
+        blk.overflow_ink = None
         if blk.preserve_source or not blk.translated_text.strip():
             continue
-        blk.full_translated_text = blk.translated_text
-        blk.truncated = False
+        if blk.full_translated_text is None:
+            blk.full_translated_text = blk.translated_text
 
         x1, y1, x2, y2 = blk.xyxy
         source = blk.source_layout
@@ -2223,13 +2125,6 @@ def build_overlay_patch(
                 continue
         overflow_mode = allow_overflow and not blk.widen_horizontal
         plan_horizontal = overflow_mode and not blk.vertical and blk.display_bounds is None
-        if index in expanded_indices and not plan_horizontal:
-            blk.truncated = True
-            left, top, right, bottom = blk.xyxy
-            anchor = (max(0, left), max(0, top), min(w, right), min(h, bottom))
-            if anchor[0] < anchor[2] and anchor[1] < anchor[3]:
-                expanded_blocks[index] = blk, anchor, _get_font(min_size), fg_color, stroke_color
-            continue
         if overflow_mode and blk.vertical:
             # Keep the preferred size and give the text room along its writing direction.
             min_size = max_size = max(1, round(glyph_size)) if glyph_size is not None else scaled_max_font
@@ -2247,6 +2142,7 @@ def build_overlay_patch(
             ) is None:
                 y1, y2 = 0, h
         if blk.vertical:
+            before = len(reserved)
             blk.truncated = _draw_vertical_text(
                 draw, blk.translated_text, resolved_font, (x1, y1, x2, y2),
                 (cx, cy), min_size, max_size, glyph_size, fg_color, stroke_color,
@@ -2254,6 +2150,8 @@ def build_overlay_patch(
                 measurements=vertical_measurements,
                 reserved=reserved if overflow_mode else None,
             )
+            if len(reserved) > before:
+                blk.overflow_ink = reserved[-1]
             continue
 
         omit_outline = (
@@ -2286,7 +2184,7 @@ def build_overlay_patch(
             hlayout = layout_horizontal_text(blk.translated_text, (x1, y1, x2, y2), **options)
         blk.truncated = hlayout.truncated
         if hlayout.truncated and plan_horizontal:
-            options.update(min_size=vert_floor, measure_line=expanded_line,
+            options.update(min_size=vert_floor, measure_line=overflow_line,
                            stroke_for_size=lambda sz: max(1, min(3, sz // 9)))
             pending[index] = options
             colors[index] = fg_color, stroke_color
@@ -2300,48 +2198,15 @@ def build_overlay_patch(
         for index, (bounds, layout) in plans.items():
             blk = blocks[index]
             blk.truncated = layout.truncated
-            if layout.truncated and index in expanded_indices:
-                left, top, right, bottom = blk.xyxy
-                anchor = max(0, left), max(0, top), min(w, right), min(h, bottom)
-                expanded_blocks[index] = blk, anchor, _get_font(layout.font_size), *colors[index]
-                continue
-            if expanded_indices:
-                reserved.append(_ink_bounds(layout, bounds))
+            blk.overflow_ink = _ink_bounds(layout, bounds)
             paint_horizontal(layout, bounds, blk, *colors[index], planned=True)
 
-    # Reveal the source beneath failed translations before placing the expanded text.
+    # Reveal the source beneath failed translations.
     for blk in blocks:
         if blk.preserve_source:
             x1, y1, x2, y2 = blk.xyxy
             if max(0, x1) < min(w, x2) and max(0, y1) < min(h, y2):
                 pil_rgba.paste((0, 0, 0, 0), (max(0, x1), max(0, y1), min(w, x2), min(h, y2)))
-
-    if expanded_blocks:
-        visible = visible_bounds if visible_bounds is not None else (0, 0, w, h)
-        occupied = [blk.display_bounds or blk.xyxy for index, blk in enumerate(blocks)
-                    if index not in expanded_blocks] + reserved
-        if visible[0] < visible[2] and visible[1] < visible[3]:
-            for index in sorted(expanded_blocks):
-                blk, anchor, font, fg_color, stroke_color = expanded_blocks[index]
-                stroke = min(3, font.size // 9)
-                bounds, glyphs = layout_expanded_text(
-                    blk, anchor, visible, occupied, font.size,
-                    lambda s: (vertical_glyph_box(font.size, s, stroke) if blk.vertical
-                               else measure_line(font.size, s, stroke)),
-                    lambda s: measure_width(font.size, s, 0),
-                    unit_advance=lambda s: measure_unit_advance(font.size, s),
-                    scale=scale,
-                    has_middle_dot=lambda: (vertical_has_middle_dot(font.size) if blk.vertical
-                                            else has_middle_dot(font.size)),
-                    stroke=stroke,
-                )
-                x1, y1, x2, y2 = bounds
-                layer = Image.new("RGBA", (x2 - x1, y2 - y1))
-                expanded_draw = ImageDraw.Draw(layer)
-                for x, y, value in glyphs:
-                    expanded_draw.text((x, y), value, font=font, fill=(*fg_color, 255),
-                                       stroke_width=stroke, stroke_fill=(*stroke_color, 255))
-                pil_rgba.alpha_composite(layer, (x1, y1))
 
     rgba_np = np.array(pil_rgba, dtype=np.uint8)
     rebuild = partial(
@@ -2349,6 +2214,7 @@ def build_overlay_patch(
         min_font_size, max_font_size, target_language, auto_font_size,
         overlay_font_path, allow_overflow,
     )
-    truncated = tuple(index for index, blk in enumerate(blocks) if blk.truncated)
-    return OverlayPatch(x=0, y=0, rgba=rgba_np, truncated_indices=truncated, rebuild=rebuild,
+    return OverlayPatch(x=0, y=0, rgba=rgba_np, blocks=blocks, rebuild=rebuild,
+                        reading_font_path=resolved_font,
+                        reading_minimum=12 if auto_font_size else max(12, min_font_size),
                         dpr=dpr, visible_bounds=visible_bounds)
