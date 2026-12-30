@@ -8,6 +8,7 @@ import sqlite3
 from PySide6.QtCore import QSignalBlocker, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QInputDialog
+from app.localization import localize_error
 from pywintypes import error as WindowsCredentialError
 import httpx
 
@@ -65,10 +66,16 @@ class WindowBackendMixin:
         index = self.combo_ollama_mode.findData("j2k")
         item = self.combo_ollama_mode.model().item(index)
         item.setEnabled(self._selected_target_language() == "한국어")
+        self._refresh_dll_hint()
+        for combo in (self.combo_source_lang, self.combo_target_lang):
+            combo.setEnabled(not self._j2k)
+
+    def _refresh_dll_hint(self):
+        index = self.combo_ollama_mode.findData("j2k")
+        item = self.combo_ollama_mode.model().item(index)
         hint = self._tr("DLL 번역은 일본어 → 한국어 전용입니다. 다른 언어는 번역 엔진을 변경한 후 선택하세요.")
         item.setToolTip(hint)
         for combo in (self.combo_source_lang, self.combo_target_lang):
-            combo.setEnabled(not self._j2k)
             combo.setToolTip(hint if self._j2k else "")
 
     def _on_ollama_mode_changed(self) -> None:
@@ -149,6 +156,7 @@ class WindowBackendMixin:
             combo.addItem(Path(selected).name, selected)
         combo.setCurrentIndex(max(0, combo.findData(selected)))
         combo.blockSignals(blocked)
+        combo.setToolTip(combo.currentText())
 
     def _selected_embedded_model(self) -> str:
         return self.combo_embedded_model.currentData() or ""
@@ -329,7 +337,7 @@ class WindowBackendMixin:
         self.btn_start.setEnabled(True)
         self._sync_translation_backend()
         if self._download_error:
-            self._show_ollama_error(self._download_error)
+            self._show_backend_exception(self._download_error)
         if self._close_after_download:
             self.close()
 
@@ -374,7 +382,12 @@ class WindowBackendMixin:
         finally:
             self.btn_refresh_models.setEnabled(True)
 
+    def _show_backend_exception(self, message: str) -> None:
+        self._show_ollama_error(localize_error(self._ui_language, message))
+        self._backend_exception = message
+
     def _show_ollama_error(self, message: str) -> None:
+        self._backend_exception = None
         if self._google:
             self.llm_form.setRowVisible(self.lbl_ollama_status, True)
         self.lbl_ollama_status.setText(message)
@@ -449,7 +462,7 @@ class WindowBackendMixin:
                 save_ollama_key(url, new_key)
                 self.edit_ollama_key.clear()
         except ValueError as exc:
-            self._show_ollama_error(str(exc))
+            self._show_backend_exception(str(exc))
             return False
         except WindowsCredentialError:
             self._show_ollama_error(self._tr("Windows 자격 증명에 API 키를 저장하거나 읽지 못했습니다."))
@@ -495,13 +508,14 @@ class WindowBackendMixin:
         else:
             self.combo_models.setEditText(previous)
         self.combo_models.blockSignals(was_blocked)
+        self.combo_models.setToolTip(self.combo_models.currentText())
 
     def _validate_monitoring_backend(self) -> bool:
         """Check engine/model readiness and store credentials when needed."""
         if self._j2k:
             from app.translation.j2k import selected_dll, HOST, supported
             if not supported(self.combo_source_lang.currentData(), self._selected_target_language()):
-                self._show_ollama_error("DLL: 日本語 → 한국어")
+                self._show_ollama_error(self._tr("DLL 번역은 일본어 → 한국어 전용입니다. 다른 언어는 번역 엔진을 변경한 후 선택하세요."))
                 return False
             DLL = selected_dll(self.config)
             if not DLL.is_file() or not HOST.is_file():

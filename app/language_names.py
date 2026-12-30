@@ -7,6 +7,7 @@ from app.localization import ENGLISH
 
 
 EXTRA_NAMES = {
+    "Samoan": ("Gagana Sāmoa",),
     "한국어": ("한국어",),
     "영어": ("English", "영어"),
     "일본어": ("日本語", "일본어"),
@@ -25,7 +26,10 @@ def _qt_language_names() -> dict[str, str]:
     names = {}
     for language in QLocale.Language:
         name = QLocale.languageToString(language)
-        native = QLocale(language).nativeLanguageName()
+        locale = QLocale(language)
+        if locale.language() != language:
+            continue
+        native = locale.nativeLanguageName()
         if native:
             names[name.casefold()] = native
     return names

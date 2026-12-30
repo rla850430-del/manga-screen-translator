@@ -15,7 +15,7 @@ from app.capture import (
     get_window_rect, is_foreground_window, monitor_scale_for_rect, signature_diff,
 )
 from app.config import AppConfig
-from app.localization import localize
+from app.localization import localize, localize_error
 from app.pipeline import PipelineResult, TranslationPipeline, preparation_settings
 
 
@@ -463,7 +463,7 @@ class MonitorWorker(QThread):
                         recheck_blocked = False
                         refresh = False
                     else:
-                        self.error_occurred.emit(self._tr("화면 캡처 오류: ") + str(exc))
+                        self.error_occurred.emit(self._tr("화면 캡처 오류: ") + localize_error(self._ui_language, str(exc)))
                     self._wake.wait(0.5)
                     continue
 
@@ -545,7 +545,7 @@ class MonitorWorker(QThread):
                                 )
                         except Exception as exc:
                             diag.exception("pipeline_result", exc)
-                            self.error_occurred.emit(self._tr("번역 파이프라인 오류: ") + str(exc))
+                            self.error_occurred.emit(self._tr("번역 파이프라인 오류: ") + localize_error(self._ui_language, str(exc)))
                             self.status_changed.emit(self._tr("오류 발생 (감시 계속 중)"))
 
                     # A failed Future retains OCR locals through its traceback.
@@ -598,7 +598,7 @@ class MonitorWorker(QThread):
         except Exception as exc:
             diag.exception("worker_fatal", exc)
             if not self._stop_event.is_set():
-                self.error_occurred.emit(self._tr("워커 치명적 오류: ") + str(exc))
+                self.error_occurred.emit(self._tr("워커 치명적 오류: ") + localize_error(self._ui_language, str(exc)))
         finally:
             obsolete.set()
             pool.shutdown(wait=True, cancel_futures=True)

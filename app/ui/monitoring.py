@@ -6,7 +6,7 @@ import os
 import time
 
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QMessageBox
+from app.ui.messages import QMessageBox
 
 from app.capture_save import CaptureSaver
 from app.capture import Rect, is_foreground_window, list_capturable_windows
@@ -84,7 +84,7 @@ class WindowMonitoringMixin:
     def _open_region_selector(self) -> None:
         if not self.chk_watch_region.isChecked() or self._selector is not None:
             return
-        self._selector = RegionSelectorOverlay()
+        self._selector = RegionSelectorOverlay(self._ui_language)
         self._selector.region_selected.connect(self._on_region_selected)
         self._sync_region_outline()
         selector = self._selector
@@ -375,7 +375,7 @@ class WindowMonitoringMixin:
         display_ms = (time.perf_counter() - display_started) * 1000.0
         lines = []
         t = result.timings_ms
-        model = "DLL 번역" if self._j2k else MACHINE_MODEL_NAME if self._machine else "Google Cloud Translation" if self._google else (
+        model = self._tr("DLL 번역") if self._j2k else MACHINE_MODEL_NAME if self._machine else "Google Cloud Translation" if self._google else (
             model_path(self.config.embedded_model).name if self.config.embedded_local else self.config.model_name
         )
         if self._machine and "machine_cuda" in t:

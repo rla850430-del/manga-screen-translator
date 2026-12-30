@@ -300,7 +300,7 @@ class WindowLayoutMixin:
         self.combo_ollama_mode.addItem(self._tr("로컬 Ollama"), False)
         self.combo_ollama_mode.addItem("Google Cloud Translation", "google")
         self.combo_ollama_mode.addItem(self._tr("저사양 모드 (M2M100)"), "machine")
-        self.combo_ollama_mode.addItem("DLL 번역 (日本語 → 한국어 · CPU)", "j2k")
+        self.combo_ollama_mode.addItem(self._tr("DLL 번역 (日本語 → 한국어 · CPU)"), "j2k")
         backend = "j2k" if self._j2k else "machine" if self._machine else "google" if self._google else "embedded" if self._embedded else False
         self.combo_ollama_mode.setCurrentIndex(self.combo_ollama_mode.findData(backend))
         self.combo_ollama_mode.currentIndexChanged.connect(self._on_ollama_mode_changed)
@@ -569,8 +569,8 @@ class WindowLayoutMixin:
         self.chk_force_horizontal.toggled.connect(self._on_live_setting_changed)
         opt_form.addRow(self.chk_force_horizontal)
         self.combo_vertical_direction = QComboBox()
-        self.combo_vertical_direction.addItem("좌 → 우 / LTR", False)
-        self.combo_vertical_direction.addItem("우 → 좌 / RTL", True)
+        self.combo_vertical_direction.addItem(self._tr("좌 → 우 / LTR"), False)
+        self.combo_vertical_direction.addItem(self._tr("우 → 좌 / RTL"), True)
         self.combo_vertical_direction.setCurrentIndex(int(self.config.vertical_rtl))
         self.combo_vertical_direction.currentIndexChanged.connect(self._on_live_setting_changed)
         opt_form.addRow(self._tr("세로쓰기 방향"), self.combo_vertical_direction)
@@ -695,6 +695,11 @@ class WindowLayoutMixin:
         for control_type in (QComboBox, QAbstractSpinBox, QLineEdit):
             for control in central.findChildren(control_type):
                 control.installEventFilter(scroll_area)
+        for combo in (self.combo_models, self.combo_embedded_model):
+            combo.setToolTip(combo.currentText())
+            combo.currentTextChanged.connect(combo.setToolTip)
+        self.capture_folder.setToolTip(self.capture_folder.text())
+        self.capture_folder.textChanged.connect(self.capture_folder.setToolTip)
         self.setCentralWidget(scroll_area)
         self.combo_source_lang.currentIndexChanged.connect(self._sync_j2k_availability)
         self.combo_target_lang.currentTextChanged.connect(self._sync_j2k_availability)
@@ -733,6 +738,22 @@ class WindowLayoutMixin:
         if not self.isMaximized() and not self.isMinimized():
             self._mode_window_sizes[self._window_layout_key()] = QSize(self.size())
 
+    def _fit_translation_fields(self) -> None:
+        horizontal = self.centralWidget().horizontal_layout
+        for controls, field in ((self.google_key_controls, self.edit_google_key),
+                                (self.ollama_key_controls, self.edit_ollama_key)):
+            controls.layout().setDirection(QBoxLayout.Direction.TopToBottom if horizontal
+                                           else QBoxLayout.Direction.LeftToRight)
+            hints = [field.placeholderText()]
+            if field is self.edit_ollama_key:
+                hints.extend(self._tr(key) for key in ("서버에서 요구할 때 입력", "Ollama Cloud에서 발급한 키",
+                                                        "키 저장됨 · 변경할 때 새 키 입력"))
+            width = max(field.fontMetrics().horizontalAdvance(t) for t in hints)
+            field.setMinimumWidth(width + 24 if horizontal else 0)
+        for combo in (self.combo_detection_mode, self.combo_source_lang):
+            width = max(combo.fontMetrics().horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
+            combo.setMinimumWidth(width + 48 if horizontal else 0)
+
     def _restore_layout_size(self) -> None:
         area = self.centralWidget()
         area.set_layout_for_width(self.width())
@@ -754,6 +775,7 @@ class WindowLayoutMixin:
         self.config.horizontal_layout = enabled
         self.config.save()
         self.centralWidget().horizontal_layout = enabled and self.config.advanced_mode
+        self._fit_translation_fields()
         self._restore_layout_size()
 
     def _apply_ui_mode(self):
@@ -775,6 +797,7 @@ class WindowLayoutMixin:
         self._sync_translation_backend()
         area = self.centralWidget()
         area.horizontal_layout = advanced and self.config.horizontal_layout
+        self._fit_translation_fields()
         area.set_layout_for_width(self.width())
         area.widget().layout().activate()
         area.update_minimum_width()

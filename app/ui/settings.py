@@ -19,16 +19,16 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QSpinBox,
     QWidget,
 )
 
+from app.ui.messages import QMessageBox
 from app.config import AppConfig
 from app.languages import AUTO_DETECTION_MODE, SOURCE_LANGUAGES
 from app.embedded_engine import translation_hardware_profile, model_manifest
 from app.local_hardware import hardware_profile
-from app.localization import retranslate_ui_text
+from app.localization import localize_error, retranslate_ui_text
 from app.machine_translation import language_pair
 from app.ui.presets import builtin_presets
 from app.updates import installed_edition, version_label
@@ -62,6 +62,9 @@ class WindowSettingsMixin:
                 # Dynamic UI components are translated explicitly; never rewrite logs or user data.
                 if widget is self.lbl_google_links:
                     widget.setText(tr(widget.text(), True))
+                elif (widget is self.lbl_ollama_status and getattr(self, "_backend_exception", None)
+                      and widget.text() == localize_error(old, self._backend_exception)):
+                    widget.setText(localize_error(new, self._backend_exception))
                 elif widget in (self.lbl_ollama_status, self.lbl_status):
                     widget.setText(tr(widget.text(), True))
                 elif widget is not self.lbl_hardware:
@@ -92,12 +95,17 @@ class WindowSettingsMixin:
                     else:
                         combo.setItemText(index, tr(combo.itemText(index)))
                 del blocker
+            self.combo_embedded_model.setToolTip(self.combo_embedded_model.currentText())
             for field in central.findChildren(QLineEdit):
                 field.setPlaceholderText(tr(field.placeholderText()))
             self.txt_log.setPlaceholderText(tr(self.txt_log.placeholderText()))
             for widget in central.findChildren(QWidget):
+                if widget in (self.combo_models, self.combo_embedded_model, self.capture_folder, self.edit_model_folder):
+                    continue
                 if widget.toolTip():
                     widget.setToolTip(tr(widget.toolTip(), widget in (self.lbl_status, self.btn_open_logs)))
+            self._refresh_dll_hint()
+            self._fit_translation_fields()
             self.lbl_version.setText(self._version_text())
             self.lbl_version.setToolTip(self._version_tooltip())
             self.lbl_update_available.setText(tr(self.lbl_update_available.text()))
@@ -231,7 +239,8 @@ class WindowSettingsMixin:
         key = self.combo_preset.currentData() or ""
         if not key.startswith("user:"):
             return
-        if QMessageBox.question(self, self._tr("프리셋 삭제"), key[5:]) != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, self._tr("프리셋 삭제"),
+                                self._tr('"{name}" 프리셋을 삭제하겠습니까?').format(name=key[5:])) != QMessageBox.StandardButton.Yes:
             return
         self.config.user_presets.pop(key[5:], None)
         self.config.selected_preset = ""

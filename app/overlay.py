@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QGuiApplication, QImage, QPainter, QPen, QPicture, QPixmap, QRawFont
 from PySide6.QtWidgets import QWidget
 
+from app.localization import localize
 from app.reading import ReadingState, open_reader, paint_reader
 from app.capture import Rect, exclude_window_from_capture, physical_cursor_position
 from app.renderer import (
@@ -759,8 +760,9 @@ def _selection_rect(start, end) -> Rect:
 class RegionSelectorOverlay(QObject):
     region_selected = Signal(object)
 
-    def __init__(self) -> None:
+    def __init__(self, language: str = "ko") -> None:
         super().__init__()
+        self.language = language
         self._windows = []
         self._finished = False
         self.open_failed = False
@@ -901,7 +903,8 @@ class _RegionSelectorWindow(QWidget):
         painter.setPen(QColor(255, 255, 255))
         if self.controller._start is None:
             if self.has_cursor():
-                painter.drawText(40, 50, "번역할 화면 영역을 마우스로 드래그하세요 (ESC 또는 우클릭: 취소)")
+                text = localize(self.controller.language, "번역할 화면 영역을 마우스로 드래그하세요 (ESC 또는 우클릭: 취소)")
+                painter.drawText(self.rect().adjusted(40, 35, -10, 0), Qt.TextFlag.TextWordWrap, text)
             return
 
         rect = _selection_rect(self.controller._start, self.controller._cursor)
@@ -918,7 +921,8 @@ class _RegionSelectorWindow(QWidget):
         painter.setPen(QPen(QColor(80, 210, 255), 2))
         painter.drawRect(sel)
         if self.has_cursor():
-            text = f"{rect.width} x {rect.height} (드래그 후 놓으면 시작 / ESC 취소)"
+            text = localize(self.controller.language, "{width} x {height} (드래그 후 놓으면 시작 / ESC 취소)").format(
+                width=rect.width, height=rect.height)
             metrics = painter.fontMetrics()
             x = max(0, min(round(sel.left()) + 6, self.width() - metrics.horizontalAdvance(text)))
             y = max(20, min(round(sel.top()) - 8, self.height() - metrics.descent()))
