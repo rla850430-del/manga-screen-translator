@@ -82,10 +82,21 @@ class AboutDialog(QDialog):
         self.error = QLabel(tr("열 수 없습니다."))
         self.error.hide()
         layout.addWidget(self.error)
+        usage = QPushButton(tr("이용 안내"))
+        usage.setAutoDefault(False)
+        usage.clicked.connect(self._show_usage)
+        layout.addWidget(usage)
         close = QPushButton(tr("닫기"))
         close.setDefault(True)
         close.clicked.connect(self.accept)
         layout.addWidget(close)
+
+    def _show_usage(self):
+        from app.ui.usage_notice import UsageNotice
+
+        viewer = UsageNotice(getattr(self.parent(), "_ui_language", "ko"), self, read_only=True)
+        viewer.finished.connect(viewer.deleteLater)
+        viewer.open()
 
     def _show_text(self, title, path):
         try:

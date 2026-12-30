@@ -1,6 +1,14 @@
 """English interface strings."""
 
 MESSAGES = {
+    '시작하기 전에 확인해 주세요': 'Please review before you start',
+    '이 앱은 화면의 글자를 읽어 번역해 보여 주는 도구입니다. 번역물의 무단 공유나 배포를 권하지 않습니다.': 'This app is a tool that reads text on your screen and shows the translation. Sharing or distributing translations without permission is not recommended.',
+    '앱이 번역 결과를 자동으로 파일에 저장하거나 공유하지 않습니다. "캡처 시 즉시 저장"을 켜고 Alt+3 또는 Alt+Num3을 누르거나 "번역 이미지 복사" 버튼을 누를 때만, 직접 고른 폴더에 그림으로 저장합니다.': 'The app does not automatically save translation results to files or share them. It only saves an image to a folder you choose when "Save immediately on capture" is enabled and you either press Alt+3 or Alt+Num3, or click the "Copy translated image" button.',
+    'Google 번역이나 Ollama Cloud처럼 외부 서비스를 고르면 인식한 글자가 그 서비스로 전송됩니다. 업데이트 확인과 모델 다운로드에도 인터넷을 사용합니다.': 'If you choose an external service such as Google Translate or Ollama Cloud, the recognized text is sent to that service. Checking for updates and downloading models also use the internet.',
+    '확인하고 시작': 'Acknowledge and start',
+    '앱을 불러오는 중입니다. 잠시 기다려 주세요.': 'Loading the app. Please wait.',
+    '이용 안내': 'Usage notice',
+    '이용 안내 확인 기록을 저장하지 못했습니다. 다음 실행 때 다시 표시됩니다.': 'Couldn’t save your acknowledgement. This notice will appear again next time.',
     "캡처 시 즉시 저장": "Save immediately on capture",
     "저장 폴더 미지정": "No save folder selected",
     "폴더 바꾸기…": "Change folder…",

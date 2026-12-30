@@ -43,9 +43,9 @@ class MainWindow(
 ):
     """Compose the Qt window; own shared state and native Qt lifecycle events."""
 
-    def __init__(self) -> None:
+    def __init__(self, config: AppConfig | None = None) -> None:
         super().__init__()
-        self.config = AppConfig.load()
+        self.config = AppConfig.load() if config is None else config
         self._ui_language = self.config.ui_language
         self._language_refresh_pending = False
         self._use_cloud = urlsplit(self.config.ollama_url).hostname == "ollama.com"

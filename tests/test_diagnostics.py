@@ -84,6 +84,8 @@ class DiagnosticTests(unittest.TestCase):
             "app.updates", "app.main_window", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets",
         )}
         modules["app.config"].CONFIG_PATH = self.root / "config.json"
+        modules["app.config"].AppConfig.notice_settings.return_value = (1, "ko")
+        modules["app.config"].USAGE_NOTICE_VERSION = 1
         modules["app.single_instance"].SingleInstance.return_value = instance
         modules["PySide6.QtWidgets"].QApplication.return_value = app
         modules["PySide6.QtCore"].qInstallMessageHandler = install

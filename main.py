@@ -30,6 +30,27 @@ def _run(session, smoke_output) -> int:
         return _run_app(session, smoke_output, handlers)
 
 
+def _load_window_class():
+    from app.main_window import MainWindow
+
+    return MainWindow
+
+
+def _load_while_visible():
+    from concurrent.futures import ThreadPoolExecutor
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    # Keep Qt dispatching activation and paint events. Re-raise on the main thread.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(_load_window_class)
+        loop = QEventLoop()
+        timer = QTimer(loop)
+        timer.timeout.connect(lambda: loop.quit() if future.done() else None)
+        timer.start(25)
+        loop.exec()
+        return future.result()
+
+
 def _run_app(session, smoke_output, handlers) -> int:
     def stage(name, entering, **options):
         if session is not None:
@@ -111,11 +132,40 @@ def _run_app(session, smoke_output, handlers) -> int:
             session.start_gpu_query()
 
         stage("window", True)
-        from app.main_window import MainWindow
-
-        win = MainWindow()
-        stage("window", False)
+        config = None
+        saved = True
+        gate = None
         if instance is not None:
+            from app.config import AppConfig, USAGE_NOTICE_VERSION
+
+            version, language = AppConfig.notice_settings()
+            if version < USAGE_NOTICE_VERSION:
+                from app.ui.usage_notice import UsageNotice
+
+                notice = UsageNotice(language)
+                gate = handlers.enter_context(ExitStack())
+                instance.activated.connect(notice.restore)
+                gate.callback(app.setQuitOnLastWindowClosed, app.quitOnLastWindowClosed())
+                gate.callback(notice.deleteLater)
+                gate.callback(notice.hide)
+                gate.callback(instance.activated.disconnect, notice.restore)
+                app.setQuitOnLastWindowClosed(False)
+                if not notice.wait_for_start():
+                    stage("window", False)
+                    shutdown(0)
+                    return 0
+                config, saved = AppConfig.acknowledge_notice(notice.language)
+
+        MainWindow = _load_while_visible() if gate is not None else _load_window_class()
+        win = MainWindow() if config is None else MainWindow(config)
+        if not saved:
+            from app.ui.usage_notice import SAVE_FAILED
+
+            win.lbl_status.setText("\n".join(filter(None, (
+                win._tr(config.load_notice), win._tr(SAVE_FAILED),
+            ))))
+        stage("window", False)
+        if instance is not None and gate is None:
             instance.activated.connect(win._restore_from_tray)
         stage("event_loop", True)
         if smoke_output is not None:
@@ -125,6 +175,9 @@ def _run_app(session, smoke_output, handlers) -> int:
         else:
             app.aboutToQuit.connect(shutdown)
             win.show()
+            if gate is not None:
+                instance.activated.connect(win._restore_from_tray)
+                gate.close()
             result = app.exec()
             if closed and session is not None:
                 diagnostics.event("event_loop.return", return_code=result)

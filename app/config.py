@@ -18,6 +18,7 @@ _protected_paths: set[Path] = set()
 # Re-export persisted identifiers for compatibility with existing app modules.
 from app.languages import AUTO_DETECTION_MODE, SOURCE_LANGUAGES, TARGET_LANGUAGES, DETECTION_MODES
 
+USAGE_NOTICE_VERSION = 1
 MIN_MANUAL_FONT_SIZE = 6
 MIN_LOGICAL_FONT_SIZE = 10
 
@@ -40,6 +41,7 @@ class AppConfig:
     # Runtime-only notice, excluded from dataclass serialization and presets.
     load_notice = ""
 
+    usage_notice_version: int = 0
     ui_language: str = "ko"
     advanced_mode: bool = False
     selected_preset: str = ""
@@ -97,7 +99,28 @@ class AppConfig:
     local_ollama_url: str = "http://localhost:11434"
 
     @classmethod
-    def load(cls, path: Path = CONFIG_PATH) -> "AppConfig":
+    def notice_settings(cls, path: Path = CONFIG_PATH) -> tuple[int, str]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return 0, "ko"
+        if not isinstance(data, dict):
+            return 0, "ko"
+        language = data.get("ui_language")
+        return _notice_version(data.get("usage_notice_version")), language if language in ("ko", "en", "zh") else "ko"
+
+    @classmethod
+    def acknowledge_notice(cls, language: str, path: Path = CONFIG_PATH) -> tuple["AppConfig", bool]:
+        original = {}
+        config = cls.load(path, original=original)
+        config.ui_language = language
+        config.usage_notice_version = max(config.usage_notice_version, USAGE_NOTICE_VERSION)
+        original.update(ui_language=language, usage_notice_version=config.usage_notice_version)
+        saved = config._write(path, original)
+        return config, saved
+
+    @classmethod
+    def load(cls, path: Path = CONFIG_PATH, *, original: dict | None = None) -> "AppConfig":
         try:
             raw = path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -114,7 +137,7 @@ class AppConfig:
                 for name, preset in list(presets.items()):
                     if isinstance(preset, dict):
                         _validate_settings(preset, defaults)
-                        for key in ("capture_save_enabled", "capture_save_folder", "capture_notice_seen"):
+                        for key in ("capture_save_enabled", "capture_save_folder", "capture_notice_seen", "usage_notice_version"):
                             preset.pop(key, None)
                     else:
                         del presets[name]
@@ -151,6 +174,9 @@ class AppConfig:
                 diag.event("config.parse_failed")
             else:
                 _protected_paths.discard(path.absolute())
+                if original is not None:
+                    # Validation mutates nested presets, so retain the unmodified JSON.
+                    original.update(json.loads(raw))
                 return config
         config = cls()
         try:
@@ -166,6 +192,9 @@ class AppConfig:
         return config
 
     def save(self, path: Path = CONFIG_PATH) -> bool:
+        return self._write(path, asdict(self))
+
+    def _write(self, path: Path, data: dict) -> bool:
         if path.absolute() in _protected_paths:
             try:
                 if not path.is_file():
@@ -183,7 +212,7 @@ class AppConfig:
             candidate = path.parent / f"{uuid4().hex}.tmp"
             with candidate.open("x", encoding="utf-8") as stream:
                 temporary = candidate
-                json.dump(asdict(self), stream, ensure_ascii=False, indent=2)
+                json.dump(data, stream, ensure_ascii=False, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, path)
@@ -196,10 +225,17 @@ class AppConfig:
         return True
 
 
+def _notice_version(value) -> int:
+    return value if type(value) is int and value >= 0 else 0
+
+
 def _validate_settings(settings: dict, defaults: dict) -> None:
     for key in settings.keys() & defaults.keys():
         value, default = settings[key], defaults[key]
         valid = type(value) is type(default)
+        if key == "usage_notice_version":
+            settings[key] = _notice_version(value)
+            continue
         if type(default) is float:
             try:
                 valid = type(value) in (int, float) and math.isfinite(value)
