@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import re
 import time
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -81,6 +82,16 @@ def preparation_settings(config: AppConfig) -> tuple:
 
 def _elapsed_ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000.0
+
+
+def _normalize_ellipsis(text: str) -> str:
+    text = re.sub(r"[·・･]{3,}", "…", text)
+
+    def replace(match: re.Match[str]) -> str:
+        run = match.group()
+        return "..." if len(run) >= 3 or any(mark in run for mark in "…⋯‥") else run
+
+    return re.sub(r"[.．…⋯‥]+", replace, text)
 
 
 @dataclass
@@ -494,15 +505,23 @@ class TranslationPipeline:
 
         if isinstance(self.translator, GemmaTranslator):
             limits = dict(max_chars=400, max_blocks=4) if self.low_vram else {}
-            return self.translator.translate_batch(texts, cancelled=cancelled, **limits), _elapsed_ms(start)
-        if not self.low_vram:
-            return self.translator.translate_batch(texts), _elapsed_ms(start)
-        translated: list[str] = []
-        for batch in compact_translation_batches(texts):
-            if cancelled():
-                return [], 0.0
-            translated.extend(self.translator.translate_batch(batch))
-        return translated, _elapsed_ms(start)
+            translated = self.translator.translate_batch(texts, cancelled=cancelled, **limits)
+        elif not self.low_vram:
+            translated = self.translator.translate_batch(texts)
+        else:
+            translated = []
+            for batch in compact_translation_batches(texts):
+                if cancelled():
+                    return [], 0.0
+                translated.extend(self.translator.translate_batch(batch))
+
+        elapsed = _elapsed_ms(start)
+        # _rendered_block relies on exact source equality for M2M100 fallbacks.
+        machine = isinstance(self.translator, MachineTranslator)
+        return [
+            text if machine and i < len(blocks) and text == blocks[i].text else _normalize_ellipsis(text)
+            for i, text in enumerate(translated)
+        ], elapsed
 
     def _recognize_comic(
         self, bgr_img: np.ndarray, job: _FrameJob,
