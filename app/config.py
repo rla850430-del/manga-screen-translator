@@ -72,6 +72,9 @@ class AppConfig:
     max_font_size: int = 40
     click_through: bool = True
     show_overlay: bool = True
+    capture_save_enabled: bool = False
+    capture_save_folder: str = ""
+    capture_notice_seen: bool = False
     background_translation: bool = False
     use_gpu: bool = True
     ocr_compute: str = "auto"
@@ -111,6 +114,8 @@ class AppConfig:
                 for name, preset in list(presets.items()):
                     if isinstance(preset, dict):
                         _validate_settings(preset, defaults)
+                        for key in ("capture_save_enabled", "capture_save_folder", "capture_notice_seen"):
+                            preset.pop(key, None)
                     else:
                         del presets[name]
                 valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
@@ -134,6 +139,14 @@ class AppConfig:
                 if filtered.get("embedded_model") == "deepseek":
                     filtered["embedded_model"] = ""
                 config = cls(**filtered)
+                folder = Path(config.capture_save_folder)
+                if not folder.is_absolute() or any(
+                    part.rstrip(" .") != part or any(ord(c) < 32 or c in '<>:"|?*' for c in part)
+                    for part in folder.parts[1:]
+                ) or "\x00" in config.capture_save_folder:
+                    config.capture_save_folder = ""
+                if not config.capture_save_folder or not config.capture_notice_seen:
+                    config.capture_save_enabled = False
             except Exception:
                 diag.event("config.parse_failed")
             else:

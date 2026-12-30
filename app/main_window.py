@@ -187,6 +187,9 @@ class MainWindow(
             self._stop_monitoring()
             event.ignore()
             return
+        if self._capture_saver is not None:
+            self._capture_saver.close()
+            self._capture_saver = None
         if not self._launch_pending_update():
             event.ignore()
             return

@@ -9,10 +9,47 @@ import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+
+def check_capture(window):
+    import ctypes
+    from ctypes import wintypes
+    from PySide6.QtGui import QImage
+    from app.config import AppConfig
+    from app.ui.hotkeys import HOTKEY_COPY_TRANSLATED_IMAGE, WM_HOTKEY
+
+    image = QImage(12, 8, QImage.Format.Format_RGB32)
+    image.fill(0xff336699)
+    msg = wintypes.MSG(message=WM_HOTKEY, wParam=HOTKEY_COPY_TRANSLATED_IMAGE)
+    with (
+        patch.object(window, "_registered_hotkeys", {HOTKEY_COPY_TRANSLATED_IMAGE}),
+        patch.object(window, "_target_is_active", return_value=True),
+        patch.object(window.overlay, "isVisible", return_value=True),
+        patch.object(window.overlay, "translated_image", return_value=image),
+        patch("app.ui.monitoring.QGuiApplication.clipboard") as clipboard,
+    ):
+        for enabled in (False, True):
+            for button in (True, False):
+                with TemporaryDirectory() as folder, patch.object(window, "_capture_saver", None), patch.object(
+                    window, "config", AppConfig(capture_save_enabled=enabled, capture_notice_seen=True,
+                                                capture_save_folder=folder)
+                ):
+                    clipboard.reset_mock()
+                    if button:
+                        window.btn_copy_image.click()
+                    else:
+                        assert window._dispatch_native_hotkey(b"windows_generic_MSG", ctypes.addressof(msg))
+                    if window._capture_saver is not None:
+                        window._capture_saver.close()
+                    clipboard.return_value.setImage.assert_called_once_with(image)
+                    files = list(Path(folder).glob("*.png"))
+                    assert len(files) == int(enabled)
+                    if enabled:
+                        assert QImage(str(files[0])).convertToFormat(image.format()) == image
 
 
 def main() -> None:
@@ -31,10 +68,18 @@ def main() -> None:
             window.show()
             app.processEvents()
             assert window.chk_watch_region.isChecked()
+            check_capture(window)
+            assert window.chk_capture_save.isVisible() and not window.chk_capture_save.isChecked()
+            assert window.capture_folder.isVisible() and window.capture_folder.isReadOnly()
+            window._capture_result("saved", temp)
+            window.lbl_status.setText("monitoring")
+            assert window.btn_capture_open.isVisible()
+            assert window.lbl_capture_result.text() == "번역 화면을 복사하고 PNG로 저장했습니다."
             assert window.windowTitle() == localize("ko", "실시간 다국어 화면 번역기")
 
             # Basic/advanced controls and layouts must remain functional.
             window.btn_advanced.setChecked(True)
+            assert [window.opt_form.getWidgetPosition(w)[0] for w in (window.chk_show_overlay, window.chk_background_translation, window.chk_capture_save, window.capture_controls)] == list(range(window.opt_form.rowCount() - 4, window.opt_form.rowCount()))
             app.processEvents()
             window.btn_horizontal_layout.setChecked(True)
             app.processEvents()

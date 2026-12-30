@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 from PySide6.QtCore import QRect
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QCheckBox
 
 from app import renderer as reference
@@ -433,6 +434,9 @@ class TranslationExpansionTests(unittest.TestCase):
         monitoring.overlay = self.window
         monitoring._tr = lambda value: value
         monitoring.lbl_status = Mock()
+        monitoring.config = AppConfig()
+        monitoring.lbl_capture_result = Mock()
+        monitoring.btn_capture_open = Mock()
         self.show_frame("Qt", [self.block((20, 20, 35, 35), "A long translation " * 80)])
         with (
             patch.object(self.window, "isVisible", return_value=True),
@@ -445,6 +449,17 @@ class TranslationExpansionTests(unittest.TestCase):
             expanded = clipboard.return_value.setImage.call_args.args[0]
             self.assertEqual(expanded, self.window.translated_image())
             self.assertNotEqual(expanded, folded)
+            with tempfile.TemporaryDirectory() as folder:
+                monitoring.config = AppConfig(capture_save_enabled=True, capture_notice_seen=True,
+                                              capture_save_folder=folder)
+                monitoring._exit_requested = False
+                monitoring._copy_translated_image()
+                monitoring._capture_saver.close()
+                monitoring.config.capture_save_enabled = False
+                saved, = Path(folder).glob("*.png")
+                copied = clipboard.return_value.setImage.call_args.args[0]
+                self.assertEqual(QImage(str(saved)).convertToFormat(copied.format()), copied)
+                self.assertEqual(copied, expanded)
             count = len(self.window._reading.pages)
             self.assertGreater(count, 1)
             for _ in range(count):

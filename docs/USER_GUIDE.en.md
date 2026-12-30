@@ -215,7 +215,7 @@ Read the advanced log to identify detection, OCR, AI, LaMa and composition times
 | F10 | Translate the current screen immediately while monitoring |
 | Alt+1 / Alt+Num1 | Copy latest translation |
 | Alt+2 / Alt+Num2 | Copy original OCR text |
-| Alt+3 / Alt+Num3 | Copy the translated screen image including the reading box while overlay is visible and target is active |
+| Alt+3 / Alt+Num3 | Copy the translated screen image including the reading box while overlay is visible and target is active. Enable “Save immediately on capture” in overlay settings to also save the same image as a PNG in your chosen folder. When monitoring a screen region, the “Copy translated image” button also copies the image and saves one PNG if this setting is on. When monitoring a specific window, use the shortcut because clicking the button brings the app to the foreground and hides the overlay. |
 | Alt+4 / Alt+Num4 | Read one truncated translation near its original box → next page → next box → close |
 | Alt+Numpad+ | Select/replace a region (region-watch mode only) |
 | Alt+Numpad− | Clear the region (region-watch mode only) |

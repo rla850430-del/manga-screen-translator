@@ -1,6 +1,23 @@
 """English interface strings."""
 
 MESSAGES = {
+    "캡처 시 즉시 저장": "Save immediately on capture",
+    "저장 폴더 미지정": "No save folder selected",
+    "폴더 바꾸기…": "Change folder…",
+    "저장 폴더 선택": "Select a save folder",
+    "저장한 그림에는 다른 사람의 저작물이 들어 있을 수 있습니다. 공유하거나 배포하려면 권리자의 허락이 필요할 수 있습니다.": "Saved images may contain other people’s work. You may need permission from the rights holder to share or distribute them.",
+    "취소": "Cancel",
+    "확인하고 켜기": "Acknowledge and enable",
+    "번역 화면을 복사하고 PNG로 저장했습니다.": "Translated screen copied and saved as a PNG.",
+    "복사했습니다. 저장 폴더를 찾을 수 없습니다.": "Copied. Save folder not found.",
+    "복사했습니다. 선택한 폴더에 쓰기 권한이 없습니다.": "Copied. You don’t have permission to write to the selected folder.",
+    "복사했습니다. 저장 공간이 부족합니다.": "Copied. Not enough disk space.",
+    "복사했습니다. PNG 이미지 변환에 실패했습니다.": "Copied. Couldn’t convert the image to PNG.",
+    "복사했습니다. 저장 대기 중인 이미지가 많아 이번 그림은 저장하지 못했습니다.": "Copied. Too many images are waiting to be saved, so this one wasn’t saved.",
+    "복사했습니다. 그림을 저장하지 못했습니다. 저장 폴더를 확인해 주세요.": "Copied. Couldn’t save the image. Check the save folder.",
+    "설정을 저장하지 못했습니다. 이전 설정을 유지합니다.": "Couldn’t save settings. Previous settings retained.",
+    "저장 폴더를 열 수 없습니다.": "Couldn’t open the save folder.",
+    "번역 화면을 클립보드에 복사하지 못했습니다.": "Couldn’t copy the translated screen to the clipboard.",
     "정보": "About",
     "앱 정보": "About this app",
     "라이선스 조건에 따라 사용, 수정, 재배포할 수 있습니다.": "You may use, modify and redistribute this app under the license terms.",

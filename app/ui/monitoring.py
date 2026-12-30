@@ -1,12 +1,14 @@
 """Screen-region/window selection, monitoring worker and overlay/clipboard results."""
 from __future__ import annotations
 
+from datetime import datetime
 import os
 import time
 
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QMessageBox
 
+from app.capture_save import CaptureSaver
 from app.capture import Rect, is_foreground_window, list_capturable_windows
 from app.embedded_engine import model_path
 from app.machine_translation import MODEL_NAME as MACHINE_MODEL_NAME
@@ -15,9 +17,24 @@ from app.pipeline import PipelineResult
 from app.worker import MonitorWorker
 
 
+CAPTURE_MESSAGES = {
+    "saved": "번역 화면을 복사하고 PNG로 저장했습니다.",
+    "missing": "복사했습니다. 저장 폴더를 찾을 수 없습니다.",
+    "denied": "복사했습니다. 선택한 폴더에 쓰기 권한이 없습니다.",
+    "full": "복사했습니다. 저장 공간이 부족합니다.",
+    "encode": "복사했습니다. PNG 이미지 변환에 실패했습니다.",
+    "busy": "복사했습니다. 저장 대기 중인 이미지가 많아 이번 그림은 저장하지 못했습니다.",
+    "error": "복사했습니다. 그림을 저장하지 못했습니다. 저장 폴더를 확인해 주세요.",
+    "settings": "설정을 저장하지 못했습니다. 이전 설정을 유지합니다.",
+    "open": "저장 폴더를 열 수 없습니다.",
+    "clipboard": "번역 화면을 클립보드에 복사하지 못했습니다.",
+}
+
+
 class WindowMonitoringMixin:
     """Coordinate capture/translation lifecycle and present worker results."""
 
+    _capture_saver = None
     _overlay_frame_event = None
     _restart_after_monitoring = False
     _retry_outline = False
@@ -444,10 +461,39 @@ class WindowMonitoringMixin:
         if self.overlay.reading_unavailable:
             self.lbl_status.setText(self._tr("읽기 공간이 부족합니다. Alt+1로 번역 전문을 복사하세요."))
 
+    def _open_capture_folder(self):
+        try:
+            os.startfile(self._capture_result_folder, "explore")
+        except OSError:
+            self._capture_result("open", self._capture_result_folder)
+
+    def _capture_result(self, result, folder):
+        self._capture_result_folder = folder
+        self.lbl_capture_result.setText(self._tr(CAPTURE_MESSAGES[result]))
+        self.btn_capture_open.setVisible(bool(folder))
+
     def _copy_translated_image(self) -> None:
+        self._capture_result_folder = ""
+        self.lbl_capture_result.clear()
+        self.btn_capture_open.setVisible(False)
+        when = datetime.now()
         image = self.overlay.translated_image() if self.overlay.isVisible() and self._target_is_active() else None
         if image is None:
             self.lbl_status.setText(self._tr("복사할 번역 화면이 없습니다."))
             return
-        QGuiApplication.clipboard().setImage(image)
+        try:
+            QGuiApplication.clipboard().setImage(image)
+        except RuntimeError:
+            self._capture_result("clipboard", "")
+            return
+        if self.config.capture_save_enabled and not self._exit_requested:
+            folder = self.config.capture_save_folder
+            try:
+                if self._capture_saver is None:
+                    self._capture_saver = CaptureSaver()
+                    self._capture_saver.finished.connect(self._capture_result)
+                if not self._capture_saver.submit(image, folder, when):
+                    self._capture_result("busy", folder)
+            except (RuntimeError, MemoryError):
+                self._capture_result("error", folder)
         self.lbl_status.setText(self._tr("번역 화면을 클립보드에 복사했습니다."))

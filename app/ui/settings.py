@@ -294,6 +294,46 @@ class WindowSettingsMixin:
         self.config.save()
         self._on_live_setting_changed()
 
+    def _choose_capture_folder(self):
+        return QFileDialog.getExistingDirectory(self, self._tr("저장 폴더 선택"), self.config.capture_save_folder)
+
+    def _change_capture_folder(self):
+        folder = self._choose_capture_folder()
+        if folder:
+            self._save_capture_settings(self.config.capture_save_enabled, folder)
+
+    def _toggle_capture_save(self, enabled):
+        self.chk_capture_save.setChecked(self.config.capture_save_enabled)
+        folder = self.config.capture_save_folder
+        if enabled:
+            folder = folder or self._choose_capture_folder()
+            if not folder:
+                return
+            if not self.config.capture_notice_seen:
+                box = QMessageBox(self)
+                box.setWindowTitle(self._tr("캡처 시 즉시 저장"))
+                box.setText(self._tr("저장한 그림에는 다른 사람의 저작물이 들어 있을 수 있습니다. 공유하거나 배포하려면 권리자의 허락이 필요할 수 있습니다."))
+                cancel = box.addButton(self._tr("취소"), QMessageBox.ButtonRole.RejectRole)
+                accept = box.addButton(self._tr("확인하고 켜기"), QMessageBox.ButtonRole.AcceptRole)
+                box.setDefaultButton(cancel)
+                box.setEscapeButton(cancel)
+                box.exec()
+                if box.clickedButton() != accept:
+                    return
+        self._save_capture_settings(enabled, folder)
+
+    def _save_capture_settings(self, enabled, folder):
+        cfg = self.config
+        previous = cfg.capture_save_enabled, cfg.capture_save_folder, cfg.capture_notice_seen
+        cfg.capture_save_enabled = enabled
+        cfg.capture_save_folder = folder
+        cfg.capture_notice_seen = cfg.capture_notice_seen or enabled
+        if not cfg.save():
+            cfg.capture_save_enabled, cfg.capture_save_folder, cfg.capture_notice_seen = previous
+            self._capture_result("settings", "")
+        self.chk_capture_save.setChecked(cfg.capture_save_enabled)
+        self.capture_folder.setText(cfg.capture_save_folder)
+
     def _update_overlay_font_label(self) -> None:
         path = self.config.overlay_font_path
         self.lbl_overlay_font.setText(Path(path).name if path else self._tr("자동 (번역 언어에 맞춤)"))
