@@ -5,7 +5,7 @@ import math
 from contextlib import suppress
 import os
 import sys
-import tempfile
+from uuid import uuid4
 from time import time_ns
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -179,19 +179,19 @@ class AppConfig:
         temporary = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent, delete=False,
-            )
-            with temporary:
-                json.dump(asdict(self), temporary, ensure_ascii=False, indent=2)
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            os.replace(temporary.name, path)
+            # Windows tempfile may retry access denials as name collisions.
+            candidate = path.parent / f"{uuid4().hex}.tmp"
+            with candidate.open("x", encoding="utf-8") as stream:
+                temporary = candidate
+                json.dump(asdict(self), stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
         except OSError:
             diag.event("config.save_failed")
             if temporary is not None:
                 with suppress(OSError):
-                    Path(temporary.name).unlink(missing_ok=True)
+                    temporary.unlink(missing_ok=True)
             return False
         return True
 

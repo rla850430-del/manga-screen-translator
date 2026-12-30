@@ -1,4 +1,6 @@
 import hashlib
+import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -116,8 +118,41 @@ class PriorityFixes(unittest.TestCase):
             window._tray.hide.assert_called_once()
             quit_app.assert_called_once()
 
+    @unittest.skipUnless(os.name == "nt", "Windows ACL")
+    def test_save_write_denied_returns_promptly(self):
+        sid = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"])
+        user = "*" + sid.strip().split(b'"')[-2].decode("ascii")
+        self.path.write_bytes(b"{}")
+        results = []
+        writer = threading.Thread(target=lambda: results.append(AppConfig().save(self.path)), daemon=True)
+        with patch("app.config.diag.event") as event:
+            subprocess.run(["icacls", self.root, "/deny", user + ":(W)"], check=True, capture_output=True)
+            try:
+                writer.start()
+                writer.join(2)
+                self.assertEqual(len(results), 1)
+                self.assertIs(results[0], False)
+                event.assert_called_once_with("config.save_failed")
+            finally:
+                subprocess.run(["icacls", self.root, "/remove:d", user], check=True, capture_output=True)
+                if writer.is_alive():
+                    writer.join(2)
+        self.assertEqual(self.path.read_bytes(), b"{}")
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+
+    def test_save_collision_preserves_existing_temp_file(self):
+        existing = self.root / "same.tmp"
+        existing.write_bytes(b"original")
+        with patch("app.config.uuid4", return_value=Mock(hex="same")) as uuid, \
+                patch("app.config.diag.event") as event:
+            self.assertIs(AppConfig().save(self.path), False)
+        uuid.assert_called_once_with()
+        event.assert_called_once_with("config.save_failed")
+        self.assertEqual(existing.read_bytes(), b"original")
+        self.assertFalse(self.path.exists())
+
     def test_save_io_failures_return_false(self):
-        for target in ("Path.mkdir", "tempfile.NamedTemporaryFile", "os.fsync"):
+        for target in ("Path.mkdir", "Path.open", "os.fsync"):
             with self.subTest(target=target), patch("app.config." + target, side_effect=OSError), \
                     patch("app.config.diag.event") as event:
                 self.assertFalse(AppConfig().save(self.path))
