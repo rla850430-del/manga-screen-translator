@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import ctypes
 import hashlib
 import json
 import os
 import secrets
 import socket
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
@@ -17,6 +20,7 @@ import httpx
 import truststore
 
 from app import diagnostics as diag
+from app.translation.http_limits import cancellable, timed_request
 from app.diagnostics_server import ServerOutput
 from app.config import CONFIG_PATH, PROJECT_ROOT
 from app.local_hardware import GpuDevice, hardware_profile
@@ -111,6 +115,45 @@ def download_verified_model_file(
             partial.replace(target)
     finally:
         partial.unlink(missing_ok=True)
+
+
+def _listener_pids(port: int) -> set[int]:
+    query = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    dword = ctypes.c_uint32
+    query.argtypes = (ctypes.c_void_p, ctypes.POINTER(dword), ctypes.c_int, dword, ctypes.c_int, dword)
+    query.restype = dword
+    size = dword()
+    buffer = None
+    for _ in range(5):
+        # TCP_TABLE_OWNER_PID_LISTENER, IPv4. The table can grow between calls.
+        result = query(buffer, ctypes.byref(size), False, socket.AF_INET, 3, 0)
+        if result == 122:  # ERROR_INSUFFICIENT_BUFFER
+            buffer = ctypes.create_string_buffer(size.value)
+            continue
+        if result or buffer is None:
+            raise OSError(result)
+        count, = struct.unpack_from("<I", buffer)
+        owners = set()
+        for index in range(count):
+            # MIB_TCPROW_OWNER_PID stores the port in network byte order.
+            address, local_port = struct.unpack_from("!4sH", buffer, 8 + index * 24)
+            pid, = struct.unpack_from("<I", buffer, 24 + index * 24)
+            if local_port == port and address in (b"\x00" * 4, socket.inet_aton("127.0.0.1")):
+                owners.add(pid)
+        return owners
+    raise OSError("GetExtendedTcpTable")
+
+
+def _verify_listener(process, port: int, *, allow_pending: bool = False) -> bool:
+    try:
+        owners = _listener_pids(port)
+        if allow_pending and not owners:
+            return False
+        if process is not None and owners == {process.pid} and process.poll() is None:
+            return True
+    except (OSError, AttributeError, struct.error, ValueError, OverflowError):
+        pass
+    raise RuntimeError("내장 번역 엔진 준비가 끝나지 않았습니다.")
 
 
 def _attach_kill_on_close_job(process: subprocess.Popen):
@@ -277,9 +320,13 @@ class EmbeddedEngine:
                         diag.event("health.early_exit", pid=process.pid, return_code=process.returncode)
                         label = gpu.name if gpu else "CPU"
                         raise RuntimeError(f"{label} 번역 엔진 시작 실패 ({process.returncode}).")
+                    if not _verify_listener(process, port, allow_pending=True):
+                        self._closed.wait(0.2)
+                        continue
                     try:
-                        response = client.get(f"{self._url}/health", headers=self._headers)
+                        response = client.get(f"{self._url}/health")
                         if response.is_success and not interrupted():
+                            _verify_listener(process, port)
                             self.active_backend = ("ROCm · " + gpu.name if gpu.id.startswith(("ROCm", "HIP")) else gpu.name) if gpu else "CPU"
                             diag.event("health.ready", pid=process.pid)
                             return
@@ -298,15 +345,38 @@ class EmbeddedEngine:
         diag.event("embedded.prepare")
         self._start(cancelled)
 
-    def chat(self, messages: list[dict], *, json_result: bool) -> str:
-        self._start()
-        body = {"messages": messages, "stream": False, "temperature": 0.2, "max_tokens": 1024 if json_result else 256}
-        if json_result:
-            body["response_format"] = {"type": "json_object"}
-        with httpx.Client(trust_env=False, verify=False, timeout=90) as client:
-            response = client.post(f"{self._url}/v1/chat/completions", json=body, headers=self._headers)
+    def chat(self, messages: list[dict], *, json_result: bool,
+             cancelled: Callable[[], bool] = lambda: False) -> str:
+        def interrupted():
+            return self._closed.is_set() or cancelled()
+
+        async def send():
+            process, url = self._process, self._url
+            _verify_listener(process, int(url.rsplit(":", 1)[1]))
+            if interrupted():
+                return None
+            return await timed_request(
+                f"{url}/v1/chat/completions", timeout=90, options={"trust_env": False, "verify": False},
+                json=body, headers=self._headers,
+            )
+
+        try:
+            # A screen change invalidates this request, but the next one needs the model.
+            self._start()
+            if interrupted():
+                return ""
+            body = {"messages": messages, "stream": False, "temperature": 0.2, "max_tokens": 1024 if json_result else 256}
+            if json_result:
+                body["response_format"] = {"type": "json_object"}
+            response = asyncio.run(cancellable(send, interrupted))
+            if response is None:
+                return ""
             response.raise_for_status()
             return response.json()["choices"][0]["message"].get("content") or ""
+        except Exception:
+            if interrupted():
+                return ""
+            raise
 
     def request_stop(self) -> None:
         self._closed.set()

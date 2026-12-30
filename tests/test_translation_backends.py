@@ -15,7 +15,7 @@ class FakeEmbedded:
     def __init__(self):
         self.requests = []
 
-    def chat(self, messages, *, json_result):
+    def chat(self, messages, *, json_result, cancelled):
         self.requests.append((messages, json_result))
         if len(self.requests) == 1:
             return '<think>private reasoning</think>```json\n{"0":"first"}\n```'

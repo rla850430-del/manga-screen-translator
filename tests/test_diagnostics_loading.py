@@ -44,11 +44,13 @@ class LoadingDiagnosticsTests(unittest.TestCase):
         dead.poll.return_value = 37
         with (patch("app.embedded_engine.model_available", return_value=True),
               patch.object(engine, "_start_process"),
-              patch("app.embedded_engine.httpx.Client") as client):
+              patch("app.embedded_engine._verify_listener"),
+              patch("app.embedded_engine.timed_request") as client):
             with diag.loading("embedded", AppConfig()):
                 engine.prepare()
             engine._process = dead
-            response = client.return_value.__enter__.return_value.post.return_value
+            engine._url = "http://127.0.0.1:12345"
+            response = client.return_value = Mock()
             response.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
             self.assertEqual(engine.chat([], json_result=False), "ok")
         rows = self.records()
@@ -159,6 +161,7 @@ class LoadingDiagnosticsTests(unittest.TestCase):
                       side_effect=OSError("PRIVATE") if failed else None),
                 patch("app.embedded_engine.model_path"),
                 patch("app.embedded_engine.Path.is_file", return_value=True),
+                patch("app.embedded_engine._verify_listener"),
                 patch("app.embedded_engine.httpx.Client") as client,
             ):
                 client.return_value.__enter__.return_value.get.return_value.is_success = True
@@ -167,6 +170,7 @@ class LoadingDiagnosticsTests(unittest.TestCase):
                         engine._start_process(None)
                 else:
                     engine._start_process(None)
+                    client.return_value.__enter__.return_value.get.assert_called_once_with(f"{engine._url}/health")
                     self.assertIn("health.ready", [r["event"] for r in self.records()])
                     engine.close()
             self.assertTrue(process.stdout.closed)

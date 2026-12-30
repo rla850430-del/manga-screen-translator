@@ -50,11 +50,11 @@ def _complete_prefix(text: str):
             if text[pos:pos + 1] != ":":
                 yield key, None
                 return
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return
         try:
             value, pos = decoder.raw_decode(text, skip_space(pos + 1))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             # A repeated key invalidates its earlier value even if this value was cut off.
             yield key, None
             return
@@ -95,5 +95,5 @@ def _extract_json_object(raw: str) -> dict[str, str] | None:
                 return None
             parsed, _ = decoder.raw_decode(cleaned, start)
         return parsed
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return _unique_strings(_complete_prefix(cleaned[start:])) or None

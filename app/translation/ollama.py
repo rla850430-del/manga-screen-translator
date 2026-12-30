@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -16,6 +15,8 @@ import httpx
 
 from app import diagnostics as diag
 from app.ollama_connection import authorization_headers, ollama_base_url
+
+from .http_limits import BODY_LIMIT, bounded_request, cancellable, timed_request
 
 OLLAMA_NUM_CTX = 4096
 
@@ -66,7 +67,7 @@ def _without_rejected_think(response: httpx.Response, body: dict) -> dict | None
         return None
     try:
         payload = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         payload = None
     error = (str(payload.get("error") or payload.get("detail") or "")
              if isinstance(payload, dict) else response.text)
@@ -96,16 +97,21 @@ def request_chat(
     url = ollama_base_url(url)
     headers = authorization_headers(url, api_key)
     body = _generation_body(request_body)
-    with _ollama_client(url, timeout=timeout) as client:
-        if cancelled():
+
+    def send(payload):
+        return asyncio.run(cancellable(lambda: timed_request(
+            f"{url}/api/chat", timeout=timeout, options=_client_options(url), json=payload, headers=headers,
+        ), cancelled))
+
+    response = send(body)
+    if response is None:
+        return ""
+    if (retry := _without_rejected_think(response, body)) is not None:
+        response = send(retry)
+        if response is None:
             return ""
-        response = client.post(f"{url}/api/chat", json=body, headers=headers)
-        if (retry := _without_rejected_think(response, body)) is not None:
-            if cancelled():
-                return ""
-            response = client.post(f"{url}/api/chat", json=retry, headers=headers)
-        response.raise_for_status()
-        return response.json().get("message", {}).get("content", "")
+    response.raise_for_status()
+    return response.json().get("message", {}).get("content", "")
 
 
 def _model_tag(name: str) -> str:
@@ -123,7 +129,7 @@ async def _prepare_model(url: str, model: str, api_key: str, on_warmup: Callable
         if model_tag := _model_tag(model):
             try:
                 async with asyncio.timeout(3.0):
-                    response = await client.get(f"{url}/api/ps", headers=headers)
+                    response = await bounded_request(client, "GET", f"{url}/api/ps", headers=headers)
                     response.raise_for_status()
                     models = response.json().get("models", [])
                     if any(
@@ -133,18 +139,20 @@ async def _prepare_model(url: str, model: str, api_key: str, on_warmup: Callable
                     ):
                         diag.event("ollama.ready")
                         return
-            except (httpx.HTTPError, TimeoutError, ValueError, TypeError, AttributeError):
+            except httpx.DecodingError:
+                raise
+            except (httpx.HTTPError, TimeoutError, ValueError, TypeError, AttributeError, RecursionError):
                 pass
 
         on_warmup()
         body = _generation_body({"model": model, "prompt": "", "stream": False})
         diag.event("ollama.post")
-        response = await client.post(f"{url}/api/generate", json=body, headers=headers)
+        response = await bounded_request(client, "POST", f"{url}/api/generate", json=body, headers=headers)
         diag.event("ollama.response", status=response.status_code)
         if (retry := _without_rejected_think(response, body)) is not None:
             diag.event("ollama.retry")
             diag.event("ollama.post")
-            response = await client.post(f"{url}/api/generate", json=retry, headers=headers)
+            response = await bounded_request(client, "POST", f"{url}/api/generate", json=retry, headers=headers)
             diag.event("ollama.response", status=response.status_code)
         response.raise_for_status()
         result = response.json()
@@ -155,31 +163,14 @@ async def _prepare_model(url: str, model: str, api_key: str, on_warmup: Callable
 def prepare_model(
     url: str, model: str, api_key: str, cancelled: Callable[[], bool], on_warmup: Callable[[], None],
 ) -> None:
-    async def request_with_deadline() -> None:
+    async def request_with_deadline() -> bool:
         async with asyncio.timeout(90.0):
             await _prepare_model(ollama_base_url(url), model, api_key, on_warmup)
-
-    async def run() -> None:
-        if cancelled():
-            diag.event("ollama.cancelled")
-            return
-        request = asyncio.create_task(request_with_deadline())
-        try:
-            while not request.done():
-                if cancelled():
-                    diag.event("ollama.cancelled")
-                    return
-                await asyncio.wait({request}, timeout=0.05)
-            await request
-            diag.event("ollama.done")
-        finally:
-            if not request.done():
-                request.cancel()
-                with suppress(asyncio.CancelledError):
-                    await request
+            return True
 
     try:
-        asyncio.run(run())
+        done = asyncio.run(cancellable(request_with_deadline, cancelled))
+        diag.event("ollama.done" if done else "ollama.cancelled")
     except (TimeoutError, httpx.TimeoutException):
         diag.event("ollama.timeout")
         raise
@@ -195,10 +186,12 @@ def list_ollama_model_infos(
     base_url = ollama_base_url(ollama_url)
     try:
         headers = authorization_headers(base_url, api_key)
-        with _ollama_client(base_url, timeout=3.0) as client:
-            resp = client.get(f"{base_url}/api/tags", headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = asyncio.run(timed_request(
+            f"{base_url}/api/tags", method="GET", timeout=5.0, idle=3.0,
+            options=_client_options(base_url), headers=headers, limit=2 * BODY_LIMIT,
+        ))
+        resp.raise_for_status()
+        data = resp.json()
     except Exception:
         if raise_errors:
             raise

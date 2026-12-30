@@ -34,14 +34,10 @@ class OllamaPreparationTests(unittest.TestCase):
         self.handler = Mock(side_effect=self.respond)
         transport = httpx.MockTransport(self.handler)
         async_client = httpx.AsyncClient
-        for mock in (
-            patch("app.translation.ollama._ollama_client",
-                  side_effect=lambda *a, **kw: httpx.Client(transport=transport)),
-            patch("app.translation.ollama.httpx.AsyncClient",
-                  side_effect=lambda **kw: async_client(transport=transport, **kw)),
-        ):
-            mock.start()
-            self.addCleanup(mock.stop)
+        mock = patch("app.translation.ollama.httpx.AsyncClient",
+                     side_effect=lambda **kw: async_client(transport=transport, **kw))
+        mock.start()
+        self.addCleanup(mock.stop)
 
     def respond(self, request):
         body = json.loads(request.content) if request.content else None
@@ -784,6 +780,7 @@ class MonitoringLifecycleTests(unittest.TestCase):
             patch("app.embedded_engine.Path.is_file", return_value=True),
             patch("app.embedded_engine.socket.socket") as socket,
             patch("app.embedded_engine.subprocess.Popen", return_value=process) as start,
+            patch("app.embedded_engine._verify_listener", return_value=True),
             patch("app.embedded_engine._attach_kill_on_close_job", return_value=job),
             patch("app.embedded_engine.httpx.Client") as client,
         ):

@@ -2,6 +2,7 @@
 import ctypes
 import json
 import subprocess
+from pathlib import Path
 from ctypes import wintypes
 
 
@@ -48,14 +49,22 @@ def snapshot_modules():
 
 def query_gpu_drivers():
     """Query adapter names and raw Windows driver versions off the GUI thread."""
+    get_system = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW
+    get_system.argtypes = (wintypes.LPWSTR, wintypes.UINT)
+    get_system.restype = wintypes.UINT
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not 0 < get_system(buffer, len(buffer)) < len(buffer):
+        raise ctypes.WinError(ctypes.get_last_error())
+    system = Path(buffer.value)
+    executable = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     command = (
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
         "Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object Name,DriverVersion "
         "| ConvertTo-Json -Compress"
     )
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True, check=True, timeout=4, encoding="utf-8-sig",
+        [str(executable), "-NoProfile", "-NonInteractive", "-Command", command],
+        cwd=str(system), capture_output=True, check=True, timeout=4, encoding="utf-8-sig",
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     adapters = json.loads(result.stdout)

@@ -192,7 +192,7 @@ class GemmaTranslator:
             return None
         try:
             if self.embedded is not None:
-                content = self.embedded.chat(request_body["messages"], json_result=True)
+                content = self.embedded.chat(request_body["messages"], json_result=True, cancelled=cancelled)
             else:
                 content = self._request_ollama_batch(request_body, cancelled, 30.0 if retry else 60.0)
         except Exception:

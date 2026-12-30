@@ -7,6 +7,7 @@ import httpx
 
 from app.pipeline import TranslationPipeline
 from app.translation.llm import GemmaTranslator
+from app.translation.ollama import _without_rejected_think
 from app.translation.parsing import _extract_json_object
 
 
@@ -34,7 +35,7 @@ class TranslationFallbackTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs["json_result"] for call in (first, retry)))
 
     def test_limits(self):
-        def echo(messages, *, json_result):
+        def echo(messages, *, json_result, cancelled):
             return json.dumps(dict(enumerate(context(messages))))
 
         self.engine.chat.side_effect = echo
@@ -122,11 +123,23 @@ class TranslationFallbackTests(unittest.TestCase):
             self.assertEqual(self.batches(), [[str(i) for i in range(4 if saver else 12)]])
 
     def test_cancel_before_ollama_compatibility_retry(self):
-        with patch("app.translation.ollama._ollama_client") as factory:
-            post = factory.return_value.__enter__.return_value.post
-            post.return_value = httpx.Response(400, json={"error": 'unknown field "think"'})
-            self.assertEqual(GemmaTranslator().translate_batch(["a"], cancelled=lambda: post.called), ["a"])
-            post.assert_called_once()
+        retry = None
+
+        def check_retry(response, body):
+            nonlocal retry
+            retry = _without_rejected_think(response, body)
+            return retry
+
+        with patch("app.translation.ollama.timed_request") as post, patch(
+            "app.translation.ollama._without_rejected_think", side_effect=check_retry,
+        ):
+            post.return_value = httpx.Response(
+                400, json={"error": 'unknown field "think"'}, request=httpx.Request("POST", "http://localhost/api/chat"),
+            )
+            self.assertEqual(GemmaTranslator().translate_batch(["a"], cancelled=lambda: retry is not None), ["a"])
+            self.assertIsNotNone(retry)
+            self.assertNotIn("think", retry)
+            post.assert_awaited_once()
 
     def test_cancel_during_retry(self):
         self.engine.chat.return_value = "{}"
