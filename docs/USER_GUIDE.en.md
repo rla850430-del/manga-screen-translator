@@ -206,6 +206,8 @@ Read the advanced log to identify detection, OCR, AI, LaMa and composition times
 - Slow LaMa: fast text rendering.
 - Constant retranslation: a higher change threshold, narrower region or manual translation.
 
+Diagnostic logs are stored only on this PC and are deleted the next time you start the app more than seven days after the last entry.
+
 ## 9. Shortcuts and clipboard
 
 | Shortcut | Action |

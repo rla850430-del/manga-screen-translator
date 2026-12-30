@@ -20,6 +20,7 @@ class DiagnosticTests(unittest.TestCase):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.root = Path(root.name)
+        self.stamp = diagnostics._timestamp().strftime("%Y%m%dT%H%M%S%fZ")
 
     def test_log_button_notice(self):
         from PySide6.QtWidgets import QApplication, QStyle
@@ -89,17 +90,24 @@ class DiagnosticTests(unittest.TestCase):
         modules["app.single_instance"].SingleInstance.return_value = instance
         modules["PySide6.QtWidgets"].QApplication.return_value = app
         modules["PySide6.QtCore"].qInstallMessageHandler = install
-        with patch.dict(sys.modules, modules), patch.object(diagnostics, "current", session):
+        modules["deployment.smoke_test"] = Mock()
+        with patch.dict(sys.modules, modules), patch.object(diagnostics, "current", session), \
+                patch("app.retention.start") as cleanup, patch.dict(os.environ):
             self.assertEqual(main._run(session, None), 0)
+            cleanup.assert_called_once_with(self.root)
             session._write.assert_called_with("event_loop.return", return_code=0, return_hex="0x00000000")
             calls.clear()
             session.inspect_previous.side_effect = SystemExit(1)
             with self.assertRaises(SystemExit):
                 main._run(session, None)
             self.assertEqual(calls, ["install", "release", "restore"])
+            instance.acquire.return_value = False
+            main._run(None, None)
+            main._run(None, self.root / "smoke")
+            cleanup.assert_called_once_with(self.root)
 
     def old_folder(self, index, terminal=None):
-        folder = self.root / f"20260101T000000000000Z-{index}"
+        folder = self.root / f"{self.stamp}-{index}"
         folder.mkdir()
         (folder / ".active").touch()
         if terminal:

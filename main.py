@@ -175,6 +175,9 @@ def _run_app(session, smoke_output, handlers) -> int:
         else:
             app.aboutToQuit.connect(shutdown)
             win.show()
+            from app import retention
+
+            retention.start(CONFIG_PATH.parent)
             if gate is not None:
                 instance.activated.connect(win._restore_from_tray)
                 gate.close()

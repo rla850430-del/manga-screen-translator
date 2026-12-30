@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app import diagnostics_windows
+from app import diagnostics_windows, retention
 
 LOG_LIMIT = 1024 * 1024
 FAULT_LIMIT = 1024 * 1024
@@ -205,6 +205,20 @@ def _replace(path, data):
     finally:
         with suppress(OSError):
             temporary.unlink(missing_ok=True)
+
+
+def _expired(folder, cutoff):
+    try:
+        recorded = retention.plain_stat(folder / "app.jsonl").st_mtime
+    except FileNotFoundError:
+        try:
+            stamp = datetime.strptime(folder.name.split("-")[0], "%Y%m%dT%H%M%S%fZ")
+            recorded = stamp.replace(tzinfo=timezone.utc).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return False
+    except OSError:
+        return False
+    return recorded < cutoff
 
 
 def _session_status(path):
@@ -503,6 +517,7 @@ class DiagnosticSession:
 
     def _prune(self, *, notify=False):
         try:
+            retention.plain_stat(self.root, directory=True)
             folders = sorted(self.root.iterdir(), reverse=True)
         except OSError:
             return
@@ -511,8 +526,39 @@ class DiagnosticSession:
         removable = []
         latest_fault = None
         latest_engine = None
+        cutoff = time.time() - retention.MAX_AGE
         for folder in folders:
-            if folder == self.folder or not SESSION_NAME.fullmatch(folder.name) or folder.is_symlink():
+            if folder == self.folder or not SESSION_NAME.fullmatch(folder.name):
+                continue
+            try:
+                retention.plain_stat(folder, directory=True)
+            except OSError:
+                continue
+            try:
+                # Session files are flat. Reject links before opening even the lock.
+                with os.scandir(folder) as entries:
+                    if any(not entry.is_file(follow_symlinks=False) for entry in entries):
+                        continue
+            except OSError:
+                # An unreadable session still occupies a slot and unknown space.
+                kept += 1
+                size = TOTAL_LIMIT
+                continue
+            # Release the Windows lock before removing .active.
+            if _expired(folder, cutoff):
+                with _inactive(folder) as inactive:
+                    if not inactive:
+                        continue
+                if self.previous == folder:
+                    self.previous = self.notice = None
+                try:
+                    shutil.rmtree(folder)
+                except OSError:
+                    kept += 1
+                    try:
+                        size += sum(retention.plain_stat(path).st_size for path in folder.iterdir())
+                    except OSError:
+                        size = TOTAL_LIMIT
                 continue
             with _inactive(folder) as inactive:
                 if not inactive:
