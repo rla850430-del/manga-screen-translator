@@ -17,6 +17,7 @@ def localize(language: str, text: str) -> str:
 
 
 _ERROR_KEYS = {
+    "서버 응답을 확인하세요.",
     "Ollama 서버 주소를 확인하세요.",
     "서버 주소에는 로그인 정보, 쿼리, 프래그먼트를 넣을 수 없습니다.",
     "외부 서버에 API 키를 사용하려면 HTTPS 주소가 필요합니다.",

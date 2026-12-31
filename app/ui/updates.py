@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPus
 
 from app.config import PROJECT_ROOT
 from app.editions import SOURCE_REPOSITORY
+from app.localization import localize_error
 from app.ui.downloads import UpdateDownloadThread
 from app.updates import (
     app_root,
@@ -290,7 +291,8 @@ class WindowUpdateMixin:
             return
         if archive is None:
             if self._update_error:
-                QMessageBox.warning(self, self._tr("업데이트 확인"), self._update_error)
+                message = localize_error(self._ui_language, self._update_error)
+                QMessageBox.warning(self, self._tr("업데이트 확인"), message)
             return
         try:
             temporary = Path(tempfile.mkdtemp(prefix="mst-updater-"))

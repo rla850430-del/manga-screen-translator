@@ -2,7 +2,7 @@ import ast
 from pathlib import Path
 import re
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QLocale, Qt, QTimer
 from PySide6.QtTest import QTest
@@ -62,6 +62,23 @@ class CatalogTests(unittest.TestCase):
         finally:
             QLocale.setDefault(original)
             _qt_language_names.cache_clear()
+
+    def test_timeout_errors(self):
+        cause = "서버 응답을 확인하세요."
+        for lang, catalog in (("en", ENGLISH), ("zh", CHINESE)):
+            self.assertEqual(localize_error(lang, cause), catalog[cause])
+            for template in ("DLL 다운로드 실패: {error}", "모델 다운로드 실패: {error}"):
+                self.assertEqual(localize_error(lang, template.format(error=cause)),
+                                 catalog[template].format(error=catalog[cause]))
+
+    def test_update_timeout_warning(self):
+        window = Mock(_exit_requested=False, _update_error="서버 응답을 확인하세요.")
+        window._tr.side_effect = lambda key: localize(window._ui_language, key)
+        for lang, catalog in (("en", ENGLISH), ("zh", CHINESE)):
+            window._ui_language = lang
+            with patch.object(QMessageBox, "warning") as warning:
+                MainWindow._incremental_finished(window, None, "tag", None, Mock(archive=None))
+                warning.assert_called_once_with(window, catalog["업데이트 확인"], catalog["서버 응답을 확인하세요."])
 
     def test_errors(self):
         for lang in ("ko", "en", "zh"):
