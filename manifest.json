@@ -66,6 +66,17 @@
         "packages/f403c854d69fc0e64ed983394b9970c73f5318804f53094b9fb4b8ce4fb2df8a.part00",
         "packages/f403c854d69fc0e64ed983394b9970c73f5318804f53094b9fb4b8ce4fb2df8a.part01"
       ]
+    },
+    {
+      "base": "v0.8.7-r1",
+      "target": "v0.8.7-r2",
+      "edition": "standard",
+      "sha256": "e2e5487ed2f9d2b1679ab512d994b70323513a542667dda210c4751bf99a65d2",
+      "size": 85856429,
+      "parts": [
+        "packages/e2e5487ed2f9d2b1679ab512d994b70323513a542667dda210c4751bf99a65d2.part00",
+        "packages/e2e5487ed2f9d2b1679ab512d994b70323513a542667dda210c4751bf99a65d2.part01"
+      ]
     }
   ]
 }
