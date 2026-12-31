@@ -1,15 +1,13 @@
 """Background Qt jobs for model and update downloads."""
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
-import hashlib
-import ssl
 import tempfile
 
 from PySide6.QtCore import QThread, Signal
-import httpx
-import truststore
 
+from app.verified_download import download_verified
 from app.embedded_engine import download_model
 from app.machine_translation import download_machine_model
 
@@ -65,27 +63,20 @@ class UpdateDownloadThread(QThread):
         try:
             with tempfile.NamedTemporaryFile(prefix="mst-update-", suffix=".zip", delete=False) as f:
                 path = Path(f.name)
-                digest = hashlib.sha256()
-                received = 0
                 urls = (url,) if isinstance(url, str) else url
-                for part_url in urls:
-                    with httpx.stream("GET", part_url, follow_redirects=True, timeout=30,
-                                      verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)) as response:
-                        response.raise_for_status()
-                        for chunk in response.iter_bytes(1024 * 1024):
-                            if self.isInterruptionRequested():
-                                return
-                            received += len(chunk)
-                            if received > expected_size:
-                                raise ValueError("Unexpected update size")
-                            digest.update(chunk)
-                            f.write(chunk)
-                            self.progress.emit(received * 100 // expected_size)
-            if received != expected_size or digest.hexdigest() != expected_hash:
-                raise ValueError("Update checksum mismatch")
+                if not download_verified(
+                    urls, f, expected_size, expected_hash, self.progress.emit, self.isInterruptionRequested,
+                    size_error=ValueError("Unexpected update size"),
+                    integrity_error=ValueError("Update checksum mismatch"),
+                ):
+                    return
+            if self.isInterruptionRequested():
+                return
             self.archive = path
         except Exception as exc:
-            self.failed.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
         finally:
             if path is not None and self.archive is None:
-                path.unlink(missing_ok=True)
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)

@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-import ssl
 import tempfile
 
-import httpx
-import truststore
-
+from app.verified_download import download_verified
 from app.config import CONFIG_PATH
 from app.installation import publish_installation
 
@@ -83,24 +80,13 @@ def download_dll_engine(selection, progress, cancelled, root=None):
         staging = Path(temp) / "installed"
         staging.mkdir()
         archive = Path(temp) / "download"
-        received = 0
-        digest = hashlib.sha256()
-        with archive.open("wb") as output, httpx.stream(
-            "GET", url, follow_redirects=True, timeout=30,
-            verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
-        ) as response:
-            response.raise_for_status()
-            for chunk in response.iter_bytes(1024 * 1024):
-                if cancelled():
-                    return None
-                received += len(chunk)
-                if received > expected_size:
-                    raise ValueError("Unexpected engine download size")
-                digest.update(chunk)
-                output.write(chunk)
-                progress(min(99, received * 100 // expected_size))
-        if received != expected_size or digest.hexdigest() != expected_hash:
-            raise ValueError("Engine download checksum mismatch")
+        with archive.open("wb") as output:
+            if not download_verified(
+                (url,), output, expected_size, expected_hash, progress, cancelled, progress_limit=99,
+                size_error=ValueError("Unexpected engine download size"),
+                integrity_error=ValueError("Engine download checksum mismatch"),
+            ):
+                return None
         archive.replace(staging / "J2KEngine.dll")
         if cancelled():
             return None

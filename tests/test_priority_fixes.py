@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import os
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import httpx
 from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton
 
 from app import machine_translation as machine
@@ -251,12 +253,15 @@ class PriorityFixes(unittest.TestCase):
 
     def test_dll_reinstall_and_verified_reuse(self):
         payload = b"good"
-        spec = ("test", "mock", hashlib.sha256(payload).hexdigest(), 4, "engine")
+        spec = ("test", "https://test.invalid", hashlib.sha256(payload).hexdigest(), 4, "engine")
         target = self.root / "engine"
         target.mkdir()
         (target / "partial.dat").touch()
-        with patch.dict(dll.ENGINES, test=spec), patch.object(dll.httpx, "stream") as stream:
-            stream.return_value.__enter__.return_value.iter_bytes.return_value = [payload]
+        stream = Mock(side_effect=lambda req: httpx.Response(200, stream=httpx.ByteStream(payload)))
+        client = httpx.AsyncClient
+        with patch.dict(dll.ENGINES, test=spec), patch(
+            "httpx.AsyncClient", lambda **kw: client(transport=httpx.MockTransport(stream), **kw)
+        ):
             for content in (None, b"bad!", b"x", payload):
                 if content:
                     (target / "J2KEngine.dll").write_bytes(content)
@@ -281,16 +286,22 @@ class PriorityFixes(unittest.TestCase):
         window.btn_check_update = QPushButton(window)
         ready, resume = threading.Event(), threading.Event()
 
-        def chunks(_):
+        async def chunks():
             yield b"a"
             ready.set()
-            resume.wait(3)
+            for _ in range(300):
+                if resume.is_set():
+                    break
+                await asyncio.sleep(.01)
             yield b"b"
 
-        with patch("app.ui.downloads.httpx.stream") as stream, patch.object(tempfile, "tempdir", str(self.root)):
-            stream.return_value.__enter__.return_value.iter_bytes.side_effect = chunks
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, content=chunks()))
+        client = httpx.AsyncClient
+        with patch("httpx.AsyncClient", lambda **kw: client(transport=transport, **kw)), patch.object(
+            tempfile, "tempdir", str(self.root)
+        ):
             window.show()
-            window._download_incremental(self.root, "tag", ("mock", "", 2))
+            window._download_incremental(self.root, "tag", ("https://test.invalid", "", 2))
             job = window._update_job
             try:
                 self.assertTrue(ready.wait(3))

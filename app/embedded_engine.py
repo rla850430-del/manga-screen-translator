@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import ctypes
-import hashlib
 import json
 import os
 import secrets
 import socket
-import ssl
 import struct
 import subprocess
 import tempfile
@@ -17,9 +16,9 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
-import truststore
 
 from app import diagnostics as diag
+from app.verified_download import download_verified
 from app.translation.http_limits import cancellable, timed_request
 from app.diagnostics_server import ServerOutput
 from app.config import CONFIG_PATH, PROJECT_ROOT
@@ -86,60 +85,21 @@ def download_verified_model_file(
     metadata: dict, target: Path, progress: Callable[[int], None], cancelled: Callable[[], bool],
 ) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    received = 0
     with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".part", delete=False) as temporary:
         partial = Path(temporary.name)
-
-    async def download():
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(30), verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
-            headers={"Accept-Encoding": "identity"},
-        ) as client:
-            request = client.build_request("GET", metadata["url"])
-            # Follow redirects explicitly so HTTPX never buffers a redirect body.
-            for _ in range(client.max_redirects + 1):
-                response = await client.send(request, stream=True)
-                try:
-                    if response.next_request is not None:
-                        if request.url.scheme == "https" and response.next_request.url.scheme != "https":
-                            raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
-                        request = response.next_request
-                        continue
-                    response.raise_for_status()
-                    if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
-                        raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
-                    with partial.open("wb") as output:
-                        await write_model(response, output)
-                    return True
-                finally:
-                    await response.aclose()
-            raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
-
-    async def write_model(response, output):
-        nonlocal received
-        percent = -1
-        async for chunk in response.aiter_raw():
-            received += len(chunk)
-            if received > metadata["bytes"]:
-                raise RuntimeError("다운로드한 모델 크기가 예상보다 큽니다.")
-            digest.update(chunk)
-            output.write(chunk)
-            next_percent = received * 100 // metadata["bytes"]
-            if next_percent != percent:
-                percent = next_percent
-                progress(percent)
-            await asyncio.sleep(0)
-
     try:
-        if not asyncio.run(cancellable(download, cancelled)):
-            return
-        if received != metadata["bytes"] or digest.hexdigest() != metadata["sha256"]:
-            raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
+        with partial.open("wb") as output:
+            if not download_verified(
+                (metadata["url"],), output, metadata["bytes"], metadata["sha256"], progress, cancelled,
+                size_error=RuntimeError("다운로드한 모델 크기가 예상보다 큽니다."),
+                integrity_error=RuntimeError("모델 다운로드 무결성 확인에 실패했습니다."),
+            ):
+                return
         if not cancelled():
             partial.replace(target)
     finally:
-        partial.unlink(missing_ok=True)
+        with suppress(OSError):
+            partial.unlink(missing_ok=True)
 
 
 def _listener_pids(port: int) -> set[int]:
