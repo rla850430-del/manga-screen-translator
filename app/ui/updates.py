@@ -120,6 +120,18 @@ class AboutDialog(QDialog):
         self.error.setVisible(not QDesktopServices.openUrl(url))
 
 
+UPDATE_FEED_LIMIT = 2 * 1024 * 1024
+
+
+def _read_feed(reply):
+    if reply.bytesAvailable() > UPDATE_FEED_LIMIT:
+        raise ValueError("Release request failed.")
+    data = bytes(reply.read(UPDATE_FEED_LIMIT + 1))
+    if len(data) > UPDATE_FEED_LIMIT:
+        raise ValueError("Release request failed.")
+    return json.loads(data)
+
+
 class WindowUpdateMixin:
     """Coordinate a release check, download and restart handoff.
 
@@ -147,6 +159,14 @@ class WindowUpdateMixin:
         self.btn_check_update.setText(self._tr("업데이트 확인 중…"))
         reply = self._update_network.get(request)
         self._update_reply = reply
+        # Leave the body in Qt until finished. One extra byte detects overflow.
+        reply.setReadBufferSize(UPDATE_FEED_LIMIT + 1)
+
+        def check_size():
+            if reply.bytesAvailable() > UPDATE_FEED_LIMIT and reply.isRunning():
+                reply.abort()
+
+        reply.readyRead.connect(check_size)
         reply.finished.connect(lambda: self._show_repository_result(reply, manual) if repository
                                else self._show_update_result(reply, manual))
 
@@ -157,7 +177,7 @@ class WindowUpdateMixin:
             if reply.error() == QNetworkReply.NetworkError.NoError:
                 installed = installed_release()
                 if installed:
-                    result = repository_update(json.loads(bytes(reply.readAll())), installed[1])
+                    result = repository_update(_read_feed(reply), installed[1])
         except (ValueError, AttributeError, KeyError, TypeError):
             pass
         finally:
@@ -185,7 +205,7 @@ class WindowUpdateMixin:
         try:
             if reply.error() != QNetworkReply.NetworkError.NoError:
                 raise ValueError("Release request failed.")
-            release = json.loads(bytes(reply.readAll()))
+            release = _read_feed(reply)
             edition = update_edition()
             update = available_update(release, edition.edition)
         except (ValueError, AttributeError, KeyError, TypeError):

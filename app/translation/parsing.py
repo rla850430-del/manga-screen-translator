@@ -13,10 +13,22 @@ class TranslationItem:
     translated_text: str = ""
 
 
+_THINK_OPEN = re.compile(r"<think>", re.IGNORECASE)
+_THINK_CLOSE = re.compile(r"</think>", re.IGNORECASE)
+
+
 def _strip_thinking(text: str) -> str:
     """Remove <think>...</think> blocks if a reasoning model emits them."""
-    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    return cleaned.strip()
+    parts = []
+    pos = 0
+    while opening := _THINK_OPEN.search(text, pos):
+        closing = _THINK_CLOSE.search(text, opening.end())
+        if closing is None:
+            break
+        parts.append(text[pos:opening.start()])
+        pos = closing.end()
+    parts.append(text[pos:])
+    return "".join(parts).strip()
 
 
 def _unique_strings(pairs) -> dict[str, str]:

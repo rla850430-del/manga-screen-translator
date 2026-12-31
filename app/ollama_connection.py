@@ -58,11 +58,25 @@ def _save_key(target: str, key: str, service: str) -> None:
 
 
 def load_ollama_key(url: str) -> str:
-    return _load_key(_credential_target(url))
+    key = _load_key(_credential_target(url))
+    if not key and ollama_base_url(url) == "http://127.0.0.1:11434":
+        return _load_key(_credential_target("http://localhost:11434"))
+    return key
 
 
 def save_ollama_key(url: str, key: str) -> None:
-    _save_key(_credential_target(url), key, "Ollama")
+    default = ollama_base_url(url) == "http://127.0.0.1:11434"
+    legacy = "http://localhost:11434"
+    # Delete the fallback first on removal, but keep it until a replacement is safe.
+    target = _credential_target(url)
+    if default and not key:
+        has_current = bool(_load_key(target))
+        _save_key(_credential_target(legacy), "", "Ollama")
+        if not has_current:
+            return
+    _save_key(target, key, "Ollama")
+    if default and key:
+        _save_key(_credential_target(legacy), "", "Ollama")
 
 
 def load_google_key() -> str:

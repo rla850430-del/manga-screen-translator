@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_UNPACKED_BYTES = 32 * 1024**3
 MARKER = "release-info.json"
 REVISION_FILE = "_internal/update-revision.json"
 EXE = "MangaScreenTranslator.exe"
@@ -78,7 +80,15 @@ def apply_update(root: Path, archive: Path, expected_sha: str, target_version: s
         raise ValueError("Update package verification failed.")
     old = read_marker(root)
     with ZipFile(archive) as package:
-        manifest = json.loads(package.read("manifest.json"))
+        info = package.getinfo("manifest.json")
+        if (info.file_size > MAX_MANIFEST_BYTES
+                or sum(entry.file_size for entry in package.infolist()) > MAX_UNPACKED_BYTES):
+            raise ValueError("Update package exceeds size limit.")
+        with package.open(info) as src:
+            raw = src.read(info.file_size + 1)
+        if len(raw) != info.file_size:
+            raise ValueError("Invalid manifest size.")
+        manifest = json.loads(raw)
         if not sep:
             target_revision = manifest.get("target_revision", 1)
             if type(target_revision) is not int or not 1 <= target_revision <= 999999:
@@ -118,8 +128,16 @@ def apply_update(root: Path, archive: Path, expected_sha: str, target_version: s
                 if new:
                     pending = safe_path(stage, name)
                     pending.parent.mkdir(parents=True, exist_ok=True)
-                    with package.open("files/" + name) as src, pending.open("wb") as dst:
-                        shutil.copyfileobj(src, dst)
+                    info = package.getinfo("files/" + name)
+                    remaining = info.file_size
+                    with package.open(info) as src, pending.open("wb") as dst:
+                        while chunk := src.read(min(1024 * 1024, remaining + 1)):
+                            if len(chunk) > remaining:
+                                raise ValueError("Invalid update file size.")
+                            dst.write(chunk)
+                            remaining -= len(chunk)
+                        if remaining:
+                            raise ValueError("Incomplete update file.")
                     if digest(pending) != new:
                         raise ValueError(f"Invalid update file: {name}")
             updated = read_marker(stage) if MARKER in names else old

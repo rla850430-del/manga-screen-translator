@@ -90,25 +90,50 @@ def download_verified_model_file(
     received = 0
     with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".part", delete=False) as temporary:
         partial = Path(temporary.name)
+
+    async def download():
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30), verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+            headers={"Accept-Encoding": "identity"},
+        ) as client:
+            request = client.build_request("GET", metadata["url"])
+            # Follow redirects explicitly so HTTPX never buffers a redirect body.
+            for _ in range(client.max_redirects + 1):
+                response = await client.send(request, stream=True)
+                try:
+                    if response.next_request is not None:
+                        if request.url.scheme == "https" and response.next_request.url.scheme != "https":
+                            raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
+                        request = response.next_request
+                        continue
+                    response.raise_for_status()
+                    if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
+                        raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
+                    with partial.open("wb") as output:
+                        await write_model(response, output)
+                    return True
+                finally:
+                    await response.aclose()
+            raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
+
+    async def write_model(response, output):
+        nonlocal received
+        percent = -1
+        async for chunk in response.aiter_raw():
+            received += len(chunk)
+            if received > metadata["bytes"]:
+                raise RuntimeError("다운로드한 모델 크기가 예상보다 큽니다.")
+            digest.update(chunk)
+            output.write(chunk)
+            next_percent = received * 100 // metadata["bytes"]
+            if next_percent != percent:
+                percent = next_percent
+                progress(percent)
+            await asyncio.sleep(0)
+
     try:
-        with httpx.stream(
-            "GET", metadata["url"], follow_redirects=True, timeout=httpx.Timeout(30, read=30),
-            verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ) as response, partial.open("wb") as output:
-            response.raise_for_status()
-            percent = -1
-            for chunk in response.iter_bytes(1024 * 1024):
-                if cancelled():
-                    return
-                received += len(chunk)
-                if received > metadata["bytes"]:
-                    raise RuntimeError("다운로드한 모델 크기가 예상보다 큽니다.")
-                digest.update(chunk)
-                output.write(chunk)
-                next_percent = received * 100 // metadata["bytes"]
-                if next_percent != percent:
-                    percent = next_percent
-                    progress(percent)
+        if not asyncio.run(cancellable(download, cancelled)):
+            return
         if received != metadata["bytes"] or digest.hexdigest() != metadata["sha256"]:
             raise RuntimeError("모델 다운로드 무결성 확인에 실패했습니다.")
         if not cancelled():

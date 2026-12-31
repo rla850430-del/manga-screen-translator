@@ -96,7 +96,7 @@ class AppConfig:
     embedded_compute: str = "auto"
     embedded_memory_mode: str = "auto"
     show_region_outline: bool = True
-    local_ollama_url: str = "http://localhost:11434"
+    local_ollama_url: str = "http://127.0.0.1:11434"
 
     @classmethod
     def notice_settings(cls, path: Path = CONFIG_PATH) -> tuple[int, str]:
@@ -147,6 +147,12 @@ class AppConfig:
                     filtered["ui_language"] = "ko"
                 if "detection_mode" in filtered and filtered["detection_mode"] not in DETECTION_MODES:
                     filtered["detection_mode"] = cls.detection_mode
+                # Only migrate persisted defaults, including saved presets.
+                legacy = [(settings, key) for settings in (filtered, *presets.values())
+                          for key in ("ollama_url", "local_ollama_url")
+                          if settings.get(key, "").rstrip("/") == "http://localhost:11434"]
+                for settings, key in legacy:
+                    settings[key] = cls.local_ollama_url
                 address = str(filtered.get("ollama_url") or "")
                 hostname = urlsplit(address).hostname or ""
                 local_selected = (bool(address) and hostname != "ollama.com" and not hostname.endswith(".ollama.com")
@@ -157,7 +163,7 @@ class AppConfig:
                 remembered = str(filtered.get("local_ollama_url") or "")
                 remembered_host = urlsplit(remembered).hostname or ""
                 if not remembered or remembered_host == "ollama.com" or remembered_host.endswith(".ollama.com"):
-                    filtered["local_ollama_url"] = "http://localhost:11434"
+                    filtered["local_ollama_url"] = cls.local_ollama_url
                 filtered["click_through"] = True
                 if filtered.get("embedded_model") == "deepseek":
                     filtered["embedded_model"] = ""

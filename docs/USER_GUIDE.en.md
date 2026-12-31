@@ -116,7 +116,7 @@ Select a model and click **Download model**. Existing llama.cpp-compatible text-
 ### 5.2 Local Ollama
 
 1. Start your Ollama server and prepare a text-generation model.
-2. Select **Local Ollama**. For the same PC, use `http://localhost:11434`; for a different machine, enter its reachable server address.
+2. Select **Local Ollama**. For the same PC, use `http://127.0.0.1:11434`; for a different machine, enter its reachable server address.
 3. Enter an API key only if the server requires one. For remote servers requiring keys, use HTTPS.
 4. Click **Check connection and models** and select an available model.
 

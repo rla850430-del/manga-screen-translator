@@ -43,7 +43,7 @@ class GemmaTranslator:
 
     def __init__(
         self,
-        ollama_url: str = "http://localhost:11434",
+        ollama_url: str = "http://127.0.0.1:11434",
         model_name: str = "huihui_ai/gemma-4-abliterated:e2b",
         source_language: str = "자동 (영·중·일·유럽어)",
         target_language: str = "한국어",

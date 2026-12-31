@@ -69,9 +69,14 @@ def _without_rejected_think(response: httpx.Response, body: dict) -> dict | None
         payload = response.json()
     except (ValueError, RecursionError):
         payload = None
-    error = (str(payload.get("error") or payload.get("detail") or "")
+    error = ((payload.get("error") or payload.get("detail") or "")
              if isinstance(payload, dict) else response.text)
-    error = error.lower()
+    # Preserve structured validation errors without stringifying unbounded lists.
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        error = error["message"]
+    if not isinstance(error, str):
+        error = str(error) if len(response.content) <= 8192 else ""
+    error = error[:8192].lower()
     details = payload.get("detail") if isinstance(payload, dict) else None
     rejects_field = isinstance(details, list) and any(
         isinstance(detail, dict) and isinstance(detail.get("loc"), list)
@@ -80,9 +85,9 @@ def _without_rejected_think(response: httpx.Response, body: dict) -> dict | None
     )
     # Match rejection of this field, including JSON decoder and validation errors.
     if rejects_field or re.search(
-        r"""(?:unknown|unrecognized|unsupported|unexpected) (?:field|parameter|option|key)\s*[:=]?\s*['"`]?think(?:ing)?\b"""
+        r"""(?:unknown|unrecognized|unsupported|unexpected) (?:field|parameter|option|key)\s*(?:[:=]\s*)?['"`]?think(?:ing)?\b"""
         r"""|(?:invalid|unsupported|unknown)\s+['"`]?think(?:ing)?['"`]?\s+(?:value|mode|field|option)\b"""
-        r"""|\bthink(?:ing)?['"`]?\s*(?:(?:field|value|mode|option)\s*)?(?:(?:is\s+)?(?:unsupported|not supported|unknown|not allowed|invalid)|[:=].*invalid)"""
+        r"""|\bthink(?:ing)?['"`]?\s*(?:(?:field|value|mode|option)\s*)?(?:(?:is\s+)?(?:unsupported|not supported|unknown|not allowed|invalid)|[:=].{0,512}invalid)"""
         r"""|(?:does not support|cannot disable|(?:invalid|unsupported) value for)\s+['"`]?think(?:ing)?\b""",
         error,
     ):
@@ -177,7 +182,7 @@ def prepare_model(
 
 
 def list_ollama_model_infos(
-    ollama_url: str = "http://localhost:11434",
+    ollama_url: str = "http://127.0.0.1:11434",
     api_key: str = "",
     *,
     raise_errors: bool = False,
@@ -231,6 +236,6 @@ def verify_ollama_cloud_chat(ollama_url: str, api_key: str, model: str) -> None:
     }, api_key, timeout=45.0)
 
 
-def list_ollama_models(ollama_url: str = "http://localhost:11434") -> list[str]:
+def list_ollama_models(ollama_url: str = "http://127.0.0.1:11434") -> list[str]:
     """Return available Ollama model names, prioritizing local Gemma models."""
     return [m.name for m in list_ollama_model_infos(ollama_url)]
